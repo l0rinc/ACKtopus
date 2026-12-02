@@ -145,7 +145,7 @@ Days without human discussion offer **Browse month**.
 
 ### 👥 ACK panel
 
-Shows detected ACKs/Concept ACKs/Approach ACKs/NACKs/Stale ACKs and lets you jump to the comment that contained them. Repository members are highlighted, configured maintainers get stronger highlighting, and PGP-signed ACK details can show verification badges when a key is available.
+Shows detected ACKs/Concept ACKs/Approach ACKs/NACKs/Stale ACKs and lets you jump to the comment that contained them. When DrahtBot’s table isn’t available, ACKtopus looks for explicit ACKs in posted comments and submitted reviews. Repository members are highlighted, configured maintainers get stronger highlighting, and PGP-signed ACK details can show verification badges when a key is available.
 
 ### SHA / ACK copy
 

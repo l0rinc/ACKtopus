@@ -2989,6 +2989,45 @@
         return acks;
     }
 
+    function parsePostedAck(body, user, url, at, head) {
+        if (!user || /^(DrahtBot|.+\[bot\])$/i.test(user) || !url) return null;
+        const firstLine = String(body || '').trimStart().split(/\r?\n/, 1)[0].trim();
+        const declaration = firstLine.replace(/^(\*\*|__)([^*_]+)\1(?=\s|[:.!]|$)/, '$2');
+        const match = declaration.match(/^(?:(Concept|Approach)\s+)?(t?ACK|NACK)(?=\s|[:.!]|$)(.*)$/i);
+        if (!match) return null;
+        const [, scope, vote, suffix] = match;
+        const sha = /^\s+(?:`|\[)?([0-9a-f]{7,40})(?=[\s`\].,:;!?)]|$)/i.exec(suffix)?.[1]?.toLowerCase();
+        if (!scope && !sha && !/^(?:[:.!]|\s*$)/.test(suffix)) return null;
+        const kind = vote.toLowerCase() === 'tack' ? 'tACK' : vote.toUpperCase();
+        const type = scope ? `${scope[0].toUpperCase()}${scope.slice(1).toLowerCase()} ${kind}`
+            : kind !== 'NACK' && sha && /^[0-9a-f]{40}$/i.test(head) && !head.toLowerCase().startsWith(sha)
+                ? 'Stale ACK' : kind;
+        return { type, user, url, at: Date.parse(at) || 0, sha };
+    }
+
+    function keepLatestPostedAck(byAuthor, ack) {
+        if (!ack) return;
+        const key = ack.user.toLowerCase();
+        if (!byAuthor.has(key) || ack.at >= byAuthor.get(key).at) byAuthor.set(key, ack);
+    }
+
+    function parsePostedAcksFromPage(pr) {
+        const head = getImmediatePRHeadSHA();
+        const acks = new Map();
+        for (const body of document.querySelectorAll(MARKDOWN_BODY_SELECTOR)) {
+            if (!/^\s*(?:\*\*|__)?(?:(?:Concept|Approach)\s+)?(?:t?ACK|NACK)\b/i.test(body.textContent) ||
+                body.parentElement?.closest(MARKDOWN_BODY_SELECTOR) || body.closest(PR_DESCRIPTION_ROOT_SELECTOR)) continue;
+            const container = body.closest(ANCHORED_COMMENT_SELECTOR) || body.closest(POSTED_COMMENT_CONTAINER_SELECTOR);
+            if (!container || body.closest('.js-pending-review-comment') || getCommentThreadFlags(container, container).isPending) continue;
+            const identity = jevCommentPublicIdentity(pr, jevCommentOwnPermalink(body));
+            if (!identity || identity.kind === 'review-comment') continue;
+            const time = getCommentPermalinkEl(container)?.querySelector('relative-time[datetime], time[datetime]');
+            keepLatestPostedAck(acks, parsePostedAck(renderBodyMarkdown(body), getCommentAuthor(container),
+                identity.permalink, time?.getAttribute('datetime'), head));
+        }
+        return [...acks.values()];
+    }
+
     // =========================================================================
     // GitHub API helpers
     // =========================================================================
@@ -3823,6 +3862,8 @@
     async function parseAcksFromAPI(apiSnapshots = null) {
         const pr = parsePR();
         if (!pr) return [];
+        const head = getImmediatePRHeadSHA();
+        const postedAcks = new Map();
         try {
             for (let page = 1; page <= 10; page++) {
                 const comments = await gmFetch(
@@ -3830,8 +3871,10 @@
                 );
                 if (page === 1 && apiSnapshots) apiSnapshots.issueComments = comments;
                 for (const c of comments) {
-                    if (c.user?.login !== 'DrahtBot') continue;
-                    if (!c.body.includes('### Reviews')) continue;
+                    if (c.user?.login !== 'DrahtBot' || !c.body?.includes('### Reviews')) {
+                        keepLatestPostedAck(postedAcks, parsePostedAck(c.body, c.user?.login, c.html_url, c.created_at, head));
+                        continue;
+                    }
                     const acks = [];
                     const lines = c.body.split('\n');
                     for (const line of lines) {
@@ -3845,14 +3888,29 @@
                             acks.push({ type, user: um[1], url: um[2] });
                         }
                     }
-                    return acks;
+                    if (acks.length) return acks;
                 }
                 if (comments.length < 100) break; // last page
             }
         } catch (e) {
             if (shouldWarnOptionalGitHubApiError(e)) console.warn('ACKtopus: API fetch failed', e);
         }
-        return [];
+        try {
+            for (let page = 1; page <= 5; page++) {
+                const reviews = await gmFetch(
+                    `https://api.github.com/repos/${pr.owner}/${pr.repo}/pulls/${pr.pr}/reviews?per_page=100&page=${page}`,
+                );
+                if (page === 1 && apiSnapshots) apiSnapshots.reviews = reviews;
+                for (const review of reviews) {
+                    if (!review.submitted_at || review.state === 'PENDING' || review.state === 'DISMISSED') continue;
+                    keepLatestPostedAck(postedAcks, parsePostedAck(review.body, review.user?.login, review.html_url, review.submitted_at, head));
+                }
+                if (reviews.length < 100) break;
+            }
+        } catch (e) {
+            if (shouldWarnOptionalGitHubApiError(e)) console.warn('ACKtopus: ACK review lookup failed', e);
+        }
+        return [...postedAcks.values()];
     }
 
     function navigateToFragment(url) {
@@ -4370,7 +4428,7 @@
         if (prNum) {
             const beforeReviews = members.size;
             try {
-                const reviews = await gmFetch(
+                const reviews = apiSnapshots.reviews || await gmFetch(
                     `https://api.github.com/repos/${owner}/${repo}/pulls/${prNum}/reviews?per_page=100&page=1`,
                 );
                 for (const r of reviews) {
@@ -4556,8 +4614,6 @@
     }
 
     function buildAckPanel(acks, memberLogins = new Set()) {
-        if (acks.length === 0) return null;
-
         const maintainerLogins = getMaintainerLogins();
         const lastNav = {};
 
@@ -4570,6 +4626,8 @@
 
         const panel = document.createElement('div');
         panel.id = ACK_PANEL_ID;
+        panel.dataset.ackToolbarDropdown = 'hide';
+        panel.dataset.ackToolbarDropdownId = 'ack-panel';
         Object.assign(panel.style, {
             background: '#161b22',
             border: '1px solid #30363d',
@@ -4851,6 +4909,7 @@
                 /^(ACK|Concept ACK|Approach ACK|tACK|Stale ACK)$/i.test(a.type),
         );
         if (!userAck) return null;
+        if (userAck.sha) return userAck.sha;
 
         // Strategy 1: scan all visible comment bodies by this user for "ACK <sha>"
         const ackShaRe = /\b(?:ACK|tACK|Concept ACK|Approach ACK|Stale ACK)\s+([0-9a-f]{7,40})\b/i;
@@ -30943,7 +31002,22 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     async function loadAsyncPRData(wrapper, toolbar) {
         const pr = parsePR();
         const apiSnapshots = {};
-        const ackToggleBtn = toolbar.querySelector('button[title*="ACK panel"]');
+        const renderAcks = (acks, memberLogins, status) => {
+            const panel = buildAckPanel(acks, memberLogins);
+            if (status) panel.textContent = status;
+            panel.style.display = GM_getValue('ackPanelVisible', false) ? '' : 'none';
+            const tbWidth = toolbar.offsetWidth;
+            if (tbWidth > 0) {
+                panel.style.width = tbWidth + 'px';
+                panel.style.minWidth = tbWidth + 'px';
+                panel.style.maxWidth = tbWidth + 'px';
+            }
+            panel.style.boxSizing = 'border-box';
+            const existingPanel = wrapper.querySelector(`#${ACK_PANEL_ID}`);
+            if (existingPanel) existingPanel.replaceWith(panel);
+            else wrapper.appendChild(panel);
+            if (acks.length) updateAckPanelPGPOverlays();
+        };
         let fileCategorySignature = '';
         const applyFileCategories = (cats, source) => {
             if (!cats) return;
@@ -30975,8 +31049,19 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         let acks = parseAcksFromPage();
         let ackSource = 'DOM';
         if (acks.length === 0) {
-            acks = await parseAcksFromAPI(apiSnapshots);
-            ackSource = 'GitHub API';
+            acks = pr ? parsePostedAcksFromPage(pr) : [];
+            if (acks.length) renderAcks(acks);
+            const apiAcks = await parseAcksFromAPI(apiSnapshots);
+            if (!wrapper.isConnected) return;
+            if (apiAcks.length) {
+                acks = apiAcks;
+                ackSource = 'GitHub API';
+                renderAcks(acks);
+            } else if (!acks.length) {
+                renderAcks([], undefined, 'No ACKs found in available comments or reviews.');
+            }
+        } else {
+            renderAcks(acks);
         }
         ackLogEvent(`ACK discovery: ${acks.length} from ${ackSource}`, {
             byType: Object.fromEntries(
@@ -30986,10 +31071,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         });
         if (!wrapper.isConnected) return; // PR changed while loading
         if (acks.length > 0) {
-            if (ackToggleBtn) {
-                ackToggleBtn.disabled = false;
-                Object.assign(ackToggleBtn.style, { opacity: '', cursor: '' });
-            }
             const memberLogins = pr ? await fetchRepoMembers(pr.owner, pr.repo, pr.pr, apiSnapshots) : new Set();
             if (!wrapper.isConnected) return;
             const maintainerLogins = getMaintainerLogins();
@@ -31003,20 +31084,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 emphasizedUsers: boldUsers,
                 otherUsers: missedUsers,
             });
-            const panel = buildAckPanel(acks, memberLogins);
-            if (panel) {
-                panel.style.display = GM_getValue('ackPanelVisible', false) ? '' : 'none';
-                const tbWidth = toolbar.offsetWidth;
-                if (tbWidth > 0) {
-                    panel.style.width = tbWidth + 'px';
-                    panel.style.minWidth = tbWidth + 'px';
-                    panel.style.maxWidth = tbWidth + 'px';
-                }
-                panel.style.boxSizing = 'border-box';
-                const existingPanel = document.getElementById(ACK_PANEL_ID);
-                if (existingPanel) existingPanel.replaceWith(panel);
-                else wrapper.appendChild(panel);
-                updateAckPanelPGPOverlays();
+            if (ackUsers.some((user) => memberLogins.has(user) && !maintainerLogins.has(user))) {
+                renderAcks(acks, memberLogins);
             }
             userAckSha = findUserAckSha(acks);
             if (userAckSha && userAckSha.length < 40) {
@@ -31160,8 +31229,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const ackToggleBtn = createBtn('👥', toggleAckPanel, 'Toggle ACK panel [Ctrl+Q]');
             ackToggleBtn.dataset.ackToolbarDropdownTrigger = 'ack-panel';
             ackToggleBtn.style.padding = '4px 6px';
-            ackToggleBtn.disabled = true;
-            Object.assign(ackToggleBtn.style, { opacity: '0.35', cursor: 'default' });
             toolbar.appendChild(ackToggleBtn);
 
             toolbar.appendChild(buildSHAGroup());
@@ -31369,10 +31436,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             // can validate injection even before async ACK discovery finishes.
             const existingAckPanel = document.getElementById(ACK_PANEL_ID);
             if (existingAckPanel) existingAckPanel.remove();
-            const placeholder = document.createElement('div');
-            placeholder.id = ACK_PANEL_ID;
-            placeholder.dataset.ackToolbarDropdown = 'hide';
-            placeholder.dataset.ackToolbarDropdownId = 'ack-panel';
+            const placeholder = buildAckPanel([]);
+            placeholder.textContent = 'Looking for ACKs…';
             placeholder.style.display = GM_getValue('ackPanelVisible', false) ? '' : 'none';
             wrapper.appendChild(placeholder);
 
@@ -44656,16 +44721,47 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         ackAssert(!loadNavFn.includes('avatar.replaceWith'), 'no avatar replacement in loadAndNavigate');
     });
 
-    ackTest('ACK toggle button starts disabled and enables when ACKs are found', () => {
-        const source = _ackSource;
-        ackAssert(source.includes('ackToggleBtn.disabled = true'), 'starts disabled');
-        // Enabled in async loader when acks.length > 0
-        const loader = source.slice(
-            source.indexOf('async function loadAsyncPRData'),
-            source.indexOf('// --- Inject ---'),
-        );
-        ackAssert(loader.includes('ackToggleBtn.disabled = false'), 'enabled when ACKs found');
-        ackAssert(loader.includes('acks.length > 0'), 'checks acks length before enabling');
+    ackTest('ACK panel shows posted ACKs before member lookup when the bot table is missing', async () => {
+        const original = { parsePR, parseAcksFromPage, parseAcksFromAPI, fetchRepoMembers, fetchPRFileCategories,
+            parseForcePushesFromPage, fetchReviewCommentCommits, getImmediatePRHeadSHA, ackSetTimeout };
+        const host = document.createElement('div');
+        host.innerHTML = `<div><div><button title="Toggle ACK panel"></button></div><div id="${ACK_PANEL_ID}"></div></div>` +
+            '<article id="issuecomment-900019"><div data-testid="comment-header"><a class="author">ack-fixture</a>' +
+            '<a id="issuecomment-900019-permalink" href="#issuecomment-900019">Posted</a></div>' +
+            '<div class="markdown-body"><p>ACK <code>aaaaaaa</code></p></div></article>';
+        document.body.appendChild(host);
+        const wrapper = host.firstElementChild;
+        const toolbar = wrapper.firstElementChild;
+        const oldUrl = location.href;
+        const getById = document.getElementById;
+        let finishMembers;
+        let pending;
+        try {
+            history.replaceState(null, '', '/octo/demo/pull/900019');
+            document.getElementById = (id) => id === ACK_PANEL_ID ? host.querySelector(`#${id}`) : getById.call(document, id);
+            parsePR = () => ({ owner: 'octo', repo: 'demo', pr: '900019' });
+            parseAcksFromPage = () => [];
+            parseAcksFromAPI = async () => [];
+            fetchRepoMembers = () => new Promise((resolve) => { finishMembers = resolve; });
+            fetchPRFileCategories = async () => null;
+            parseForcePushesFromPage = () => [{ from: '1111111', to: 'aaaaaaa' }];
+            fetchReviewCommentCommits = async () => {};
+            getImmediatePRHeadSHA = () => 'a'.repeat(40);
+            ackSetTimeout = () => 0;
+            pending = loadAsyncPRData(wrapper, toolbar);
+            ackAssert(wrapper.querySelector(`#${ACK_PANEL_ID}`).textContent.includes('ack-fixture'),
+                'renders the visible ACK without waiting for comments or member API requests');
+            await Promise.resolve();
+            finishMembers?.(new Set());
+            await pending;
+        } finally {
+            finishMembers?.(new Set());
+            ({ parsePR, parseAcksFromPage, parseAcksFromAPI, fetchRepoMembers, fetchPRFileCategories,
+                parseForcePushesFromPage, fetchReviewCommentCommits, getImmediatePRHeadSHA, ackSetTimeout } = original);
+            document.getElementById = getById;
+            history.replaceState(null, '', oldUrl);
+            host.remove();
+        }
     });
 
     ackTest('ACK panel has Ctrl+Q keyboard shortcut', () => {
@@ -45916,6 +46012,31 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         ackAssert(fn.includes('DrahtBot'), 'searches for DrahtBot comment');
         ackAssert(fn.includes('### Reviews'), 'looks for Reviews table');
         ackAssert(fn.includes('apiSnapshots.issueComments = comments'), 'shares the first page with member discovery');
+    });
+
+    ackTest('ACK API fallback reads posted comments and reviews when DrahtBot is absent', async () => {
+        const original = { gmFetch, parsePR, getImmediatePRHeadSHA };
+        const url = 'https://github.com/octo/demo/pull/900020';
+        const snapshots = {};
+        try {
+            parsePR = () => ({ owner: 'octo', repo: 'demo', pr: '900020' });
+            getImmediatePRHeadSHA = () => 'a'.repeat(40);
+            gmFetch = async (path) => path.includes('/reviews?') ? [
+                { user: { login: 'reviewer' }, body: '**ACK** `aaaaaaa`', html_url: url + '#pullrequestreview-12',
+                    state: 'APPROVED', submitted_at: '2026-11-02T12:00:00Z' },
+                { user: { login: 'pending' }, body: 'ACK aaaaaaa', html_url: url + '#pullrequestreview-13', state: 'PENDING' },
+            ] : [
+                { user: { login: 'reviewer' }, body: 'ACK bbbbbbb', html_url: url + '#issuecomment-10', created_at: '2026-11-01T12:00:00Z' },
+                { user: { login: 'older' }, body: 'tACK bbbbbbb', html_url: url + '#issuecomment-11', created_at: '2026-11-01T12:00:00Z' },
+                { user: { login: 'quote' }, body: '> ACK aaaaaaa', html_url: url + '#issuecomment-14' },
+            ];
+            const acks = (await parseAcksFromAPI(snapshots)).map(({ user, type, url }) => [user, type, url]);
+            ackDeepEq(acks, [
+                ['reviewer', 'ACK', url + '#pullrequestreview-12'],
+                ['older', 'Stale ACK', url + '#issuecomment-11'],
+            ], 'uses the latest explicit ACK per author and excludes quotes and draft reviews');
+            ackEq(snapshots.reviews.length, 2, 'shares reviews with member discovery');
+        } finally { ({ gmFetch, parsePR, getImmediatePRHeadSHA } = original); }
     });
 
     ackTest('parseAcksFromPage accepts Approach NACK rows from DrahtBot tables', () => {
@@ -52724,7 +52845,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(sha.includes("menu.dataset.ackToolbarDropdownId = 'sha-format'"), 'SHA menu is managed');
         ackAssert(sha.includes('closeAckToolbarDropdowns({ except: menu })'), 'Ctrl-held SHA chooser closes sibling menus');
         ackAssert(inject.includes("ackToggleBtn.dataset.ackToolbarDropdownTrigger = 'ack-panel'"), 'ACK panel trigger is registered');
-        ackAssert(inject.includes("placeholder.dataset.ackToolbarDropdownId = 'ack-panel'"), 'ACK panel is a managed dropdown');
+        ackEq(buildAckPanel([]).dataset.ackToolbarDropdownId, 'ack-panel', 'ACK panel is a managed dropdown');
         ackAssert(inject.includes("providerBtn.dataset.ackToolbarDropdownTrigger = 'provider'"), 'provider trigger is registered');
         ackAssert(inject.includes("dd.dataset.ackToolbarDropdown = 'remove'"), 'provider dropdown is managed');
         ackAssert(context.includes("dropBtn.dataset.ackToolbarDropdownTrigger = 'context-copy'"), 'context trigger is registered');
