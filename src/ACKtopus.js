@@ -77,7 +77,9 @@
         'markdown-toolbar.ack-compact-md-toolbar .ActionBar-item>.Button .Button-visual{width:13px!important;height:13px!important}',
         'markdown-toolbar.ack-compact-md-toolbar .ActionBar-divider{margin-inline:1px!important}',
         'markdown-toolbar.ack-compact-md-toolbar .ack-toolbar-item--dock-right{margin-inline-start:auto!important}',
-        'markdown-toolbar.ack-compact-md-toolbar .ack-toolbar-item>.Button.Button--iconOnly{min-width:20px!important;min-height:20px!important;padding:0 1px!important}',
+        'markdown-toolbar.ack-compact-md-toolbar .ack-toolbar-item>.Button.Button--iconOnly{min-width:24px!important;min-height:24px!important;padding:0 1px!important}',
+        'markdown-toolbar.ack-compact-md-toolbar .ack-toolbar-item>.Button .Button-visual{width:16px!important;height:16px!important}',
+        'button:is(.ack-details-btn,.ack-toolbar-proofread,.ack-toolbar-suggest-reply)>svg{width:16px!important;height:16px!important;flex:none}',
         '.ack-toolbar-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;margin:6px 0}',
         // Diff selection toolbar: keep any overflow chrome hidden
         '.ack-diff-selection-btnrow::-webkit-scrollbar{display:none}',
@@ -26068,7 +26070,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         background: 'none',
         border: 'none',
         cursor: 'pointer',
-        padding: '2px 5px',
+        padding: '0 4px',
+        minWidth: '24px',
+        minHeight: '24px',
         display: 'inline-flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -33480,6 +33484,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const toolbar = root.querySelector('[aria-label="Formatting tools"]');
             ackEq(root.querySelectorAll('.ack-toolbar-proofread').length, 1);
             ackAssert(toolbar.querySelector('.ack-toolbar-proofread'), 'proofread belongs in the formatting toolbar');
+            const proofread = toolbar.querySelector('.ack-toolbar-proofread');
+            ackEq(proofread.querySelector('svg').getBoundingClientRect().width, 16, 'matches the native formatting icon width');
+            ackAssert(proofread.getBoundingClientRect().height >= 24, 'keeps the reply control easy to click');
             ackEq(getToolbarTextarea(toolbar), root.querySelector('textarea'));
             ackEq(root.querySelector('span').querySelector('.ack-toolbar-actions'), null, 'controls do not replace the input wrapper');
         } finally { root.remove(); }
