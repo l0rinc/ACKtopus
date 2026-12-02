@@ -845,6 +845,9 @@
         'textarea[name="issue[body]"], textarea[name="pull_request[body]"], textarea#issue_body, textarea#pull_request_body';
     const EDIT_TA_SELECTOR =
         '.is-comment-editing textarea, form.js-comment-update textarea, [data-testid="edit-comment-form"] textarea';
+    const OVERVIEW_POST_EDIT_SAVE_SELECTOR =
+        'button[data-dd-action-name="pull_requests.description.save"], ' +
+        'button[data-dd-action-name="pull_requests.comments.save_edit"]';
     const EDIT_SCOPE_SELECTOR =
         EDIT_FORM_SELECTOR +
         ', .is-comment-editing, .edit-comment-hide, [data-testid="markdown-editor"], ' +
@@ -898,9 +901,12 @@
     const PREVIEW_LINE_NUMBER_SELECTOR = 'td[class*="diffLineNumber__"]';
     const NO_CHANGES_MSG = 'No changes needed; text is already correct';
 
+    const OVERVIEW_DESCRIPTION_SELECTOR = 'section[aria-label="Description"]';
+    const OVERVIEW_DESCRIPTION_EDIT_SELECTOR = 'button[data-dd-action-name="pull_requests.description.edit"]';
+    const EDITED_POST_CONTAINER_SELECTOR = `${COMMENT_CONTAINER_SELECTOR}, ${OVERVIEW_DESCRIPTION_SELECTOR}`;
     const PR_DESCRIPTION_ROOT_SELECTOR =
         '[data-testid="issue-body"], #issue-body, #issue-body-viewer, [data-testid="issue-body-viewer"], ' +
-        '.js-command-palette-pull-body, [id^="pullrequest-"], section[aria-label="Description"]';
+        `.js-command-palette-pull-body, [id^="pullrequest-"], ${OVERVIEW_DESCRIPTION_SELECTOR}`;
     const PR_HEADER_ROOT_SELECTOR =
         '#partial-discussion-header, .gh-header, .gh-header-show, .js-discussion-header, ' +
         '[data-testid*="issue-viewer-header" i], [data-testid*="pull-request-header" i], ' +
@@ -1403,6 +1409,7 @@
         const active = document.activeElement;
         if (active && active !== document.body && active !== document.documentElement) {
             push(active.closest?.(EDIT_FORM_SELECTOR));
+            push(active.closest?.(OVERVIEW_DESCRIPTION_SELECTOR));
             push(active.closest?.(EXTENDED_COMMENT_CONTAINER_SELECTOR));
             push(active.closest?.(WIDE_COMMENT_CONTAINER_SELECTOR));
             push(active.closest?.('form'));
@@ -1411,6 +1418,7 @@
         try {
             const node = window.getSelection?.()?.anchorNode;
             const el = node?.nodeType === 1 ? node : node?.parentElement;
+            push(el?.closest?.(OVERVIEW_DESCRIPTION_SELECTOR));
             push(el?.closest?.(EXTENDED_COMMENT_CONTAINER_SELECTOR));
             push(el?.closest?.(WIDE_COMMENT_CONTAINER_SELECTOR));
         } catch (_) {}
@@ -1457,24 +1465,26 @@
         const push = (el) => {
             if (el && el.nodeType === 1) containers.add(el);
         };
-        push(root.closest?.('[data-testid="issue-body"]'));
+        const descriptionSelector = `[data-testid="issue-body"], ${OVERVIEW_DESCRIPTION_SELECTOR}`;
+        push(root.closest?.(descriptionSelector));
         push(root.closest?.(COMMENT_CONTAINER_SELECTOR));
         push(root.closest?.(WIDE_COMMENT_CONTAINER_SELECTOR));
-        qsa(root, '[data-testid="issue-body"]').forEach(push);
+        qsa(root, descriptionSelector).forEach(push);
         qsa(root, COMMENT_CONTAINER_SELECTOR).forEach(push);
         qsa(root, WIDE_COMMENT_CONTAINER_SELECTOR).forEach(push);
 
         for (const container of containers) {
             if (!isVisible(container)) continue;
             const header =
-                (container.matches?.('[data-testid="issue-body"]') ? container : null) ||
+                (container.matches?.(descriptionSelector) ? container : null) ||
                 container.querySelector?.(COMMENT_HEADER_SELECTOR) ||
                 container;
-            const menuTrigger = findCommentMenuTrigger(header, container);
+            const editTrigger = container.querySelector(OVERVIEW_DESCRIPTION_EDIT_SELECTOR) ||
+                findCommentMenuTrigger(header, container);
             const isPRBody =
-                container.matches?.('[data-testid="issue-body"]') ||
+                container.matches?.(descriptionSelector) ||
                 !!header.querySelector?.('[data-testid="issue-body-header-link"][href*="#issue-"], a[href*="#issue-"]');
-            if (menuTrigger && isVisible(menuTrigger)) return { container, header, isPRBody };
+            if (isVisible(editTrigger)) return { container, header, isPRBody };
         }
         return null;
     }
@@ -1486,7 +1496,7 @@
         }
         const visibleRoots = [
             ...new Set([
-                ...qsa(document, '[data-testid="issue-body"]'),
+                ...qsa(document, `[data-testid="issue-body"], ${OVERVIEW_DESCRIPTION_SELECTOR}`),
                 ...qsa(document, COMMENT_CONTAINER_SELECTOR),
                 ...qsa(document, WIDE_COMMENT_CONTAINER_SELECTOR),
             ]),
@@ -23128,7 +23138,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     // the original comment unchanged.
 
     function editButtonLabel(btn) {
-        return (btn?.textContent || '').replace(EDIT_SAVE_DIFF_EMOJI, '').trim();
+        return (btn?.textContent || btn?.getAttribute?.('aria-label') || '').replace(EDIT_SAVE_DIFF_EMOJI, '').trim();
     }
 
     const EDIT_SAVE_LABEL_RE =
@@ -23139,6 +23149,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         return (
             btn?.classList?.contains('js-comment-update') ||
             btn?.matches?.('[data-testid="save-edit-button"], [data-testid="update-comment-button"]') ||
+            btn?.matches?.(OVERVIEW_POST_EDIT_SAVE_SELECTOR) ||
             EDIT_SAVE_LABEL_RE.test(label)
         );
     }
@@ -23221,6 +23232,10 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             return !!findEditSaveButton(form);
 
         if (form.querySelector?.(EDIT_BODY_TEXTAREA_SELECTOR)) return !!findEditSaveButton(form);
+
+        // Overview's CommentBox shares a fieldset between the Markdown editor and its footer.
+        if (form.matches('fieldset, [class*="commentBoxContainer__"]') &&
+            form.querySelector(OVERVIEW_POST_EDIT_SAVE_SELECTOR)) return !!findEditCancelButton(form);
 
         const hasReactEditShell = !!(
             form.matches?.(
@@ -23326,7 +23341,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     function cancelEditForm(form, sourceEl = null) {
         const cancelBtn = getEditCancelRoots(form, sourceEl).map(findEditCancelButton).find((btn) => btn && isVisible(btn));
         if (!cancelBtn) return false;
-        const container = cancelBtn.closest(COMMENT_CONTAINER_SELECTOR) || sourceEl?.closest?.(COMMENT_CONTAINER_SELECTOR);
+        const container = cancelBtn.closest(EDITED_POST_CONTAINER_SELECTOR) || sourceEl?.closest?.(EDITED_POST_CONTAINER_SELECTOR);
         if (container) schedulePostEditRefresh(container);
         cancelBtn.click();
         return true;
@@ -23382,8 +23397,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             });
             if (lifetime.signal.aborted) return false;
             const liveForm = form.isConnected ? form :
-                qsa(resolvePostEditRefreshRoot(locator), EDIT_FORM_SELECTOR).find((candidate) =>
-                    isExistingPostEditForm(candidate));
+                findEditForm(findVisibleEditTextarea([resolvePostEditRefreshRoot(locator)]));
             const liveTextarea = findEditTextarea(liveForm);
             if (!liveForm || !liveTextarea ||
                 (liveTextarea.value !== current && liveTextarea.value !== original)) {
@@ -23444,6 +23458,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     function postEditRefreshLocator(container) {
+        if (container?.closest?.(OVERVIEW_DESCRIPTION_SELECTOR)) return { overviewDescription: true };
         const root =
             container?.closest?.(COMMENT_CONTAINER_SELECTOR) ||
             container?.closest?.(WIDE_COMMENT_CONTAINER_SELECTOR) ||
@@ -23464,8 +23479,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     function resolvePostEditRefreshRoot(locator, fallback = null) {
-        if (locator?.issueBody) {
-            const issueBodies = qsa(document, '[data-testid="issue-body"]');
+        if (locator?.overviewDescription || locator?.issueBody) {
+            const issueBodies = qsa(document, locator.overviewDescription ? OVERVIEW_DESCRIPTION_SELECTOR : '[data-testid="issue-body"]');
             const issueBody = issueBodies.find((el) => isVisible(el)) || issueBodies[0];
             if (issueBody) return issueBody;
         }
@@ -23544,7 +23559,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const form = findEditForm(e.target);
             if (!form) return;
             if (editDiffBypassActive(form)) {
-                const container = form.closest(COMMENT_CONTAINER_SELECTOR);
+                const container = form.closest(EDITED_POST_CONTAINER_SELECTOR);
                 if (container) schedulePostEditRefresh(container);
                 invalidatePRContext();
                 return;
@@ -23566,7 +23581,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 confirmEditSave(form, e.submitter || findEditSaveButton(form));
                 return;
             }
-            const container = form.closest(COMMENT_CONTAINER_SELECTOR);
+            const container = form.closest(EDITED_POST_CONTAINER_SELECTOR);
             if (container) schedulePostEditRefresh(container);
         },
         true,
@@ -23585,7 +23600,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 form = findEditForm(btn);
                 if (!form) return; // avoid matching unrelated "Save" buttons
                 if (editDiffBypassActive(form)) {
-                    const container = btn.closest(COMMENT_CONTAINER_SELECTOR);
+                    const container = btn.closest(EDITED_POST_CONTAINER_SELECTOR);
                     if (container) schedulePostEditRefresh(container);
                     invalidatePRContext();
                     return;
@@ -23608,7 +23623,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     return;
                 }
             }
-            const container = btn.closest(COMMENT_CONTAINER_SELECTOR);
+            const container = btn.closest(EDITED_POST_CONTAINER_SELECTOR);
             if (container) schedulePostEditRefresh(container);
             if (isSave) invalidatePRContext();
         },
@@ -23649,7 +23664,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 confirmEditSave(form, findEditSaveButton(form));
                 return;
             }
-            const container = ta.closest(COMMENT_CONTAINER_SELECTOR);
+            const container = ta.closest(EDITED_POST_CONTAINER_SELECTOR);
             if (container) schedulePostEditRefresh(container);
         },
         true,
@@ -24110,8 +24125,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const headerSet = new Set(
             qsa(root, COMMENT_HEADER_SELECTOR),
         );
-        for (const description of qsa(root, 'section[aria-label="Description"]')) {
-            if (description.querySelector(MARKDOWN_BODY_SELECTOR)) headerSet.add(description);
+        for (const description of qsa(root, OVERVIEW_DESCRIPTION_SELECTOR)) {
+            if (description.querySelector(`${MARKDOWN_BODY_SELECTOR}, ${OVERVIEW_POST_EDIT_SAVE_SELECTOR}`)) headerSet.add(description);
         }
         for (const issueBody of qsa(root, '[data-testid="issue-body"]')) {
             if (
@@ -24161,7 +24176,10 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
         const getEditState = (container) => {
             const editTa = container.querySelector(EDIT_TA_SELECTOR);
-            return editTa && isVisible(editTa) ? 'e' : 'v';
+            if (isVisible(editTa)) return 'e';
+            const hasOpenEditor = [...container.querySelectorAll(OVERVIEW_POST_EDIT_SAVE_SELECTOR)].some((save) =>
+                save.closest(EDITED_POST_CONTAINER_SELECTOR) === container && isVisible(save));
+            return hasOpenEditor ? 'e' : 'v';
         };
 
         const extractAuthorLogin = (header) => {
@@ -24312,9 +24330,10 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const isPRBody = header.matches('[data-testid="issue-body"], section[aria-label="Description"]') || isPRBodyFromPermalink(permalink);
             const container = headerContainer;
             const onIssue = isIssuePage(path);
-            const isMine =
+            const canEdit =
                 (!!currentUser && !!author && author.toLowerCase() === currentUser.toLowerCase()) ||
-                container?.classList?.contains('current-user');
+                container?.classList?.contains('current-user') ||
+                (isPRBody && !!container.querySelector(OVERVIEW_DESCRIPTION_EDIT_SELECTOR));
 
             // Stale cleanup: if already processed and exactly 1 action set exists
             // AND edit state hasn't changed -- skip. Otherwise remove all and
@@ -24339,7 +24358,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     const hasExpected =
                         editState === 'e'
                             ? actions.querySelector('button[title*="Cancel"]')
-                            : isMine
+                            : canEdit
                               ? actions.querySelector('.ack-edit-post-btn')
                               : author && !isPRBody && isPRPage(path)
                                 ? actions.querySelector('.ack-suggest-reply-btn')
@@ -24379,7 +24398,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             copyBtn.classList.add('ack-copy-comment-btn');
             actionContainer.appendChild(copyBtn);
 
-            if (isMine) {
+            if (canEdit) {
                 const isEditing = editState === 'e';
 
                 if (isEditing) {
@@ -24665,11 +24684,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const looksLikeReactEditScope = (scope) => {
             if (!scope) return false;
             const buttons = [...(scope.querySelectorAll?.('button, [role="button"]') || [])]
-                .filter(isVisible)
-                .map((btn) => (btn.textContent || btn.getAttribute?.('aria-label') || '').trim().toLowerCase());
-            const hasCancel = buttons.some((text) => text === 'cancel');
-            const hasUpdate = buttons.some((text) => /^(update comment|update|save edit|save)$/.test(text));
-            return hasCancel && hasUpdate;
+                .filter(isVisible);
+            return buttons.some(isEditCancelButton) && buttons.some(isEditSaveButton);
         };
 
         for (const root of uniqueRoots) {
@@ -25060,6 +25076,15 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         let origOpacity = '';
         let clickedEdit = false;
         try {
+            const pencil = opts.isPRBody && container.querySelector(OVERVIEW_DESCRIPTION_EDIT_SELECTOR);
+            if (isVisible(pencil) && !pencil.matches(':disabled, [aria-disabled="true"]')) {
+                pencil.click();
+                const textarea = await waitForEditTextarea(container, lt);
+                if (!textarea) return false;
+                trackEditForms(textarea);
+                schedulePostEditRefresh(container);
+                return true;
+            }
             const taDirect = await tryOpenEditFormFromFragment(container, lt, 'direct edit_form lookup', opts);
             if (taDirect) {
                 ackLogEvent('edit: editor opened directly', { target: container?.id || 'unknown' });
@@ -57482,6 +57507,113 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             form.querySelector('textarea').value = 'Edited PR body';
             ackEq(shouldConfirmEditSave(form), true, 'PR description edits require diff confirmation');
         } finally {
+            host.remove();
+        }
+    });
+
+    function overviewPostEditorMarkup(kind, text) {
+        const [saveAction, cancelAction, saveLabel] = kind === 'description'
+            ? ['pull_requests.description.save', 'pull_requests.description.cancel', 'Save']
+            : ['pull_requests.comments.save_edit', 'pull_requests.comments.cancel_edit', 'Update comment'];
+        return `
+            <div class="commentBoxContainer__fixture">
+                <fieldset class="fieldSet__fixture"><div class="container__fixture">
+                    <div class="writeWrapper__fixture">
+                        <div aria-label="Formatting tools"></div>
+                        <textarea aria-label="Markdown value">${text}</textarea>
+                    </div>
+                    <div data-testid="markdown-editor-footer">
+                        <button type="button" data-dd-action-name="${cancelAction}">Cancel</button>
+                        <button type="button" data-dd-action-name="${saveAction}">${saveLabel}</button>
+                    </div>
+                </div></fieldset>
+            </div>`;
+    }
+
+    for (const [kind, wrapper] of [
+        ['description', '<section aria-label="Description"></section>'],
+        ['comment', '<article id="issuecomment-982356"></article>'],
+    ]) {
+        ackTest(`Overview ${kind} compares edits before native Save`, async () => {
+            const originalDialog = showDiffDialog;
+            const host = document.createElement('div');
+            host.innerHTML = wrapper;
+            host.firstElementChild.innerHTML = overviewPostEditorMarkup(kind, '**Original**');
+            document.body.appendChild(host);
+            const editor = host.querySelector('fieldset');
+            const ta = host.querySelector('textarea');
+            const [cancel, save] = editor.querySelectorAll('button');
+            const attempts = [];
+            const submitted = [];
+            let finish;
+            let canceled = 0;
+            save.addEventListener('click', () => submitted.push(ta.value));
+            cancel.addEventListener('click', () => canceled++);
+            try {
+                showDiffDialog = (before, after) => new Promise((resolve) => {
+                    attempts.push([before, after]);
+                    finish = resolve;
+                });
+                ta.focus();
+                save.click();
+                ackDeepEq([canceled, submitted.length], [1, 0], 'unchanged Save cancels without a native write');
+                ackAssert(save.querySelector('.ack-edit-diff-marker'), 'marks the native edit button');
+                ta.value = '**My draft**';
+                save.click();
+                ackDeepEq(attempts, [['**Original**', '**My draft**']], 'uses the original Markdown and current draft');
+                ackDeepEq(submitted, [], 'withholds the native click until confirmation');
+                finish({ action: false });
+                await Promise.resolve();
+                ackEq(ta.value, '**My draft**', 'Reject keeps the draft');
+                ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+                ackEq(attempts.length, 2, 'Ctrl+Enter uses the same comparison');
+                finish({ action: true, text: '**Accepted**' });
+                await Promise.resolve();
+                ackDeepEq(submitted, ['**Accepted**'], 'native Save runs once with the accepted text');
+            } finally {
+                finish?.({ action: false });
+                showDiffDialog = originalDialog;
+                host.remove();
+            }
+        });
+    }
+
+    ackTest('Overview description shortcut opens the native pencil and tracks the replacement editor', async () => {
+        const originalDialog = showDiffDialog;
+        const previousAlert = window.alert;
+        const host = document.createElement('div');
+        host.innerHTML = '<section aria-label="Description"><div class="markdown-body">Original</div>' +
+            '<button type="button" aria-label="Edit description" data-dd-action-name="pull_requests.description.edit"></button></section>';
+        document.body.appendChild(host);
+        let finish;
+        let rerenderedSave = '';
+        try {
+            const section = host.firstElementChild;
+            const pencil = section.querySelector('button');
+            pencil.addEventListener('click', () => { section.innerHTML = overviewPostEditorMarkup('description', 'Original'); });
+            const target = findPostEditTargetInRoot(host);
+            ackEq(target?.container, section, 'finds the Overview description without a comment menu');
+            addQuickCommentActions(host);
+            ackAssert(section.querySelector('.ack-edit-post-btn'), 'the native pencil also enables the description edit action');
+            ackEq(await triggerMenuEdit(target.container, target.header, { isPRBody: target.isPRBody }), true);
+            showDiffDialog = () => new Promise((resolve) => { finish = resolve; });
+            window.alert = (message) => { throw new Error(message); };
+            const editor = findEditForm(section.querySelector('textarea'));
+            editor.querySelector('textarea').value = 'Draft';
+            const pending = confirmEditSave(editor, findEditSaveButton(editor));
+            const replacement = section.cloneNode(false);
+            replacement.innerHTML = overviewPostEditorMarkup('description', 'Original');
+            section.replaceWith(replacement);
+            replacement.querySelector('[data-dd-action-name="pull_requests.description.save"]').addEventListener('click', () => {
+                rerenderedSave = replacement.querySelector('textarea').value;
+            });
+            finish({ action: true, text: 'Accepted draft' });
+            await pending;
+            ackEq(rerenderedSave, 'Accepted draft', 'accepts on the new description editor');
+        } finally {
+            finish?.({ action: false });
+            showDiffDialog = originalDialog;
+            window.alert = previousAlert;
             host.remove();
         }
     });
