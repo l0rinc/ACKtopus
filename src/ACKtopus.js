@@ -904,7 +904,8 @@
     const NO_CHANGES_MSG = 'No changes needed; text is already correct';
 
     const OVERVIEW_DESCRIPTION_SELECTOR = 'section[aria-label="Description"]';
-    const OVERVIEW_DESCRIPTION_EDIT_SELECTOR = 'button[data-dd-action-name="pull_requests.description.edit"]';
+    const OVERVIEW_DESCRIPTION_EDIT_SELECTOR =
+        'button[data-dd-action-name="pull_requests.description.edit"], button[aria-label="Edit description" i]';
     const EDITED_POST_CONTAINER_SELECTOR = `${COMMENT_CONTAINER_SELECTOR}, ${OVERVIEW_DESCRIPTION_SELECTOR}`;
     const PR_DESCRIPTION_ROOT_SELECTOR =
         '[data-testid="issue-body"], #issue-body, #issue-body-viewer, [data-testid="issue-body-viewer"], ' +
@@ -23233,7 +23234,15 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     const EDIT_SAVE_LABEL_RE =
-        /^(update(?:\s+(?:comment|review|review comment|reply|conversation))?|save(?:\s+(?:edit|comment|changes|reply))?)$/i;
+        /^(update(?:\s+(?:comment|review|review comment|reply|conversation|description))?|save(?:\s+(?:edit|comment|changes|reply|description))?)$/i;
+
+    const earlyDescriptionEdits = new WeakMap();
+
+    function isOverviewDescriptionTextarea(textarea, path = location.pathname) {
+        return textarea?.matches('textarea[aria-label="Markdown value" i]') &&
+            !!textarea.closest('[class*="writeWrapper__"]') &&
+            !!textarea.closest(PR_DESCRIPTION_ROOT_SELECTOR) && isPRConversationPage(path);
+    }
 
     function isEditSaveButton(btn) {
         const label = editButtonLabel(btn);
@@ -23295,7 +23304,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (!root) return null;
         return (
             root.querySelector('button.js-comment-cancel-button, button[data-testid="cancel-edit-button"]') ||
-            [...root.querySelectorAll('button')].find((b) => /^cancel$/i.test((b.textContent || '').trim())) ||
+            [...root.querySelectorAll('button')].find(isEditCancelButton) ||
             null
         );
     }
@@ -23326,7 +23335,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
         // Overview's CommentBox shares a fieldset between the Markdown editor and its footer.
         if (form.matches('fieldset, [class*="commentBoxContainer__"]') &&
-            form.querySelector(OVERVIEW_POST_EDIT_SAVE_SELECTOR)) return !!findEditCancelButton(form);
+            (form.querySelector(OVERVIEW_POST_EDIT_SAVE_SELECTOR) ||
+                (isOverviewDescriptionTextarea(ta, path) && findEditSaveButton(form)))) return !!findEditCancelButton(form);
 
         const hasReactEditShell = !!(
             form.matches?.(
@@ -23390,16 +23400,24 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (root.querySelectorAll) {
             qsa(root, EDIT_TRACKING_CANDIDATE_SELECTOR).forEach(pushScope);
         }
-        // pushScope only collects scopes that already passed isExistingPostEditForm.
-        for (const form of forms) {
-            form._ackEditTracked = true;
-            markEditSaveButtons(form);
-            const ta = findEditTextarea(form);
-            if (!ta) continue;
-            if (typeof form._ackEditInitialValue !== 'string') {
-                form._ackEditInitialValue = ta.value || '';
-            }
+        for (const form of forms) trackEditForm(form);
+    }
+
+    function trackEditForm(form, textarea = findEditTextarea(form)) {
+        form._ackEditTracked = true;
+        markEditSaveButtons(form);
+        if (textarea && typeof form._ackEditInitialValue !== 'string') {
+            form._ackEditInitialValue = earlyDescriptionEdits.get(textarea) ?? textarea.value;
         }
+    }
+
+    function findEditFormForSave(element) {
+        const form = findEditForm(element);
+        if (form && !form._ackEditTracked) {
+            const textarea = findEditTextarea(form);
+            if (earlyDescriptionEdits.has(textarea)) trackEditForm(form, textarea);
+        }
+        return form;
     }
 
     function isNoOpEditSave(form) {
@@ -23501,6 +23519,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             }
             const accepted = action !== 'unchanged' && typeof text === 'string' ? text : current;
             if (liveTextarea.value !== accepted) setTextareaValue(liveTextarea, accepted);
+            earlyDescriptionEdits.delete(liveTextarea);
             markEditDiffAccepted(liveForm, accepted);
             const saveBtn = submitter?.isConnected && liveForm.contains(submitter) ? submitter : findEditSaveButton(liveForm);
             if (saveBtn?.isConnected) saveBtn.click();
@@ -23647,7 +23666,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     document.addEventListener(
         'submit',
         (e) => {
-            const form = findEditForm(e.target);
+            const form = findEditFormForSave(e.target);
             if (!form) return;
             if (editDiffBypassActive(form)) {
                 const container = form.closest(EDITED_POST_CONTAINER_SELECTOR);
@@ -23688,7 +23707,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (!isCancel && !isSave) return;
             let form = null;
             if (isSave) {
-                form = findEditForm(btn);
+                form = findEditFormForSave(btn);
                 if (!form) return; // avoid matching unrelated "Save" buttons
                 if (editDiffBypassActive(form)) {
                     const container = btn.closest(EDITED_POST_CONTAINER_SELECTOR);
@@ -23715,6 +23734,10 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 }
             }
             const container = btn.closest(EDITED_POST_CONTAINER_SELECTOR);
+            if (isCancel && container?.closest(PR_DESCRIPTION_ROOT_SELECTOR)) {
+                const textarea = findEditTextarea(findEditForm(btn));
+                if (textarea) earlyDescriptionEdits.delete(textarea);
+            }
             if (container) schedulePostEditRefresh(container);
             if (isSave) invalidatePRContext();
         },
@@ -23733,7 +23756,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (!e.ctrlKey && !e.metaKey) return;
             const ta = e.target?.closest?.('textarea');
             if (!ta) return;
-            const form = findEditForm(ta);
+            const form = findEditFormForSave(ta);
             if (isCancelShortcut) {
                 if (!cancelEditForm(form, ta)) return;
                 e.preventDefault();
@@ -23770,8 +23793,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const ta = e.target?.closest?.('textarea');
             if (!ta) return;
             const form = findEditForm(ta);
-            if (!form) return;
-            trackEditForms(form);
+            if (form) trackEditForm(form);
+            else if (isOverviewDescriptionTextarea(ta) && !earlyDescriptionEdits.has(ta)) {
+                // GitHub can mount the footer after keyboard focus reaches the textarea.
+                earlyDescriptionEdits.set(ta, ta.value);
+            }
         },
         true,
     );
@@ -57919,6 +57945,54 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
                 ackDeepEq(submitted, ['**Accepted**'], 'native Save runs once with the accepted text');
             } finally {
                 finish?.({ action: false });
+                showDiffDialog = originalDialog;
+                host.remove();
+            }
+        });
+    }
+
+    for (const lateFooter of [false, true]) {
+        ackTest(lateFooter ? 'Overview description keeps its original Markdown before the Save footer mounts' :
+            'Overview description shows a diff without Save telemetry attributes', async () => {
+            const originalDialog = showDiffDialog;
+            const host = document.createElement('div');
+            host.innerHTML = `<section aria-label="Description">${overviewPostEditorMarkup('description', '**Original**')}</section>`;
+            const editor = host.querySelector('fieldset');
+            const ta = editor.querySelector('textarea');
+            const footer = editor.querySelector('[data-testid="markdown-editor-footer"]');
+            const save = footer.lastElementChild;
+            if (lateFooter) footer.remove();
+            else {
+                footer.querySelectorAll('button').forEach((button) => button.removeAttribute('data-dd-action-name'));
+                save.textContent = 'Save description';
+            }
+            document.body.appendChild(host);
+            const attempts = [];
+            const submitted = [];
+            let overlay;
+            save.addEventListener('click', () => submitted.push(ta.value));
+            try {
+                showDiffDialog = (before, after, options) => {
+                    attempts.push([before, after]);
+                    const decision = originalDialog(before, after, { ...options, showDuringSelfTests: true });
+                    overlay = document.querySelector('.ack-diff-dialog-overlay');
+                    return decision;
+                };
+                ta.focus();
+                ta.value = '**Draft**';
+                if (lateFooter) editor.firstElementChild.appendChild(footer);
+                save.click();
+                ackDeepEq(submitted, [], 'GitHub waits for the comparison to finish');
+                ackDeepEq(attempts, [['**Original**', '**Draft**']], 'compares the original Markdown with the edited draft');
+                ackAssert(save.querySelector('.ack-edit-diff-marker'), 'marks the live Save control');
+                ackAssert(isVisible(overlay) && getComputedStyle(overlay).opacity === '1', 'the real diff dialog is visible');
+                const accept = qsa(overlay, 'button').find((button) => button.textContent === 'Accept and update');
+                ackAssert(accept, 'the visible comparison offers Accept and update');
+                accept.click();
+                await Promise.resolve();
+                ackDeepEq(submitted, ['**Draft**'], 'runs native Save once with the accepted draft');
+            } finally {
+                if (overlay?.isConnected) qsa(overlay, 'button').find((button) => button.textContent === 'Reject')?.click();
                 showDiffDialog = originalDialog;
                 host.remove();
             }
