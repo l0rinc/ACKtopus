@@ -906,6 +906,7 @@
     const EDITED_POST_CONTAINER_SELECTOR = `${COMMENT_CONTAINER_SELECTOR}, ${OVERVIEW_DESCRIPTION_SELECTOR}`;
     const PR_DESCRIPTION_ROOT_SELECTOR =
         '[data-testid="issue-body"], #issue-body, #issue-body-viewer, [data-testid="issue-body-viewer"], ' +
+        ':is(div, article, section)[id^="issue-"]:has(a[id^="issue-"][id$="-permalink"]), ' +
         `.js-command-palette-pull-body, [id^="pullrequest-"], ${OVERVIEW_DESCRIPTION_SELECTOR}`;
     const PR_HEADER_ROOT_SELECTOR =
         '#partial-discussion-header, .gh-header, .gh-header-show, .js-discussion-header, ' +
@@ -18604,6 +18605,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const now = Date.now();
         const previous = jevDiagnosticEvents.get(eventKey);
         if (previous && now - previous.ts < intervalMs) return;
+        if (typeof details === 'function') details = details();
         let signature = '';
         try { signature = JSON.stringify(details); } catch (_) { signature = String(details); }
         if (previous && previous.signature === signature && now - previous.ts < repeatMs) return;
@@ -20757,6 +20759,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     let jevDescriptionDomRetryTimer = null;
     let jevDescriptionDomRetryPath = '';
     let jevDescriptionDomRetryAttempts = 0;
+    const JEV_DESCRIPTION_DOM_RETRY_DELAYS_MS = [250, 500, 1000, 2000, 4000, 8000];
     let jevLastPRDescriptionContextKey = '';
 
     function dismissJevReadingHover() {
@@ -21164,13 +21167,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const pr = jevReviewPageContext();
         const body = jevPRDescriptionBody();
         if (!pr || !body || !body.isConnected) {
-            jevDiagnostic('description waiting for DOM', {
+            jevDiagnostic('description waiting for DOM', () => ({
                 pullRequestParsed: !!pr,
                 descriptionFound: !!body,
                 descriptionConnected: !!body?.isConnected,
                 pullBodyRootsInDOM: document.querySelectorAll(PR_DESCRIPTION_ROOT_SELECTOR).length,
                 markdownBodiesInDOM: document.querySelectorAll(MARKDOWN_BODY_SELECTOR).length,
-            }, { key: 'description-dom', intervalMs: 3000, level: 'warn' });
+            }), { key: 'description-dom', intervalMs: 3000, level: 'warn' });
             scheduleJevDescriptionDomRetry();
             return;
         }
@@ -21373,22 +21376,18 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             jevDescriptionDomRetryAttempts = 0;
         }
         if (jevDescriptionDomRetryTimer !== null) return;
-        if (jevDescriptionDomRetryAttempts >= 20) {
+        if (jevDescriptionDomRetryAttempts >= JEV_DESCRIPTION_DOM_RETRY_DELAYS_MS.length) {
             jevDiagnostic('description DOM retry exhausted', {
                 attempts: jevDescriptionDomRetryAttempts,
                 state: 'PR description still absent after hydration retries',
             }, { key: 'description-dom-retry-exhausted', intervalMs: 0, repeatMs: 60000, level: 'warn' });
             return;
         }
-        const attempt = ++jevDescriptionDomRetryAttempts;
-        const delay = Math.min(1000, 150 + attempt * 100);
-        jevDiagnostic('description DOM retry scheduled', { attempt, delayMs: delay }, {
-            key: 'description-dom-retry', intervalMs: 0, repeatMs: 0,
-        });
+        const delay = JEV_DESCRIPTION_DOM_RETRY_DELAYS_MS[jevDescriptionDomRetryAttempts++];
         jevDescriptionDomRetryTimer = setTimeout(() => {
             jevDescriptionDomRetryTimer = null;
             if (location.pathname !== path || !isPRConversationPage() || !jevDescriptionReadingEnabled()) return;
-            queueJevDescriptionReading();
+            scheduleJevDescriptionReading();
         }, delay);
     }
 
@@ -33393,14 +33392,19 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     });
 
     ackTest('GitHub overview description and article actions stay with their own bodies', () => {
+        const original = { readPRSSRData, getCurrentGitHubLogin };
         const root = document.createElement('div');
         root.innerHTML = '<section aria-label="Description"><div class="markdown-body">A PR description.</div></section>' +
             '<article id="issuecomment-982345"><div data-testid="comment-header"><a data-testid="avatar-link" href="/layout-reviewer"><img alt="@layout-reviewer"></a></div><div class="markdown-body">ACK abcdef0123</div></article>' +
             '<article id="pullrequestreview-982346"><div data-testid="comment-header"><a class="author">reviewer</a></div><div class="markdown-body">Second body</div></article>';
         document.body.appendChild(root);
         try {
-            addQuickCommentActions(root);
-            addQuickCommentActions(root);
+            const path = '/bitcoin/bitcoin/pull/990123';
+            getCurrentGitHubLogin = () => 'fixture-viewer';
+            let author = 'fixture-author';
+            readPRSSRData = () => ({ payload: { pullRequestsLayoutRoute: { pullRequest: { author: { login: author } } } } });
+            addQuickCommentActions(root, path);
+            addQuickCommentActions(root, path);
             ackEq(root.querySelectorAll('.ack-quick-actions').length, 3, 'one action group per description or posted article');
             ackAssert(findUserAcks('layout-reviewer').includes(root.querySelector('article')), 'ACK discovery resolves an avatar-only author link');
             const description = root.querySelector('section');
@@ -33411,7 +33415,58 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 ackEq(header.closest(COMMENT_CONTAINER_BASE_SELECTOR), article, 'comment tools resolve the whole posted article');
                 ackEq(article.querySelectorAll('.ack-quick-actions').length, 1);
             }
-        } finally { root.remove(); }
+            author = 'fixture-viewer';
+            addQuickCommentActions(root, path);
+            ackAssert(description.querySelector('.ack-edit-post-btn'), 'the PR author gets the edit action');
+        } finally {
+            ({ readPRSSRData, getCurrentGitHubLogin } = original);
+            root.remove();
+        }
+    });
+
+    ackTest('PR description lookup recognizes the issue permalink without confusing a nearby reply', () => {
+        const originalConversationPage = isPRConversationPage;
+        const root = document.createElement('div');
+        root.innerHTML = '<article id="issuecomment-982348"><div class="markdown-body">A reply comes first.</div></article>' +
+            '<div id="issue-5876460237"><header><a id="issue-5876460237-permalink" href="#issue-5876460237">Posted</a></header>' +
+            '<div class="comment-body">The description.</div></div>';
+        try {
+            isPRConversationPage = () => true;
+            const description = root.querySelector('.comment-body');
+            ackEq(findPRDescriptionBody(root), description, 'uses GitHub’s description permalink');
+            ackEq(jevPRDescriptionBody(root), description, 'shares the description lookup with Jev');
+            root.querySelector('[id$="-permalink"]').remove();
+            ackEq(findPostedPRDescriptionBody(root), null, 'an ordinary Markdown body alone is insufficient');
+        } finally { isPRConversationPage = originalConversationPage; }
+    });
+
+    ackTest('Missing PR description backs off and stops polling', () => {
+        const original = { isPRConversationPage, jevDescriptionReadingEnabled, scheduleJevDescriptionReading };
+        const originalTimeout = window.setTimeout;
+        const retryState = [jevDescriptionDomRetryPath, jevDescriptionDomRetryTimer, jevDescriptionDomRetryAttempts];
+        const timers = [];
+        let refreshes = 0;
+        try {
+            isPRConversationPage = () => true;
+            jevDescriptionReadingEnabled = () => true;
+            scheduleJevDescriptionReading = () => refreshes++;
+            jevDescriptionDomRetryPath = location.pathname;
+            jevDescriptionDomRetryTimer = null;
+            jevDescriptionDomRetryAttempts = 0;
+            window.setTimeout = (run, delay) => timers.push({ run, delay });
+            for (let i = 0; i < 8; i++) {
+                scheduleJevDescriptionDomRetry();
+                scheduleJevDescriptionDomRetry();
+                timers[i]?.run();
+            }
+            ackDeepEq(timers.map(({ delay }) => delay), [250, 500, 1000, 2000, 4000, 8000],
+                'allows slow hydration with a bounded number of scans');
+            ackEq(refreshes, 6, 'each retry queues one background read');
+        } finally {
+            ({ isPRConversationPage, jevDescriptionReadingEnabled, scheduleJevDescriptionReading } = original);
+            window.setTimeout = originalTimeout;
+            [jevDescriptionDomRetryPath, jevDescriptionDomRetryTimer, jevDescriptionDomRetryAttempts] = retryState;
+        }
     });
 
     ackTest('GitHub overview formatting controls use the native toolbar and shared fieldset', () => {
