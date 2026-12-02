@@ -16713,7 +16713,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 btn.dataset.ackOrigLabel = buttonBaseLabel(btn);
             }
             if (btn) {
-                btn.textContent = btn.dataset.ackOrigLabel + ' ⏳';
+                const label = `${btn.dataset.ackOrigLabel} ⏳`;
+                if (btn.textContent !== label) btn.textContent = label;
                 btn.title = `${btn.dataset.ackOrigLabel} will be added to your pending review`;
             }
             // Remove "Start a review" button if present
@@ -19787,6 +19788,23 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (!textHashes.has(body)) textHashes.set(body, jevCommentTextHash(body));
             return textHashes.get(body);
         };
+        const liveBodiesByThread = new Map();
+        const findReplacement = (root, removed, permalink) => {
+            if (!root || !permalink) return null;
+            let byIdentity = liveBodiesByThread.get(root);
+            if (!byIdentity) {
+                byIdentity = new Map();
+                liveBodiesByThread.set(root, byIdentity);
+                for (const candidate of root.querySelectorAll(MARKDOWN_BODY_SELECTOR)) {
+                    const url = jevCommentOwnPermalink(candidate);
+                    if (!url) continue;
+                    const key = `${url}\0${textHash(candidate)}`;
+                    if (!byIdentity.has(key)) byIdentity.set(key, []);
+                    byIdentity.get(key).push(candidate);
+                }
+            }
+            return byIdentity.get(`${permalink}\0${textHash(removed)}`)?.find((candidate) => candidate !== removed);
+        };
         for (const mutation of mutations) {
             const target = mutation.target?.nodeType === 3 ? mutation.target.parentElement : mutation.target;
             if (!target?.closest) continue;
@@ -19809,11 +19827,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             for (const node of mutation.removedNodes || []) {
                 for (const removed of bodiesIn(node)) {
                     if (removed.isConnected) continue;
-                    const permalink = jevCommentOwnPermalink(removed);
-                    const replacement = permalink && [...(root?.querySelectorAll?.(MARKDOWN_BODY_SELECTOR) || [])]
-                        .find((candidate) => candidate !== removed &&
-                            jevCommentOwnPermalink(candidate) === permalink &&
-                            textHash(candidate) === textHash(removed));
+                    const replacement = findReplacement(root, removed, jevCommentOwnPermalink(removed));
                     if (replacement) {
                         stableBodies.add(replacement);
                         const record = jevCommentSeenBodies.get(removed);
@@ -20327,8 +20341,10 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (immediate) {
             const previousTimer = jevDiffSettleTimers.get(file);
             if (previousTimer !== undefined) clearTimeout(previousTimer);
-            const queuedIndex = jevVisibleDiffQueue.indexOf(file);
-            if (queuedIndex >= 0) jevVisibleDiffQueue.splice(queuedIndex, 1);
+            else if (jevDiffPending.has(file)) {
+                const queuedIndex = jevVisibleDiffQueue.indexOf(file);
+                if (queuedIndex >= 0) jevVisibleDiffQueue.splice(queuedIndex, 1);
+            }
             jevDiffPending.add(file);
             jevDiffSettleTimers.set(file, setTimeout(() => settleJevDiffFile(file), JEV_DIFF_SETTLE_MS));
         } else {
@@ -20414,13 +20430,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             // re-scan it; a file whose rows only arrived now starts being watched.
             const newlyObserved = observeJevDiffFile(file);
             if (!newlyObserved && jevDiffObserved.has(file)) queueJevDiffFile(file, jevElementNearViewport(file, 300));
+            const path = readDiffFilePath(file);
             jevDiagnostic('diff DOM update', {
-                path: readDiffFilePath(file) || '(path not rendered yet)',
-                rows: file.querySelectorAll('tr').length,
+                path: path || '(path not rendered yet)',
                 state: newlyObserved
                     ? jevDiffPending.has(file) ? 'visible file queued immediately' : 'waiting to enter viewport'
                     : jevDiffObserved.has(file) ? 'queued for rescan' : 'waiting for diff rows',
-            }, { key: readDiffFilePath(file) || 'unknown-file', intervalMs: 1500 });
+            }, { key: path || 'unknown-file', intervalMs: 1500 });
             return;
         }
         // GitHub streams later files in as new subtrees; the document-level pass
@@ -22274,6 +22290,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         '.ack-config-overlay',
         '.ack-diff-dialog-overlay',
         '.ack-quick-actions',
+        '.ack-start-review-btn',
+        '.ack-submit-review-wrap',
+        '.ack-toolbar-item',
         '.ack-commit-explain-panel',
         '.ack-explain-panel',
         '.ack-github-review-options',
@@ -22324,6 +22343,18 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         return !!root.closest?.(ACK_MUTATION_OWNED_SELECTOR);
     }
 
+    function mutationChangesGitHubContent(mutation) {
+        const target = mutation.target.nodeType === 1 ? mutation.target : mutation.target.parentElement;
+        if (isAckOwnedMutationRoot(target)) return false;
+        if (mutation.type !== 'childList') return true;
+        for (const nodes of [mutation.addedNodes, mutation.removedNodes]) {
+            for (const node of nodes) {
+                if (!isAckOwnedMutationRoot(node)) return true;
+            }
+        }
+        return false;
+    }
+
     function compactMutationRoots(roots) {
         const connected = roots.filter((root) => root === document || root?.isConnected);
         const rootSet = new Set(connected);
@@ -22369,7 +22400,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 if (mutationRootMayNeedDocInjectors(n)) pendingMutationDocRefreshNeeded = true;
             }
             for (const n of m.removedNodes) {
-                if (n.nodeType !== 1) continue;
+                if (n.nodeType !== 1 || isAckOwnedMutationRoot(n)) continue;
                 if (mutationRootMayAffectPendingReview(n)) {
                     changed = true;
                     pendingMutationReviewUiChanged = true;
@@ -22395,58 +22426,62 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         );
     }
 
-    function requeueDomMutationBatch(roots, startIndex, flags, delayMs, reason) {
-        for (let j = startIndex; j < roots.length; j++) pendingMutationRoots.add(roots[j]);
-        pendingMutationReviewUiChanged ||= flags.reviewUiChanged;
-        pendingMutationDocRefreshNeeded ||= flags.docRefreshNeeded;
+    function requeueDomMutationBatch(batch, delayMs, reason) {
         mutationPending = true;
-        scheduleAckBackgroundWork('dom-observer', ({ isCanceled }) => drainDomMutationBatch(isCanceled), {
+        scheduleAckBackgroundWork('dom-observer', ({ isCanceled }) => drainDomMutationBatch(isCanceled, batch), {
             delayMs,
             reason,
         });
     }
 
-    function drainDomMutationBatch(isCanceled) {
-        mutationPending = false;
-        const roots = compactMutationRoots([...pendingMutationRoots]);
-        const reviewUiChanged = pendingMutationReviewUiChanged;
-        const docRefreshNeeded = pendingMutationDocRefreshNeeded;
-        pendingMutationRoots.clear();
-        pendingMutationReviewUiChanged = false;
-        pendingMutationDocRefreshNeeded = false;
-        if (roots.length === 0 && !reviewUiChanged) return;
+    function drainDomMutationBatch(isCanceled, batch = null) {
+        if (!batch) {
+            // Keep one compacted snapshot across yields. New mutations collect separately.
+            batch = {
+                roots: compactMutationRoots([...pendingMutationRoots]),
+                next: 0,
+                reviewUiChanged: pendingMutationReviewUiChanged,
+                docRefreshNeeded: pendingMutationDocRefreshNeeded,
+            };
+            pendingMutationRoots.clear();
+            pendingMutationReviewUiChanged = false;
+            pendingMutationDocRefreshNeeded = false;
+            ackBackgroundLog('mutation injector batch', {
+                roots: batch.roots.length,
+                pending_review: batch.reviewUiChanged,
+                document_refresh: batch.docRefreshNeeded,
+                last_activity: _ackLastActivityReason,
+            });
+        }
+        const { roots, reviewUiChanged } = batch;
+        const docRefreshNeeded = batch.docRefreshNeeded && (roots.length > 0 || reviewUiChanged);
         const ctx = currentInjectContext();
-        ackBackgroundLog('mutation injector batch', {
-            roots: roots.length,
-            pending_review: reviewUiChanged,
-            document_refresh: docRefreshNeeded,
-            last_activity: _ackLastActivityReason,
-        });
-        let processed = 0;
-        let processedThisRun = 0;
-        const flags = { reviewUiChanged, docRefreshNeeded };
-        for (const root of roots) {
+        const end = Math.min(batch.next + ACK_MUTATION_ROOT_BATCH_SIZE, roots.length);
+        while (batch.next < end) {
             if (isCanceled()) {
-                // Re-queue the current root plus all unprocessed ones and restore the
-                // consumed flags, so the rescheduled drain does not lose work.
-                requeueDomMutationBatch(roots, processed, flags, 160, 'canceled-mid-batch');
+                requeueDomMutationBatch(batch, 160, 'canceled-mid-batch');
                 return;
             }
-            processed++;
+            const root = roots[batch.next++];
             if (root !== document && !root.isConnected) continue;
             runRootInjectors(root, ctx);
-            processedThisRun++;
-            if (processed < roots.length && processedThisRun >= ACK_MUTATION_ROOT_BATCH_SIZE) {
-                requeueDomMutationBatch(roots, processed, flags, 80, 'root-batch-budget');
-                return;
-            }
         }
+        if (batch.next < roots.length) {
+            requeueDomMutationBatch(batch, 80, 'root-batch-budget');
+            return;
+        }
+        mutationPending = false;
         if (docRefreshNeeded && shouldRunDocInjectorsAfterMutation(ctx)) scheduleDocInjectorsAfterMutation();
         if (ctx.onPR && reviewUiChanged) resyncPendingReviewUi(document);
+        if (pendingMutationRoots.size || pendingMutationReviewUiChanged || pendingMutationDocRefreshNeeded) {
+            requeueDomMutationBatch(null, 120, 'mutation');
+        }
     }
 
     new MutationObserver((mutations) => {
         if (_ackTesting || !shouldRunEditorInjectors()) return;
+        mutations = mutations.filter(mutationChangesGitHubContent);
+        if (!mutations.length) return;
         jevInvalidateChangedDescription(mutations);
         jevInvalidateChangedCommentBadges(mutations);
         if (!collectDomMutationBatch(mutations)) return;
@@ -22461,11 +22496,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             });
         }
         if (mutationPending) return;
-        mutationPending = true;
-        scheduleAckBackgroundWork('dom-observer', ({ isCanceled }) => drainDomMutationBatch(isCanceled), {
-            delayMs: 120,
-            reason: 'mutation',
-        });
+        requeueDomMutationBatch(null, 120, 'mutation');
     }).observe(document.body, { childList: true, characterData: true, subtree: true });
 
     // Attribute observer: catches edit-mode class flips (is-comment-editing,
@@ -34641,6 +34672,39 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
     });
 
+    ackTest('Jev hydration matches replacement comments with one thread scan', () => {
+        const original = { jevConfigured, parsePR };
+        const pr = { owner: 'octo', repo: 'replica', pr: '90011' };
+        const versionKey = jevCommentPRKey(pr);
+        const version = jevCommentCacheVersions.get(versionKey);
+        const thread = document.createElement('div');
+        thread.className = 'js-line-comments';
+        thread.innerHTML = Array.from({ length: 32 }, (_, index) => {
+            const id = `discussion_r${907400 + index}`;
+            return `<div class="review-comment" id="${id}"><a id="${id}-permalink" href="#${id}"></a>` +
+                `<div class="markdown-body">Comment ${index}</div></div>`;
+        }).join('');
+        const previous = [...thread.children];
+        const replacement = previous.map((comment) => comment.cloneNode(true));
+        thread.replaceChildren(...replacement);
+        let scans = 0;
+        const query = thread.querySelectorAll.bind(thread);
+        thread.querySelectorAll = (selector) => {
+            if (selector === MARKDOWN_BODY_SELECTOR) scans++;
+            return query(selector);
+        };
+        try {
+            parsePR = () => pr;
+            jevConfigured = true;
+            jevInvalidateChangedCommentBadges([{ type: 'childList', target: thread,
+                removedNodes: previous, addedNodes: replacement }]);
+            ackEq(jevCommentCacheVersions.get(versionKey), version, 'unchanged IDs and text keep their public proof');
+            ackEq(scans, 1, 'one lookup indexes the entire replacement thread');
+        } finally {
+            ({ jevConfigured, parsePR } = original);
+        }
+    });
+
     ackTest('Jev comment mutation observer watches in-place text edits', () => {
         ackAssert(_ackSource.includes('jevInvalidateChangedCommentBadges(mutations);'),
             'the main mutation observer calls the comment invalidation hook');
@@ -43268,6 +43332,10 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             ackEq(isAckOwnedMutationRoot(child), false, 'keeps GitHub-owned content');
             parent.className = 'timeline-comment ack-overflow-fix';
             ackEq(isAckOwnedMutationRoot(parent), false, 'keeps GitHub hosts annotated by ACKtopus');
+            const mutation = { type: 'childList', target: parent, addedNodes: [ackUi], removedNodes: [] };
+            ackEq(mutationChangesGitHubContent(mutation), false, 'ignores an injected badge or control added to a native host');
+            mutation.addedNodes.push(parent.ownerDocument.createTextNode('edited text'));
+            ackEq(mutationChangesGitHubContent(mutation), true, 'an ACKtopus control cannot hide a native text change');
             ackEq(mutationRootMayAffectPendingReview(child), false, 'ordinary removals need no pending-review rescan');
             child.className = 'js-pending-review-comment';
             ackEq(mutationRootMayAffectPendingReview(child), true, 'pending-comment removal requests a state rescan');
@@ -43280,17 +43348,94 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
     });
 
-    ackTest('MutationObserver caps root processing per drain', () => {
-        const source = _ackSource;
-        const drainFn = sourceSection(source, 'function drainDomMutationBatch', '// Attribute observer:');
-        ackAssert(source.includes('const ACK_MUTATION_ROOT_BATCH_SIZE = 16'), 'defines a per-drain root budget');
-        ackAssert(drainFn.includes('processedThisRun'), 'tracks roots handled by one drain');
-        ackAssert(drainFn.includes('ACK_MUTATION_ROOT_BATCH_SIZE'), 'uses the root budget while draining');
-        ackAssert(drainFn.includes("'root-batch-budget'"), 'reschedules when the root budget is exhausted');
-        ackAssert(
-            drainFn.includes('requeueDomMutationBatch(roots, processed, flags, 80,'),
-            'requeues remaining roots after hitting the budget',
-        );
+    ackTest('MutationObserver processes large batches in slices without walking the backlog again', () => {
+        const original = { compactMutationRoots, runRootInjectors, scheduleAckBackgroundWork };
+        const originalRoots = [...pendingMutationRoots];
+        const originalFlags = [mutationPending, pendingMutationReviewUiChanged, pendingMutationDocRefreshNeeded];
+        const host = document.createElement('div');
+        host.innerHTML = '<div></div>'.repeat(64);
+        document.body.appendChild(host);
+        const queued = [];
+        const processed = [];
+        const inspected = [];
+        const roots = [...host.children];
+        try {
+            compactMutationRoots = (input) => { inspected.push(input.length); return original.compactMutationRoots(input); };
+            runRootInjectors = (root) => processed.push(root);
+            scheduleAckBackgroundWork = (_, run) => queued.push(run);
+            pendingMutationRoots.clear();
+            for (const root of roots) pendingMutationRoots.add(root);
+            mutationPending = true;
+            pendingMutationReviewUiChanged = pendingMutationDocRefreshNeeded = false;
+            drainDomMutationBatch(() => false);
+            ackEq(processed.length, 16, 'yields after one slice');
+            queued.shift()({ isCanceled: () => true });
+            ackEq(processed.length, 16, 'an interruption preserves the remaining roots');
+            const added = host.appendChild(document.createElement('div'));
+            pendingMutationRoots.add(added);
+            for (let i = 0; queued.length && i < 8; i++) queued.shift()({ isCanceled: () => false });
+            const expected = [...roots, added];
+            ackEq(processed.length, expected.length, 'processes every root once');
+            ackAssert(processed.every((root, i) => root === expected[i]), 'new arrivals wait behind the original snapshot');
+            ackDeepEq(inspected, [64, 1], 'compacts each snapshot once across slices and cancellations');
+            ackEq(mutationPending, false, 'drain returns to idle');
+        } finally {
+            ({ compactMutationRoots, runRootInjectors, scheduleAckBackgroundWork } = original);
+            pendingMutationRoots.clear();
+            for (const root of originalRoots) pendingMutationRoots.add(root);
+            [mutationPending, pendingMutationReviewUiChanged, pendingMutationDocRefreshNeeded] = originalFlags;
+            host.remove();
+        }
+    });
+
+    ackTest('Removing the script’s Review button does not request another pending-review scan', () => {
+        const original = pendingMutationReviewUiChanged;
+        const host = document.createElement('div');
+        host.innerHTML = '<div class="color-bg-subtle ack-submit-review-wrap">Review</div><div class="js-pending-review-comment"></div>';
+        const observer = new MutationObserver(() => {});
+        observer.observe(host, { childList: true });
+        try {
+            pendingMutationReviewUiChanged = false;
+            host.firstElementChild.remove();
+            ackEq(collectDomMutationBatch(observer.takeRecords()), false, 'removing the injected control schedules no work');
+            host.firstElementChild.remove();
+            ackEq(collectDomMutationBatch(observer.takeRecords()), true, 'removing a GitHub pending comment still schedules a scan');
+        } finally {
+            pendingMutationReviewUiChanged = original;
+            observer.disconnect();
+        }
+    });
+
+    ackTest('Streamed diff updates do not enumerate the whole file to log a row mutation', () => {
+        const original = { _ackTesting, jevEnabled, observeJevDiffFile, queueJevDiffFile, jevDiagnostic };
+        const file = document.createElement('div');
+        file.className = 'js-file';
+        file.dataset.path = 'src/fixture.cpp';
+        file.innerHTML = `<table>${'<tr><td>Changed line</td></tr>'.repeat(128)}</table>`;
+        document.body.appendChild(file);
+        let fullScans = 0;
+        let queued = 0;
+        const query = file.querySelectorAll.bind(file);
+        const rows = [...query('tr')];
+        try {
+            _ackTesting = false;
+            jevEnabled = () => true;
+            observeJevDiffFile = () => false;
+            jevDiffObserved.add(file);
+            queueJevDiffFile = () => queued++;
+            jevDiagnostic = () => {};
+            file.querySelectorAll = (selector) => {
+                if (selector === 'tr') fullScans++;
+                return query(selector);
+            };
+            for (const row of rows) queueJevDiffUpdates(row);
+            ackEq(queued, rows.length, 'each real update keeps its settle notification');
+            ackEq(fullScans, 0, 'row updates do not recount the file');
+        } finally {
+            ({ _ackTesting, jevEnabled, observeJevDiffFile, queueJevDiffFile, jevDiagnostic } = original);
+            jevDiffObserved.delete(file);
+            file.remove();
+        }
     });
 
     ackTest('MutationObserver scheduling is lifetime-aware and interaction-aware', () => {
@@ -47846,7 +47991,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         );
         // Doc injectors should be OUTSIDE the for-of-roots loop so expensive
         // global scans (commit nav / commit explain / force-push links) only run once.
-        const loopStart = obsBlock.indexOf('for (const root of roots)');
+        const loopStart = obsBlock.indexOf('while (batch.next < end)');
         const afterLoopStart = obsBlock.indexOf('if (docRefreshNeeded', loopStart);
         const insideLoop = obsBlock.slice(loopStart, afterLoopStart);
         const afterLoop = obsBlock.slice(afterLoopStart);
