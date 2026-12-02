@@ -25556,16 +25556,16 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         };
 
         // Classic UI: <details> with reaction classes
-        const triggers = [];
+        const triggers = new Map();
         qsa(
             root,
             'details.js-reaction-popover-container, details.new-reactions-dropdown, ' +
                 'details.js-comment-header-reaction-button',
-        ).forEach((dd) => triggers.push({ el: dd, type: 'details' }));
+        ).forEach((dd) => triggers.set(dd, 'details'));
 
         qsa(root, 'summary[aria-label*="reaction" i], summary[aria-label*="react" i]').forEach((s) => {
             const dd = s.closest('details');
-            if (dd && !triggers.some((t) => t.el === dd)) triggers.push({ el: dd, type: 'details' });
+            if (dd) triggers.set(dd, 'details');
         });
         // React UI: standalone button with reaction aria-label or smiley icon.
         // Only the add selector opens on hover. Existing emoji chips keep
@@ -25573,19 +25573,16 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         qsa(root, 'button[aria-label*="reaction" i], button[aria-label*="react" i]').forEach((btn) => {
             if (btn.closest('details')) return;
             if (isExistingReactionButton(btn)) return;
-            if (triggers.some((t) => t.el === btn)) return;
-            triggers.push({ el: btn, type: 'button' });
+            triggers.set(btn, 'button');
         });
         qsa(root, '.octicon-smiley').forEach((icon) => {
             const btn = icon.closest('button, summary');
-            if (btn && !triggers.some((t) => t.el === btn || t.el === btn.closest('details')))
-                triggers.push({
-                    el: btn.closest('details') || btn,
-                    type: btn.closest('details') ? 'details' : 'button',
-                });
+            if (!btn) return;
+            const details = btn.closest('details');
+            triggers.set(details || btn, details ? 'details' : 'button');
         });
 
-        for (const { el: trigger, type } of triggers) {
+        for (const [trigger, type] of triggers) {
             if (!isAddReactionTrigger(trigger, type)) continue;
             if (isOwnReactionTrigger(trigger)) continue;
             const openTarget = type === 'details' ? trigger.querySelector('summary') || trigger : trigger;
@@ -41996,6 +41993,28 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         ackAssert(fn.includes('js-reaction-group-button'), 'skips reaction group buttons');
         ackAssert(fn.includes('g-emoji'), 'skips React-UI buttons that embed a g-emoji');
         ackAssert(fn.includes('reacted with'), 'skips buttons whose aria-label describes an existing reaction');
+    });
+
+    ackTest('Reaction picker scans add controls without repeatedly walking their ancestors', () => {
+        const host = document.createElement('div');
+        host.innerHTML = '<details class="js-reaction-popover-container"><summary aria-label="Add your reaction">' +
+            '<svg class="octicon-smiley"></svg></summary></details>';
+        host.innerHTML = host.innerHTML.repeat(64) + '<details id="reactor-list"><summary>Who reacted</summary>' +
+            '<button aria-label="reviewer reacted with heart emoji" aria-disabled="true"></button></details>';
+        let detailLookups = 0;
+        const addControls = host.querySelectorAll('.js-reaction-popover-container');
+        for (const details of addControls) {
+            const summary = details.firstElementChild;
+            const closest = summary.closest.bind(summary);
+            summary.closest = (selector) => {
+                if (selector === 'details') detailLookups++;
+                return closest(selector);
+            };
+        }
+        autoOpenReactionPopup(host);
+        ackEq(host.querySelectorAll('[data-ack-reaction-hover]').length, addControls.length, 'binds every add control');
+        ackAssert(!host.querySelector('#reactor-list').dataset.ackReactionHover, 'keeps the reactor list native');
+        ackEq(detailLookups, addControls.length * 2, 'resolves each summary once per matching selector');
     });
 
     ackTest('autoOpenReactionPopup hovering an existing emoji leaves the picker closed', async () => {
@@ -59455,7 +59474,9 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         qsa(document, 'button[aria-label*="reaction" i], button[aria-label*="react" i], .octicon-smiley').forEach(
             (el) => {
                 const trigger = el.closest('button, summary');
-                if (!trigger) return;
+                if (!trigger || isExistingReactionButton(trigger)) return;
+                const label = trigger.getAttribute('aria-label') || '';
+                if (!/\badd(?: or remove)? (?:your )?reactions?\b/i.test(label) && !trigger.querySelector('.octicon-smiley')) return;
                 triggerSet.add(trigger.closest('details') || trigger);
             },
         );
