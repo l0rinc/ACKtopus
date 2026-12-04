@@ -12790,6 +12790,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         closeBtn.textContent = '✕';
         closeBtn.title = 'Close robot panel';
         closeBtn.setAttribute('aria-label', 'Close robot panel');
+        closeBtn.setAttribute('aria-keyshortcuts', 'Escape');
         Object.assign(closeBtn.style, {
             padding: '0 6px',
             background: 'transparent',
@@ -12815,6 +12816,12 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         closeBtn.addEventListener('click', () => {
             if (onRobotHistoryCleared) window.removeEventListener(ROBOT_CHAT_HISTORY_CLEARED_EVENT, onRobotHistoryCleared);
             panel.remove();
+        });
+        panel.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+            e.preventDefault();
+            e.stopPropagation();
+            closeBtn.click();
         });
 
         header.appendChild(title);
@@ -50981,6 +50988,33 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             gatherPageIndex = previousIndex;
             gatherChatContext = previousChatContext;
             panel?.querySelector('button[title="Close robot panel"]')?.click();
+        }
+    });
+
+    ackTest('Escape in the Robot panel closes it and preserves the discussion', () => {
+        const previousIndex = gatherPageIndex;
+        const key = robotChatHistoryKeyForPage();
+        let panel;
+        try {
+            gatherPageIndex = () => [];
+            GM_setValue(key, [
+                { id: 'saved-thread', title: 'Saved', updatedAt: 1, messages: [{ role: 'user', content: 'Saved question' }] },
+            ]);
+            panel = buildChatPanel();
+            document.body.appendChild(panel);
+            document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            ackAssert(panel.isConnected, 'Escape outside the panel leaves it open');
+            const input = panel.querySelector('textarea');
+            input.focus();
+            input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true }));
+            ackAssert(panel.isConnected, 'Escape during text composition leaves it open');
+            input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            ackAssert(!panel.isConnected, 'Escape closes the panel from the chat input');
+            ackEq(GM_getValue(key, [])[0].messages[0].content, 'Saved question', 'keeps the saved discussion');
+        } finally {
+            gatherPageIndex = previousIndex;
+            if (panel?.isConnected) panel.querySelector('button[aria-label="Close robot panel"]').click();
+            GM_deleteValue(key);
         }
     });
 
