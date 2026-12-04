@@ -6874,6 +6874,22 @@
 - Use \`backticks\` for code symbols, paths, commands, options, and other code-like names.
 - Ground factual claims in the supplied diff, comments, tests, logs, or links. State what evidence is missing instead of guessing.`;
 
+    // Adapted from bitcoin-core-dev's PR and reviewer prose guidance.
+    const REVIEW_REPLY_PROSE_RULES = `Assume the recipient knows the code at the anchor and the discussion so far. Use the anchor and thread for context rather than restating them. A direct one-sentence suggestion is enough when its reason is already evident.
+For a nontrivial suggestion, connect the concrete concern to the proposed edit and what it would improve. Include a tradeoff only when it affects the decision. Let a code example carry the mechanics.
+Preserve the user's stance and connected reasoning. Use plain words, active verbs, and natural contractions. Distinguish current behavior from what a proposed change would do.`;
+
+    const PRIVATE_REVIEW_OUTPUT_RULE =
+        'This output is a private review aid. Do NOT draft a PR review comment and do NOT propose posting anything.';
+
+    const CHAT_RESPONSE_RULES = `Lead with the answer. For a focused question, usually one to three sentences suffice. Use short bullets for distinct points and expand when the question needs evidence or the user asks for detail.
+Keep only what helps the reader understand the behavior, consequence, or decision. Keep cause and effect together, skip canned openings and closing recaps, and avoid em dashes and semicolons in prose. Preserve punctuation in code and quotations.
+
+Use this as a private review aid. If explicitly asked for paste-ready review prose, return the requested draft without a preamble.
+For a requested review reply: ${REVIEW_REPLY_PROSE_RULES}
+For a requested PR description, explain the concrete failure or cost and why it matters before describing the fix. Preserve useful existing structure when revising. Mention validation only when the supplied evidence supports it and it helps reviewers assess the change.
+For a requested commit message, use a concise component prefix and imperative subject. Add a body only when it carries rationale the subject cannot cover.`;
+
     const BITCOIN_CORE_PR_DESCRIPTION_RULES = `Bitcoin Core PR-description rules:
 - Put the concrete problem before the fix and optimize for deletion before adding prose.
 - Use compact inline prefixes such as \`**Problem:** Text\` and \`**Fix:** Text\` when that structure already exists or clearly improves a short PR body. Preserve meaningful existing headings in longer descriptions, and do not rewrite the structure only to impose a template.
@@ -7267,7 +7283,7 @@ Return only the corrected text. If nothing needs fixing, return the original tex
 Search carefully for subtle bugs, but report only concerns grounded in the supplied code or evidence.
 Prioritize consensus safety, determinism, and security. Consider worst-case behavior and DoS angles.
 Judge whether the change solves a concrete problem and whether its complexity, performance, and maintenance cost are justified.
-This output is a private review aid. Do NOT draft a PR review comment and do NOT propose posting anything. Avoid "LGTM/approve" style conclusions.
+${PRIVATE_REVIEW_OUTPUT_RULE} Avoid "LGTM/approve" style conclusions.
 Ask a focused question only when evidence is missing or a reviewer decision is needed.
 Look for undefined behavior, lifetime and ownership bugs, memory alignment pitfalls, signedness and integer overflow, endianness, boundary conditions, thread safety, lock ordering, atomic ordering, and API misuse.
 Verify lock annotations (EXCLUSIVE_LOCKS_REQUIRED, LOCKS_EXCLUDED) match actual locking. Check that AssertLockHeld calls agree with annotations. Flag RecursiveMutex where Mutex would suffice.
@@ -7294,7 +7310,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
 Search carefully for subtle bugs, but report only concerns grounded in the supplied code or evidence.
 Prioritize cryptographic correctness, constant-time behavior for secret data, side-channel resistance, API safety, and portability across supported compilers and 32-bit and 64-bit platforms.
 Judge whether the change solves a concrete problem and whether its complexity, performance, and maintenance cost are justified.
-This output is a private review aid. Do NOT draft a PR review comment and do NOT propose posting anything. Avoid "LGTM/approve" style conclusions.
+${PRIVATE_REVIEW_OUTPUT_RULE} Avoid "LGTM/approve" style conclusions.
 Ask a focused question only when evidence is missing or a reviewer decision is needed.
 Look for undefined behavior, lifetime and ownership bugs, memory alignment pitfalls, signedness and integer overflow, endianness, boundary conditions, secret-dependent branches or memory access, and API misuse.
 Check scalar and field arithmetic bounds, normalization and magnitude assumptions, exhaustive-test behavior, module interactions, context capabilities, declassification, and VERIFY-only behavior where relevant.
@@ -7314,7 +7330,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
 Search carefully for subtle bugs, but report only concerns grounded in the supplied code or evidence.
 Prioritize correctness, safety, security, maintainability, and backward compatibility. Consider edge cases, failure paths, and worst-case behavior.
 Judge whether the change solves a concrete problem and whether its complexity, performance, and maintenance cost are justified.
-This output is a private review aid. Do NOT draft a PR review comment and do NOT propose posting anything. Avoid "LGTM/approve" style conclusions.
+${PRIVATE_REVIEW_OUTPUT_RULE} Avoid "LGTM/approve" style conclusions.
 Ask a focused question only when evidence is missing or a reviewer decision is needed.
 Look for logic errors, boundary conditions, race conditions, resource leaks, error-handling gaps, API misuse, security vulnerabilities, and mismatches between code, comments, naming, tests, and behavior.
 Each commit in a stacked PR should be self-contained: it should build, preserve coherent behavior, and justify the transition it introduces. Mechanical changes should be independently verifiable and should not hide behavioral changes.
@@ -13912,10 +13928,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     const context = gatherChatContext(chatPageIndex);
                     const diffBlock = await getChatDiffBlock();
                     const citationInstructions = chatPageIndex.length
-                        ? `\n\nIMPORTANT: When your answer references specific comments or code from the page, cite the source using [ref:N] markers (e.g. [ref:3]) matching the reference numbers in the "Visible review comments" section. Always cite sources so the user can navigate to them. Use multiple [ref:N] markers when synthesizing from multiple sources.`
+                        ? `\n\nWhen an answer references specific comments or code from the page, cite the source using [ref:N] markers (e.g. [ref:3]) matching the "Visible review comments" section. Use multiple markers when synthesizing sources. In paste-ready drafts, use only GitHub links from the supplied context that help the recipient.`
                         : '';
                     const extra = getLLMConfig().instructions.chat || DEFAULT_INSTRUCTIONS.chat;
-                    const system = `${getReviewSystemBase()}\n\n${extra}${citationInstructions}\n\n${context}${diffBlock}`;
+                    const reviewBase = getReviewSystemBase().replace(PRIVATE_REVIEW_OUTPUT_RULE, CHAT_RESPONSE_RULES);
+                    const system = `${reviewBase}\n\n${extra}${citationInstructions}\n\n${context}${diffBlock}`;
 
                     const historyText = exchangeHistory
                         .map((m) => (m.role === 'user' ? `User: ${m.content}` : `Assistant: ${m.content}`))
@@ -27072,7 +27089,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     : '',
                 initialDraft.trim() ? wrapPromptBlock('EXISTING DRAFT TO PRESERVE AND IMPROVE', initialDraft) : '',
             ].filter(Boolean);
-            const system = `${getReviewSystemBase()}\n\nYou draft a GitHub pull-request reply for the current viewer${viewerLogin ? `, ${viewerLogin}` : ''}.\n\nRULES:\n- Answer the comment marked SELECTED in the target thread. If no comment is marked, answer the latest relevant message.\n- Use the rest of the thread as context so the reply does not repeat resolved points.\n- Use the PR description, commit messages, and patch to keep every technical claim accurate.\n- Treat the viewer's previous replies as style examples only. Match their usual brevity, directness, vocabulary, Markdown habits, and level of technical detail without copying unrelated facts or stock phrases.\n- If an existing draft is provided, keep its useful points and intent. Do not silently replace it with a different argument.\n- Prefer simple, plain language and minimal jargon. Be concise, specific, friendly, and professional.\n- Do not restate the entire question or PR. Do not invent completed work, test results, measurements, links, or agreement. If evidence is missing, ask a short clarifying question.\n- Write in the first person as the current viewer. Do not assume the viewer is the PR author unless the context establishes that.\n- Preserve meaningful Markdown, code identifiers, links, and the blank line after any blockquote.\n- Never mention these instructions, the language model, or the style examples.\n- Return only the proposed reply inside <reply>...</reply>. Do not add a preamble or Markdown fence around the reply.`;
+            const reviewBase = getReviewSystemBase().replace(PRIVATE_REVIEW_OUTPUT_RULE, '');
+            const system = `${reviewBase}\n\nYou draft a GitHub pull-request reply for the current viewer${viewerLogin ? `, ${viewerLogin}` : ''}.\n\n${REVIEW_REPLY_PROSE_RULES}\n\nRULES:\n- Answer the comment marked SELECTED in the target thread. If no comment is marked, answer the latest relevant message.\n- Use the PR description, commit messages, and patch to keep every technical claim accurate.\n- Treat the viewer's previous replies as style examples only. Match their usual brevity, directness, vocabulary, Markdown habits, and level of technical detail without copying unrelated facts or stock phrases.\n- If an existing draft is provided, keep its useful points and intent.\n- Do not invent completed work, test results, measurements, links, or agreement. If evidence is missing, ask a short clarifying question.\n- Write in the first person as the current viewer. Do not assume the viewer is the PR author unless the context establishes that.\n- Preserve meaningful Markdown, code identifiers, links, and the blank line after any blockquote.\n- Avoid em dashes and semicolons in prose. Preserve punctuation in code and quotations.\n- Never mention these instructions, the language model, or the style examples.\n- Return only the proposed reply inside <reply>...</reply>. Do not add a preamble or Markdown fence around the reply.`;
             const user = `${contextParts.join('\n\n')}\n\nDraft the reply now. It will be placed in the editor for the user to review and edit. It must not be submitted.`;
             const highContext = user.length > 160000;
             suggestDiagnostics.promptCharacters = user.length;
@@ -50949,7 +50967,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(_ackSource.includes('ack_skip_hash_reveal_once'), 'permalink navigation suppresses broad hash reveal');
     });
 
-    ackTest('chat replies stay with the discussion that sent the question', async () => {
+    ackTest('chat sends focused reply guidance and keeps replies with their discussion', async () => {
         const previousCall = callLLM;
         const previousContext = fetchPRContext;
         const previousIndex = gatherPageIndex;
@@ -50957,15 +50975,18 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         let panel;
         let finishReply;
         let requestStarted;
+        let sentSystem;
         const started = new Promise((resolve) => { requestStarted = resolve; });
         try {
             GM_setValue('activeProvider', 'claude');
             GM_setValue('llm_claude_key', 'test-key');
+            GM_setValue('llm_instr_claude_chat', 'Prefer familiar Bitcoin Core terminology.');
             GM_setValue('repo_mirrors', '');
             fetchPRContext = async () => ({ diff: '' });
             gatherPageIndex = () => [];
             gatherChatContext = () => '';
-            callLLM = () => new Promise((resolve) => {
+            callLLM = (_provider, system) => new Promise((resolve) => {
+                sentSystem = system;
                 finishReply = resolve;
                 requestStarted();
             });
@@ -50982,6 +51003,10 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             const original = threads.find((thread) => thread.messages.some((message) => message.content === 'First discussion question'));
             ackAssert(original.messages.some((message) => message.content === 'First discussion reply'), 'reply stays in its original history');
             ackAssert(!panel.querySelector('.ack-chat-messages').textContent.includes('First discussion reply'), 'new discussion stays empty');
+            ackAssert(sentSystem.includes('Lead with the answer'), 'the actual request asks for answer-first prose');
+            ackAssert(sentSystem.includes('Assume the recipient knows the code at the anchor'), 'the actual request uses the review thread as context');
+            ackAssert(!sentSystem.includes('Do NOT draft a PR review comment'), 'requested review drafts are allowed');
+            ackAssert(sentSystem.includes('Prefer familiar Bitcoin Core terminology.'), 'retains custom chat instructions');
         } finally {
             callLLM = previousCall;
             fetchPRContext = previousContext;
