@@ -79,7 +79,11 @@
         'markdown-toolbar.ack-compact-md-toolbar .ack-toolbar-item--dock-right{margin-inline-start:auto!important}',
         'markdown-toolbar.ack-compact-md-toolbar .ack-toolbar-item>.Button.Button--iconOnly{min-width:24px!important;min-height:24px!important;padding:0 1px!important}',
         'markdown-toolbar.ack-compact-md-toolbar .ack-toolbar-item>.Button .Button-visual{width:16px!important;height:16px!important}',
-        'button:is(.ack-details-btn,.ack-toolbar-proofread,.ack-toolbar-suggest-reply)>svg{width:16px!important;height:16px!important;flex:none}',
+        'button:is(.ack-details-btn,.ack-toolbar-proofread,.ack-toolbar-suggest-reply)>svg{width:var(--ack-editor-icon-size,16px)!important;height:var(--ack-editor-icon-size,16px)!important;flex:none}',
+        '.ack-react-toolbar-actions{display:inline-flex;align-items:center;flex:none}',
+        '.ack-inline-toolbar-button{--ack-editor-icon-size:20px;box-sizing:border-box;inline-size:var(--control-medium-size,32px);block-size:var(--control-medium-size,32px);flex:none;display:inline-flex;align-items:center;justify-content:center;line-height:1;font-size:16px;color:var(--button-default-fgColor-rest,inherit);background:transparent;border:0;border-radius:var(--borderRadius-medium,6px);padding:0;cursor:pointer}',
+        '.ack-inline-toolbar-button:hover:not(:disabled){background:var(--button-invisible-bgColor-hover,#818b981f)}',
+        '.ack-inline-toolbar-button:focus-visible{outline:2px solid var(--focus-outlineColor,#0969da);outline-offset:-2px}',
         '.ack-toolbar-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;margin:6px 0}',
         // Diff selection toolbar: keep any overflow chrome hidden
         '.ack-diff-selection-btnrow::-webkit-scrollbar{display:none}',
@@ -920,6 +924,7 @@
     const PR_BRANCH_SUMMARY_SELECTOR =
         '[class*="PullRequestHeaderSummary-module__summaryContainer"], [class*="branches__"], #partial-discussion-header';
     const REACT_EDITOR_TOOLBAR_SELECTOR = '[class*="Toolbar-module__toolbar"], [aria-label="Formatting tools"]';
+    const REACT_MARKDOWN_ACTION_BAR_SELECTOR = '[data-component="ActionBar"] > [role="toolbar"][aria-label="Formatting tools"]';
 
     function detectGitHubLayout(root = document) {
         const find = (selector) => root.matches?.(selector) ? root : root.querySelector?.(selector);
@@ -15599,7 +15604,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (isToolbarProofreadBtn) {
                 // Toolbar proofread uses the textarea associated with this editor
                 const toolbar = commentEl.closest(
-                    `markdown-toolbar, .toolbar-commenting, .js-previewable-comment-form md-header, ${REACT_EDITOR_TOOLBAR_SELECTOR}, .ack-toolbar-actions`,
+                    `markdown-toolbar, .toolbar-commenting, .js-previewable-comment-form md-header, ${REACT_EDITOR_TOOLBAR_SELECTOR}, .ack-toolbar-actions, .ack-react-toolbar-actions`,
                 );
                 const editorRoot = getToolbarEditorRoot(toolbar) || toolbar?.parentElement || container;
                 ta = getToolbarTextarea(toolbar);
@@ -26203,35 +26208,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     const FOLD_ICON = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle"><path d="M5.25 4.75 8 2l2.75 2.75"/><path d="M5.25 11.25 8 14l2.75-2.75"/><path d="M2 8h12"/></svg>`;
     const PROOFREAD_ICON = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle"><path d="M5 2.25h4.25L12 5v7.25a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Z"/><path d="M9.25 2.25V5H12"/><path d="m5.9 9 1.25 1.25L10.1 7.3"/></svg>`;
     const _toolbarControlPressBound = new WeakSet();
-    const INLINE_TOOLBAR_BUTTON_STYLE = Object.freeze({
-        background: 'none',
-        border: 'none',
-        cursor: 'pointer',
-        padding: '0 4px',
-        minWidth: '24px',
-        minHeight: '24px',
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        fontSize: '14px',
-        opacity: '0.6',
-        lineHeight: '1',
-        color: 'inherit',
-    });
 
-    // Bare toolbar control with the shared hover fade; callers add layout styles.
     function createToolbarButton(className, html, title) {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = className;
+        btn.className = `ack-inline-toolbar-button ${className}`;
         btn.innerHTML = html;
         btn.title = title;
-        btn.addEventListener('mouseenter', () => {
-            btn.style.opacity = '1';
-        });
-        btn.addEventListener('mouseleave', () => {
-            btn.style.opacity = '0.6';
-        });
+        btn.setAttribute('aria-label', title);
         return btn;
     }
 
@@ -27146,7 +27130,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const toolbarSelector =
             `markdown-toolbar, .toolbar-commenting, .js-previewable-comment-form md-header, ${REACT_EDITOR_TOOLBAR_SELECTOR}`;
         const ackToolbarControlsSelector =
-            '.ack-details-btn, .ack-toolbar-proofread, .ack-toolbar-suggest-reply, .ack-toolbar-item, .ack-toolbar-actions';
+            '.ack-details-btn, .ack-toolbar-proofread, .ack-toolbar-suggest-reply, .ack-toolbar-item, ' +
+            '.ack-toolbar-actions, .ack-react-toolbar-actions';
         const bindToolbarControlPress = (btn, handler) => {
             if (!btn || _toolbarControlPressBound.has(btn)) return;
             _toolbarControlPressBound.add(btn);
@@ -27165,7 +27150,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 handler(btn);
             });
         };
-        qsa(root, toolbarSelector).forEach((toolbar) => {
+        const seenToolbars = new Set();
+        qsa(root, toolbarSelector).forEach((candidate) => {
+            const nativeToolbar = candidate.matches(REACT_MARKDOWN_ACTION_BAR_SELECTOR)
+                ? candidate : candidate.querySelector(`:scope > ${REACT_MARKDOWN_ACTION_BAR_SELECTOR}`);
+            const actionBar = nativeToolbar?.parentElement;
+            const toolbar = actionBar?.parentElement || candidate;
+            if (seenToolbars.has(toolbar)) return;
+            seenToolbars.add(toolbar);
             // GitHub CSS modules can produce unrelated classes like
             // `PullRequestFilesToolbar-module__toolbar__...` which still contain the
             // substring `Toolbar-module__toolbar`. Only inject into toolbars that are
@@ -27193,6 +27185,20 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 }
             }
 
+            let controlGroup = toolbar;
+            if (actionBar) {
+                // Primer owns overflow and the tab order inside its ActionBar
+                nativeToolbar.querySelectorAll(ackToolbarControlsSelector).forEach((el) => el.remove());
+                controlGroup = toolbar.querySelector(':scope > .ack-react-toolbar-actions');
+                if (!controlGroup) {
+                    controlGroup = document.createElement('div');
+                    controlGroup.className = 'ack-react-toolbar-actions';
+                    controlGroup.setAttribute('role', 'group');
+                    controlGroup.setAttribute('aria-label', 'ACKtopus editor actions');
+                    actionBar.after(controlGroup);
+                }
+            }
+
             const hasRenderedToolbarIcon = (btn) =>
                 btn?.dataset?.ackProofreadBusy === '1' ||
                 btn?.dataset?.ackSuggestReplyBusy === '1' ||
@@ -27207,7 +27213,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             };
             // Drop broken (iconless) buttons so they are re-created below.
             removeToolbarButtons(
-                toolbar,
+                controlGroup,
                 '.ack-details-btn, .ack-toolbar-proofread, .ack-toolbar-suggest-reply',
                 hasRenderedToolbarIcon,
             );
@@ -27215,15 +27221,15 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const allowProofread =
                 isExistingPostEditToolbar(toolbar) || isProofreadableComposeTextarea(toolbarTextarea, path);
             const allowSuggestReply = isSuggestedReplyTextarea(toolbarTextarea, path);
-            if (!allowProofread) removeToolbarButtons(toolbar, '.ack-toolbar-proofread');
-            if (!allowSuggestReply) removeToolbarButtons(toolbar, '.ack-toolbar-suggest-reply');
-            let hasDetailsBtn = !!toolbar.querySelector('.ack-details-btn');
-            let hasProofreadBtn = allowProofread && !!toolbar.querySelector('.ack-toolbar-proofread');
-            let hasSuggestReplyBtn = allowSuggestReply && !!toolbar.querySelector('.ack-toolbar-suggest-reply');
+            if (!allowProofread) removeToolbarButtons(controlGroup, '.ack-toolbar-proofread');
+            if (!allowSuggestReply) removeToolbarButtons(controlGroup, '.ack-toolbar-suggest-reply');
+            let hasDetailsBtn = !!controlGroup.querySelector('.ack-details-btn');
+            let hasProofreadBtn = allowProofread && !!controlGroup.querySelector('.ack-toolbar-proofread');
+            let hasSuggestReplyBtn = allowSuggestReply && !!controlGroup.querySelector('.ack-toolbar-suggest-reply');
             const bindExistingToolbarButtons = () => {
-                const detailsBtn = toolbar.querySelector('.ack-details-btn');
-                const proofreadBtn = toolbar.querySelector('.ack-toolbar-proofread');
-                const suggestReplyBtn = toolbar.querySelector('.ack-toolbar-suggest-reply');
+                const detailsBtn = controlGroup.querySelector('.ack-details-btn');
+                const proofreadBtn = controlGroup.querySelector('.ack-toolbar-proofread');
+                const suggestReplyBtn = controlGroup.querySelector('.ack-toolbar-suggest-reply');
                 if (detailsBtn) bindToolbarControlPress(detailsBtn, () => wrapSelectionInDetails(toolbar));
                 if (allowProofread && proofreadBtn)
                     bindToolbarControlPress(proofreadBtn, (btn) => runProofreadOnComment(btn));
@@ -27245,8 +27251,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     btn.className = `Button Button--iconOnly Button--invisible Button--medium ${className}`;
                     btn.querySelector('svg')?.classList.add('Button-visual');
                     btn.style.padding = '0 1px';
-                } else {
-                    Object.assign(btn.style, INLINE_TOOLBAR_BUTTON_STYLE);
                 }
                 bindToolbarControlPress(btn, handler);
                 return btn;
@@ -27258,10 +27262,10 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const insertionRoot =
                 (isActionBarToolbar &&
                     toolbar.querySelector('[data-target="action-bar.itemContainer"], .ActionBar-item-container')) ||
-                toolbar;
+                controlGroup;
 
             if (
-                insertionRoot !== toolbar &&
+                insertionRoot !== controlGroup &&
                 ((allowProofread && hasDetailsBtn !== hasProofreadBtn) ||
                     (allowSuggestReply && hasDetailsBtn !== hasSuggestReplyBtn))
             ) {
@@ -27272,7 +27276,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             }
 
             const appendToolbarBtn = (el, { dockRight = false } = {}) => {
-                if (insertionRoot !== toolbar) {
+                if (insertionRoot !== controlGroup) {
                     const item = document.createElement('div');
                     item.className = `ActionBar-item ack-toolbar-item${dockRight ? ' ack-toolbar-item--dock-right' : ''}`;
                     if (dockRight) item.style.marginInlineStart = 'auto';
@@ -27357,7 +27361,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     return btn;
                 }
                 btn = createToolbarButton(className, html, title);
-                Object.assign(btn.style, INLINE_TOOLBAR_BUTTON_STYLE);
                 bindToolbarControlPress(btn, handler);
                 row.appendChild(btn);
                 return btn;
@@ -32552,7 +32555,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             .querySelectorAll(
                 `#${BUTTON_CONTAINER_ID}, #${ACK_PANEL_ID}, #${QUEUE_PANEL_ID}, #acktopus-analysis, ` +
                     '#ack-commit-nav, .ack-quick-actions, .ack-details-btn, .ack-toolbar-item, .ack-start-review-btn, .ack-submit-review-wrap, .ack-pr-size, .ack-jev-pr-list-toggle, .ack-jev-pr-list-refresh, ' +
-                    '.ack-reactor-avatars, .ack-pr-title-proofread, .ack-commit-explain, .ack-commit-proofread, .ack-commit-badge, .ack-edit-diff-marker, .ack-toolbar-proofread, .ack-toolbar-suggest-reply, .ack-toolbar-actions, .ack-config-overlay, .ack-jev-badges, ' +
+                    '.ack-reactor-avatars, .ack-pr-title-proofread, .ack-commit-explain, .ack-commit-proofread, .ack-commit-badge, .ack-edit-diff-marker, .ack-toolbar-proofread, .ack-toolbar-suggest-reply, .ack-toolbar-actions, .ack-react-toolbar-actions, .ack-config-overlay, .ack-jev-badges, ' +
                     '.ack-commit-explain-panel, .ack-explain-panel, .ack-expected-reply-panel, .ack-pgp-badge, .ack-changes-link, ' +
                     `#${DIFF_SELECTION_TOOLBAR_ID}`,
             )
@@ -33619,19 +33622,46 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     ackTest('GitHub overview formatting controls use the native toolbar and shared fieldset', () => {
         const root = document.createElement('div');
-        root.innerHTML = '<fieldset><div class="toolbar__futureHash"><div aria-label="Formatting tools"></div></div>' +
-            '<span class="textArea__futureHash"><textarea aria-label="Markdown value"></textarea></span></fieldset>';
+        root.innerHTML = `
+            <fieldset>
+                <div class="toolbar__futureHash" style="display:flex;align-items:center;--control-medium-size:32px">
+                    <div data-component="ActionBar">
+                        <div role="toolbar" aria-label="Formatting tools" data-size="medium" data-has-overflow="false">
+                            <div class="prc-ActionBar-OverflowContainer-fixture">
+                                <button type="button" data-component="IconButton" style="width:32px;height:32px">B</button>
+                            </div>
+                            <button type="button" class="ack-details-btn" tabindex="-1">${FOLD_ICON}</button>
+                            <button type="button" class="ack-toolbar-proofread" tabindex="-1">${PROOFREAD_ICON}</button>
+                        </div>
+                    </div>
+                    <button type="button" data-component="IconButton" aria-label="Saved replies"></button>
+                </div>
+                <span class="textArea__futureHash"><textarea aria-label="Markdown value"></textarea></span>
+            </fieldset>`;
         document.body.appendChild(root);
         try {
             addDetailsButtons(root);
-            addDetailsButtons(root);
             const toolbar = root.querySelector('[aria-label="Formatting tools"]');
+            addDetailsButtons(toolbar);
             ackEq(root.querySelectorAll('.ack-toolbar-proofread').length, 1);
-            ackAssert(toolbar.querySelector('.ack-toolbar-proofread'), 'proofread belongs in the formatting toolbar');
-            const proofread = toolbar.querySelector('.ack-toolbar-proofread');
-            ackEq(proofread.querySelector('svg').getBoundingClientRect().width, 16, 'matches the native formatting icon width');
-            ackAssert(proofread.getBoundingClientRect().height >= 24, 'keeps the reply control easy to click');
-            ackEq(getToolbarTextarea(toolbar), root.querySelector('textarea'));
+            const nativeButton = toolbar.querySelector('[data-component="IconButton"]');
+            const nativeRect = nativeButton.getBoundingClientRect();
+            const details = root.querySelector('.ack-details-btn');
+            const proofread = root.querySelector('.ack-toolbar-proofread');
+            const group = proofread.parentElement;
+            ackEq(group.previousElementSibling, toolbar.parentElement, 'keeps the controls beside Primer’s ActionBar');
+            ackEq(group.nextElementSibling, root.querySelector('[aria-label="Saved replies"]'), 'keeps Saved replies alongside the controls');
+            for (const button of [details, proofread]) {
+                const rect = button.getBoundingClientRect();
+                ackEq(button.parentElement, group);
+                ackEq(button.tabIndex, 0, 'both buttons are in the normal tab order');
+                ackEq(getComputedStyle(button).opacity, '1', 'shows the icon at full opacity');
+                ackEq(rect.width, nativeRect.width, 'matches the native hit area width');
+                ackEq(rect.height, nativeRect.height, 'matches the native hit area height');
+                ackEq(rect.top, nativeRect.top, 'aligns with the native controls');
+                ackEq(button.querySelector('svg').getBoundingClientRect().width, 20, 'gives the glyph a 20px canvas');
+            }
+            ackEq(getToolbarTextarea(group), root.querySelector('textarea'));
             ackEq(root.querySelector('span').querySelector('.ack-toolbar-actions'), null, 'controls do not replace the input wrapper');
         } finally { root.remove(); }
     });
