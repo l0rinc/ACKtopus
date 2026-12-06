@@ -302,7 +302,7 @@ Reply and comment editors offer manual proofreading, including issue replies wit
 Accepting a correction updates the draft without posting it.
 Existing comments and PR descriptions can be proofread while editing.
 
-On `x.com`, the **Proofread post** button beside the draft uses the active provider configured in ACKtopus Settings on GitHub.
+On `x.com`, the **Proofread post** button below the composer avatar uses the active provider configured in ACKtopus Settings on GitHub.
 Click to compare the original and revised text, then accept to update the draft or reject to leave it as written.
 
 Markdown textareas get small editor ergonomics: **Tab** indents selected lines, **Shift+Tab** unindents them, and comment boxes grow with their content up to a viewport-sized cap.

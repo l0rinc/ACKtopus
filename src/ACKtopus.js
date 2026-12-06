@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.307
+// @version      1.308
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -87,7 +87,10 @@
         '.ack-inline-toolbar-button:hover:not(:disabled){background:var(--button-invisible-bgColor-hover,#818b981f)}',
         '.ack-inline-toolbar-button:focus-visible{outline:2px solid var(--focus-outlineColor,#0969da);outline-offset:-2px}',
         '.ack-toolbar-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;margin:6px 0}',
-        '.ack-x-proofread{display:flex;align-items:center;justify-content:flex-end;gap:6px;font:13px system-ui,sans-serif}',
+        '.ack-x-proofread{display:flex;align-items:center;gap:6px;font:13px system-ui,sans-serif}',
+        '.ack-x-proofread-under-avatar{justify-content:center;position:relative;margin-block-start:4px}',
+        '.ack-x-proofread>[role="status"]:empty{display:none}',
+        '.ack-x-proofread-under-avatar>[role="status"]{position:absolute;inset-block-start:100%;inset-inline-start:0;z-index:1;inline-size:max-content;max-inline-size:min(18rem,75vw);padding:4px 8px;border-radius:6px;background:#161b22;color:#c9d1d9;pointer-events:none}',
         // Diff selection toolbar: keep any overflow chrome hidden
         '.ack-diff-selection-btnrow::-webkit-scrollbar{display:none}',
         '.ack-diff-selection-btnrow{-ms-overflow-style:none;scrollbar-width:none}',
@@ -26260,9 +26263,42 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         '[data-testid^="tweetTextarea_"]:is(textarea,[contenteditable="true"]), ' +
         `textarea:is([aria-label="What's happening?" i], [aria-label="What’s happening?" i],` +
         `[placeholder="What's happening?" i], [aria-label="Post your reply" i], [placeholder="Post your reply" i])`;
+    const X_POST_AVATAR_SELECTOR = '[data-testid^="UserAvatar-Container"], [data-testid="Tweet-User-Avatar"], ' +
+        '[data-slot="avatar"], img:is([src*="/profile_images/"], [src*="/default_profile_images/"])';
 
     function isXPostEditor(editor) {
         return editor.matches(X_POST_EDITOR_SELECTOR) && !editor.matches(':disabled, [readonly], [aria-disabled="true"]');
+    }
+
+    function findXPostAvatar(editor, row) {
+        const draft = editor.getBoundingClientRect();
+        if (!draft.width || !draft.height) return null;
+        const editorTop = row.isConnected && !row.classList.contains('ack-x-proofread-under-avatar')
+            ? Math.min(draft.top, row.getBoundingClientRect().top) : draft.top;
+        let branch = editor;
+        for (let depth = 0; depth < 8 && branch.parentElement; depth++, branch = branch.parentElement) {
+            const parent = branch.parentElement;
+            if (parent.matches('body, main, [role="main"], [data-testid="primaryColumn"]')) break;
+            for (const column of parent.children) {
+                if (column === branch || !column.matches('div, aside, span') ||
+                    column.matches('[role="button"], [role="link"]')) continue;
+                const box = column.getBoundingClientRect();
+                const gap = Math.max(draft.left - box.right, box.left - draft.right);
+                if (box.width < 16 || box.width > 80 || gap < -4 || gap > 48 ||
+                    Math.abs(box.top - editorTop) > 32) continue;
+                const avatar = [...column.querySelectorAll(X_POST_AVATAR_SELECTOR)].find((candidate) => {
+                    const rect = candidate.getBoundingClientRect();
+                    return rect.width >= 16 && rect.width <= 72 && rect.height >= 16 && rect.height <= 72 &&
+                        Math.abs(rect.top - editorTop) <= 32;
+                });
+                if (!avatar) continue;
+                let anchor = avatar;
+                while (anchor.parentElement !== column) anchor = anchor.parentElement;
+                return { avatar, anchor };
+            }
+            if (parent.matches('dialog, [role="dialog"], article')) break;
+        }
+        return null;
     }
 
     function readXPostDraft(editor) {
@@ -26376,6 +26412,18 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const controls = new Map();
         const anchorFor = (editor) =>
             editor.closest('[data-testid$="RichTextInputContainer"], .DraftEditor-root') || editor;
+        const positionControl = (editor, control) => {
+            const { row } = control;
+            const placement = findXPostAvatar(editor, row);
+            control.avatar = placement?.avatar || null;
+            row.classList.toggle('ack-x-proofread-under-avatar', !!placement);
+            if (placement) {
+                if (placement.anchor.nextElementSibling !== row) placement.anchor.after(row);
+            } else {
+                const anchor = anchorFor(editor);
+                if (anchor.previousElementSibling !== row) anchor.before(row);
+            }
+        };
         const addControl = (editor) => {
             if (controls.has(editor) || !root.contains(editor) || !isXPostEditor(editor)) return;
             const row = document.createElement('div');
@@ -26388,17 +26436,30 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 void proofreadXPost(editor, button, status);
             });
             row.append(status, button);
-            anchorFor(editor).after(row);
-            controls.set(editor, row);
+            const control = { row, avatar: null };
+            controls.set(editor, control);
+            positionControl(editor, control);
         };
         qsa(root, X_POST_EDITOR_SELECTOR).forEach(addControl);
         const observer = new MutationObserver((mutations) => {
-            for (const [editor, row] of controls) {
+            for (const [editor, control] of controls) {
+                const { row, avatar } = control;
                 if (!root.contains(editor) || !isXPostEditor(editor)) {
                     row.remove();
                     controls.delete(editor);
-                } else if (!row.isConnected) {
-                    anchorFor(editor).after(row);
+                } else if (!row.isConnected || (avatar && !row.parentElement.contains(avatar))) {
+                    positionControl(editor, control);
+                } else if (!avatar) {
+                    const composer = editor.closest('dialog, [role="dialog"]') ||
+                        editor.closest('form')?.parentElement || anchorFor(editor).parentElement?.parentElement;
+                    const avatarAppeared = mutations.some(({ target, type, addedNodes }) => {
+                        if (!composer?.contains(target) || editor.contains(target) ||
+                            target.closest?.('.ack-x-proofread')) return false;
+                        return type === 'attributes' ? target.matches(X_POST_AVATAR_SELECTOR) :
+                            [...addedNodes].some((node) => node.nodeType === Node.ELEMENT_NODE &&
+                                (node.matches(X_POST_AVATAR_SELECTOR) || node.querySelector(X_POST_AVATAR_SELECTOR)));
+                    });
+                    if (avatarAppeared) positionControl(editor, control);
                 }
             }
             for (const mutation of mutations) {
@@ -26415,7 +26476,8 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         });
         observer.observe(root, {
             childList: true, subtree: true, attributes: true,
-            attributeFilter: ['aria-label', 'placeholder', 'data-testid', 'contenteditable', 'disabled', 'readonly', 'aria-disabled'],
+            attributeFilter: ['aria-label', 'placeholder', 'data-testid', 'data-slot', 'src',
+                'contenteditable', 'disabled', 'readonly', 'aria-disabled'],
         });
         return observer;
     }
@@ -33840,7 +33902,14 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         try {
             host.innerHTML = `
                 <div role="dialog"><form>
-                    <textarea aria-label="What's happening?">Thsi is a draft.</textarea>
+                    <div style="display:flex;gap:8px">
+                        <aside style="width:40px">
+                            <a href="/me" style="display:block">
+                                <div data-testid="UserAvatar-Container-me" style="width:40px;height:40px"></div>
+                            </a>
+                        </aside>
+                        <div><textarea aria-label="What's happening?">Thsi is a draft.</textarea></div>
+                    </div>
                     <button type="submit">Post</button>
                 </form></div>
                 <textarea aria-label="Message">A private message.</textarea>`;
@@ -33848,6 +33917,26 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             const draft = host.querySelector('form textarea');
             const button = host.querySelector('[aria-label="Proofread post"]');
             ackEq(host.querySelectorAll('.ack-x-proofread').length, 1, 'only the post composer gets a control');
+            const avatar = host.querySelector('[data-testid="UserAvatar-Container-me"]');
+            const avatarColumn = avatar.closest('aside');
+            const avatarLink = avatar.closest('a');
+            ackEq(button.parentElement.parentElement, avatarColumn, 'the control belongs in the avatar column');
+            ackEq(button.parentElement.previousElementSibling, avatarLink, 'keeps the button outside the profile link');
+            const avatarBox = avatar.getBoundingClientRect();
+            const buttonBox = button.getBoundingClientRect();
+            ackAssert(buttonBox.top >= avatarBox.bottom && buttonBox.top <= avatarBox.bottom + 8,
+                'the button is directly below the avatar');
+            ackEq(buttonBox.left + buttonBox.width / 2, avatarBox.left + avatarBox.width / 2,
+                'the button is centered under the avatar');
+            avatarLink.remove();
+            await Promise.resolve();
+            ackEq(button.parentElement.nextElementSibling, draft, 'keeps the control visible while the avatar is missing');
+            avatar.removeAttribute('data-testid');
+            avatarColumn.appendChild(avatarLink);
+            await Promise.resolve();
+            avatar.setAttribute('data-slot', 'avatar');
+            await Promise.resolve();
+            ackEq(button.parentElement.parentElement, avatarColumn, 'follows the avatar once its markup is ready');
             host.querySelector('form').addEventListener('submit', (event) => {
                 event.preventDefault();
                 submissions++;
