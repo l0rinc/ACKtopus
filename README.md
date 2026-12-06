@@ -362,5 +362,5 @@ Comment enhancements process changed subtrees, avoid searching neighboring comme
 
 - `pnpm run check` runs a Node syntax check over the userscript.
 - `pnpm run build` runs TypeScript over the JavaScript source without emitting files.
-- The in-browser self-test runner runs when you click its button in ACKtopus settings. Opening Settings does not run tests or reset page state. It covers DOM-dependent behavior against the live page.
+- The in-browser self-test runner runs when you click its button in ACKtopus settings. Opening Settings does not run tests or reset page state. Fixtures run in a sandboxed frame with mock settings and network access blocked. DOM checks inspect a copy of the current GitHub page.
 - Console errors from `collector.github.com/github/collect` are GitHub Hydro analytics failures, not ACKtopus requests.

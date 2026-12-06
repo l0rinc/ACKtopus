@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.308
+// @version      1.309
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -30,8 +30,31 @@
 // @run-at       document-idle
 // ==/UserScript==
 
-(function ACKtopusMain() {
+(function ACKtopusMain(live, test) {
     'use strict';
+
+    const { window, document, location, history, unsafeWindow, GM_info } = test || live;
+    let { openpgp } = test || live;
+    let { GM_getValue, GM_setValue, GM_listValues, GM_deleteValue, GM_xmlhttpRequest, GM_setClipboard } = test || live;
+    const { DOMParser, HTMLButtonElement, HTMLElement, HTMLInputElement, HTMLTextAreaElement } = window;
+    const alert = (message) => window.alert(message);
+    const confirm = (message) => window.confirm(message);
+    const getComputedStyle = window.getComputedStyle.bind(window);
+    const focusElement = test ? test.focus : (element, options) => element.focus?.(options);
+    const blurElement = test ? test.blur : (element) => element.blur();
+    const setTimeout = (...args) => window.setTimeout(...args);
+    const clearTimeout = (id) => window.clearTimeout(id);
+    const setInterval = window.setInterval.bind(window);
+    const clearInterval = window.clearInterval.bind(window);
+    const requestAnimationFrame = window.requestAnimationFrame.bind(window);
+    const cancelAnimationFrame = window.cancelAnimationFrame.bind(window);
+    const requestIdleCallback = window.requestIdleCallback?.bind(window);
+    const cancelIdleCallback = window.cancelIdleCallback?.bind(window);
+    const fetch = test?.window.fetch ?? live.fetch;
+    let sessionStorage;
+    try {
+        sessionStorage = test ? test.sessionStorage : window.sessionStorage;
+    } catch (_) {}
 
     if (location.hostname === 'bitcoin-irc.chaincode.com') {
         const page = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
@@ -40,9 +63,8 @@
         return;
     }
 
-    // When running the built-in self-test suite, we temporarily sandbox some
-    // global state. Background inject/observers should no-op during that time.
-    let _ackTesting = false;
+    // Fixture handlers run in a separate instance without background work.
+    let _ackTesting = !!test;
     const onX = location.hostname === 'x.com';
 
     const BUTTON_CONTAINER_ID = 'acktopus-buttons';
@@ -1861,15 +1883,15 @@
 
     function insertIntoTextarea(el, text) {
         if (el.isContentEditable) {
-            el.focus?.();
-            document.execCommand('insertText', false, text);
+            focusElement(el);
+            if (!test) document.execCommand('insertText', false, text);
             return;
         }
         const start = el.selectionStart ?? el.value.length;
         const end = el.selectionEnd ?? el.value.length;
         setTextareaValue(el, el.value.slice(0, start) + text + el.value.slice(end));
         el.selectionStart = el.selectionEnd = start + text.length;
-        el.focus();
+        focusElement(el);
     }
 
     // Retry-resilient DOM query: polls for an element up to `ms` milliseconds.
@@ -1961,7 +1983,7 @@
         for (let attempt = 1; attempt <= 3; attempt++) {
             const ta = container.querySelector(selector) || taFallback;
             const valueBefore = ta?.value?.length;
-            ta.focus();
+            focusElement(ta);
             setTextareaValue(ta, value);
             const aborted1 = await ackSleep(150, lt);
             if (aborted1) return ta;
@@ -4709,7 +4731,7 @@
                 );
 
                 const avatar = document.createElement('img');
-                avatar.src = `https://github.com/${u.user}.png?size=24`;
+                if (!test) avatar.src = `https://github.com/${u.user}.png?size=24`;
                 avatar.alt = u.user;
                 Object.assign(avatar.style, {
                     width: '14px',
@@ -8563,6 +8585,12 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                         testStatus.textContent = `❌ ${failed} failed`;
                         testStatus.style.color = '#f85149';
                     }
+                })
+                .catch((error) => {
+                    testStatus.textContent = '❌ Could not run tests';
+                    testStatus.style.color = '#f85149';
+                    testDetails.style.display = '';
+                    testDetails.textContent = error.message;
                 })
                 .finally(() => {
                     delete runTestsBtn.dataset.ackRunning;
@@ -13401,7 +13429,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             activeThreadId = id;
             renderRobotThreadList();
             renderRobotThreadMessages();
-            input.focus();
+            focusElement(input);
         }
 
         function deleteRobotThread(id) {
@@ -14000,7 +14028,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         renderRobotThreadMessages();
 
         // Auto-focus input
-        setTimeout(() => input.focus(), 100);
+        setTimeout(() => focusElement(input), 100);
         if (initialRecipe && initialRecipe !== 'chat') {
             ackSetTimeout(() => {
                 send(initialRecipe, { promptOnly });
@@ -14746,7 +14774,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
             const focusDialogAtTop = () => {
                 dialog.scrollTop = 0;
-                dialog.focus({ preventScroll: true });
+                focusElement(dialog, { preventScroll: true });
                 restorePageScroll();
                 ackRaf(() => {
                     if (!overlay.isConnected) return;
@@ -15830,7 +15858,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         freshTa.value !== latestTextBeforeDialog;
                     proofreadDiagnostics.concurrentEdits.afterDialogConflicts =
                         rebasedAfterDialog.conflicts;
-                    freshTa.focus();
+                    focusElement(freshTa);
                     await setTextareaValueRobust(
                         liveTextArea.container,
                         freshTa,
@@ -16367,7 +16395,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (reviewBody) {
             if (String(body || '').trim()) setTextareaValue(reviewBody, String(body));
             await ackSleep(50);
-            reviewBody.focus();
+            focusElement(reviewBody);
         }
 
         return { dialog, reviewBody, eventValue };
@@ -17586,7 +17614,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             syncToolbarQueueCount();
         };
         // Auto-focus search
-        setTimeout(() => search.focus(), 0);
+        setTimeout(() => focusElement(search), 0);
         // Backfill empty titles from API
         backfillQueueTitles();
         return panel;
@@ -23581,7 +23609,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 return false;
             }
             if (action === false) {
-                liveTextarea.focus();
+                focusElement(liveTextarea);
                 return false;
             }
             const accepted = action !== 'unchanged' && typeof text === 'string' ? text : current;
@@ -24147,7 +24175,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
         if (!input) return false;
 
-        input.focus();
+        focusElement(input);
         setTextareaValue(input, newTitle);
 
         if (submit) {
@@ -26263,7 +26291,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         '[data-testid^="tweetTextarea_"]:is(textarea,[contenteditable="true"]), ' +
         `textarea:is([aria-label="What's happening?" i], [aria-label="What’s happening?" i],` +
         `[placeholder="What's happening?" i], [aria-label="Post your reply" i], [placeholder="Post your reply" i])`;
-    const X_POST_AVATAR_SELECTOR = '[data-testid^="UserAvatar-Container"], [data-testid="Tweet-User-Avatar"], ' +
+    const X_NATIVE_POST_AVATAR_SELECTOR = '[data-testid^="UserAvatar-Container"]';
+    const X_POST_AVATAR_SELECTOR = `${X_NATIVE_POST_AVATAR_SELECTOR}, [data-testid="Tweet-User-Avatar"], ` +
         '[data-slot="avatar"], img:is([src*="/profile_images/"], [src*="/default_profile_images/"])';
 
     function isXPostEditor(editor) {
@@ -26271,12 +26300,21 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     function findXPostAvatar(editor, row) {
+        // In the Draft.js reply composer, the avatar rail precedes the editor column
+        const label = editor.closest('[data-testid^="tweetTextarea_"][data-testid$="_label"]');
+        for (let branch = label; branch?.parentElement; branch = branch.parentElement) {
+            const parent = branch.parentElement;
+            if (parent.matches('body, main, [role="main"], [data-testid="primaryColumn"]')) break;
+            const avatar = branch.previousElementSibling?.querySelector(`:scope > ${X_NATIVE_POST_AVATAR_SELECTOR}`);
+            if (avatar && qsa(branch, X_POST_EDITOR_SELECTOR).length === 1) return { avatar, anchor: avatar };
+            if (parent.matches('dialog, [role="dialog"], article')) break;
+        }
+
         const draft = editor.getBoundingClientRect();
         if (!draft.width || !draft.height) return null;
         const editorTop = row.isConnected && !row.classList.contains('ack-x-proofread-under-avatar')
             ? Math.min(draft.top, row.getBoundingClientRect().top) : draft.top;
-        let branch = editor;
-        for (let depth = 0; depth < 8 && branch.parentElement; depth++, branch = branch.parentElement) {
+        for (let branch = editor; branch.parentElement; branch = branch.parentElement) {
             const parent = branch.parentElement;
             if (parent.matches('body, main, [role="main"], [data-testid="primaryColumn"]')) break;
             for (const column of parent.children) {
@@ -26317,7 +26355,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const originalIsCurrent = () =>
             editor.isConnected && isXPostEditor(editor) && readXPostDraft(editor) === original;
         if (!originalIsCurrent()) return false;
-        editor.focus({ preventScroll: true });
+        focusElement(editor, { preventScroll: true });
         if (editor.tagName === 'TEXTAREA') {
             if (!originalIsCurrent()) return false;
             setTextareaValue(editor, corrected);
@@ -26453,8 +26491,10 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                     const composer = editor.closest('dialog, [role="dialog"]') ||
                         editor.closest('form')?.parentElement || anchorFor(editor).parentElement?.parentElement;
                     const avatarAppeared = mutations.some(({ target, type, addedNodes }) => {
-                        if (!composer?.contains(target) || editor.contains(target) ||
+                        if (target === root || editor.contains(target) ||
                             target.closest?.('.ack-x-proofread')) return false;
+                        if (!composer?.contains(target) && !target.contains(editor) &&
+                            !target.parentElement?.parentElement?.contains(editor)) return false;
                         return type === 'attributes' ? target.matches(X_POST_AVATAR_SELECTOR) :
                             [...addedNodes].some((node) => node.nodeType === Node.ELEMENT_NODE &&
                                 (node.matches(X_POST_AVATAR_SELECTOR) || node.querySelector(X_POST_AVATAR_SELECTOR)));
@@ -27379,7 +27419,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 liveTa.closest('form') || getToolbarEditorRoot(commentEl.closest('markdown-toolbar')) || document;
             const appliedTa = await setTextareaValueRobust(liveContainer, liveTa, suggestion, textareaIdSelector(liveTa));
             if (!appliedTa || appliedTa.value !== suggestion) throw new Error('could not fill the reply editor');
-            appliedTa.focus();
+            focusElement(appliedTa);
             appliedTa.selectionStart = appliedTa.selectionEnd = appliedTa.value.length;
             fitCommentTextarea(appliedTa);
             stopSpin('✓');
@@ -27725,7 +27765,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             const fence = '```bash\n';
             const cursorPos = start + template.indexOf(fence) + fence.length; // start of the empty line inside the code block
             setTextareaValue(ta, text.slice(0, start) + template + blockSuffix(text.slice(end)) + text.slice(end));
-            ta.focus();
+            focusElement(ta);
             ta.selectionStart = ta.selectionEnd = cursorPos;
             return;
         }
@@ -27750,7 +27790,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         // Reselect the summary label so it is easy to rename immediately.
         const summaryStart = replaceStart + wrapped.indexOf(summaryLabel);
         const summaryEnd = summaryStart + summaryLabel.length;
-        ta.focus();
+        focusElement(ta);
         ta.selectionStart = summaryStart;
         ta.selectionEnd = summaryEnd;
     }
@@ -29694,7 +29734,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const existingText = input.value || '';
         const sep = existingText.trim() ? (existingText.endsWith('\n') ? '\n' : '\n\n') : '';
         setTextareaValue(input, existingText + sep + prefill);
-        input.focus();
+        focusElement(input);
         try {
             input.selectionStart = input.selectionEnd = input.value.length;
         } catch (_) {}
@@ -32369,8 +32409,11 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 document.addEventListener('keydown', onJumpKeydown, true);
             }
             applyJumpFilter();
-            if (focusSearch) jumpSearch.focus();
-            if (select) jumpSearch.select();
+            if (focusSearch) focusElement(jumpSearch);
+            if (select) {
+                if (test) jumpSearch.setSelectionRange(0, jumpSearch.value.length);
+                else jumpSearch.select();
+            }
         };
         const runJumpDiffSearch = async (query, token) => {
             const pending = commits.filter((commit) => !commitDiffSearchText.has(commit.sha));
@@ -32457,7 +32500,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             } else if (e.key === 'Escape') {
                 e.preventDefault();
                 closeJumpMenu();
-                jumpSearch.blur();
+                blurElement(jumpSearch);
             }
         });
         commits.forEach((commit, idx) => {
@@ -33486,8 +33529,8 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
 
     // =========================================================================
     // In-browser test suite — ALL tests (functional + structural + DOM)
-    // Runs when settings panel is opened. Tests validate internal logic,
-    // source code patterns, and GitHub's actual DOM structure.
+    // Runs from Settings in an isolated browser document. DOM checks use a
+    // snapshot of the active GitHub page.
     // =========================================================================
 
     const _ackTests = [];
@@ -33498,6 +33541,16 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
 
     function ackDomTest(name, fn) {
         _ackTests.push({ name, fn, dom: true });
+    }
+
+    function observeFixtureSave(button, onSave) {
+        // The sandbox disables native form activation. Observe the click that
+        // would hand the accepted edit to GitHub.
+        button.addEventListener('click', (event) => {
+            if (event.defaultPrevented) return;
+            event.preventDefault();
+            onSave();
+        });
     }
 
     function ackAssert(cond, msg) {
@@ -33965,6 +34018,43 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             observer.disconnect();
             host.remove();
             ({ callLLM, isProviderAvailable, showDiffDialog } = original);
+        }
+    });
+
+    ackTest('X proofreading reaches the avatar beside the deeply nested reply editor', async () => {
+        const host = document.createElement('div');
+        // Keep the avatar and editor in sibling columns with X's deeper Draft.js wrapper chain
+        const editorMarkup = '<div class="DraftEditor-root"><div class="DraftEditor-editorContainer">' +
+            '<div data-testid="tweetTextarea_0" contenteditable="true" style="width:240px;min-height:24px"></div></div></div>';
+        const composerMarkup = [
+            'tweetTextarea_0RichTextInputContainer', '', '', '', 'tweetTextarea_0_label', '', '', '', '', '', '', '', '', '',
+        ].reduce((markup, testId) => `<div${testId ? ` data-testid="${testId}"` : ''}>${markup}</div>`, editorMarkup);
+        host.innerHTML = `<div style="display:flex;gap:8px">
+            <div><div data-testid="UserAvatar-Container-fixture" style="width:40px;height:40px"><a href="/me">Me</a></div></div>
+            ${composerMarkup}
+        </div>`;
+        document.body.appendChild(host);
+        const observer = installXProofread(host);
+        try {
+            const avatar = host.querySelector('[data-testid="UserAvatar-Container-fixture"]');
+            const control = host.querySelector('.ack-x-proofread');
+            ackEq(control.previousElementSibling, avatar, 'keeps the button below the avatar even with deep editor wrappers');
+            const button = control.querySelector('button');
+            const avatarBox = avatar.getBoundingClientRect();
+            const buttonBox = button.getBoundingClientRect();
+            ackAssert(buttonBox.top >= avatarBox.bottom && buttonBox.top <= avatarBox.bottom + 8,
+                'places the button within one spacing unit below the avatar');
+            ackEq(buttonBox.left + buttonBox.width / 2, avatarBox.left + avatarBox.width / 2,
+                'centers the button under the native avatar');
+            const avatarColumn = avatar.parentElement;
+            avatar.remove();
+            await Promise.resolve();
+            avatarColumn.appendChild(avatar);
+            await Promise.resolve();
+            ackEq(control.previousElementSibling, avatar, 'returns to the avatar when X mounts it again');
+        } finally {
+            observer.disconnect();
+            host.remove();
         }
     });
 
@@ -34645,13 +34735,13 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             showDiffDialog = () => new Promise((resolve) => { finish = resolve; });
             trackEditForms(host);
             const oldForm = host.querySelector('form');
-            oldForm.addEventListener('submit', (event) => { event.preventDefault(); oldSubmits++; });
+            observeFixtureSave(oldForm.querySelector('button'), () => oldSubmits++);
             oldForm.querySelector('textarea').value = 'Draft';
             const request = confirmEditSave(oldForm, oldForm.querySelector('button'));
             host.innerHTML = host.innerHTML;
             trackEditForms(host);
             const newForm = host.querySelector('form');
-            newForm.addEventListener('submit', (event) => { event.preventDefault(); newSubmits++; });
+            observeFixtureSave(newForm.querySelector('button'), () => newSubmits++);
             finish({ action: true, text: 'Accepted draft' });
             await request;
             ackEq(oldSubmits, 0);
@@ -34714,7 +34804,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
     ackTest('PGP badges belong to signed comments and cannot verify the GitHub author', () => {
         const host = document.createElement('div');
         const originalById = document.getElementById;
-        const first = '#issuecomment-900021', second = '#issuecomment-900022';
+        const first = location.href + '#issuecomment-900021', second = location.href + '#issuecomment-900022';
         host.innerHTML = `<div class="timeline-comment"><a class="author">same-user</a><a class="timestamp" href="${first}">time</a><details><summary>Signature</summary><pre>signed message</pre></details></div><div class="timeline-comment"><a class="author">same-user</a><a class="timestamp" href="${second}">time</a><details><summary>Unsigned</summary><pre>other message</pre></details></div><div id="${ACK_PANEL_ID}"><a href="${first}"><img><span>same-user</span></a><a href="${second}"><img><span>same-user</span></a></div>`;
         document.body.appendChild(host);
         document.getElementById = (id) => id === ACK_PANEL_ID ?
@@ -39940,7 +40030,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         ackAssert(fn.includes('dataset.ackDiffChange'), 'marks colored side-by-side changes');
         ackAssert(fn.includes("d.type === 'add'") && fn.includes("d.type === 'del'"), 'side panes color only their own changed text');
         ackAssert(fn.includes("window.addEventListener('keydown', onDialogKeydown, true)"), 'captures dialog shortcuts before page handlers');
-        ackAssert(fn.includes("dialog.focus({ preventScroll: true })"), 'focuses the diff dialog while open');
+        ackAssert(fn.includes("focusElement(dialog, { preventScroll: true })"), 'focuses the diff dialog while open');
         ackAssert(fn.includes('restorePageScroll'), 'restores page scroll after opening the diff dialog');
         ackAssert(fn.includes("position: 'sticky'") && fn.includes("bottom: '0'"), 'keeps the action row visible while scrolling');
         ackAssert(fn.includes('opts.mount'), 'can mount inside a native GitHub dialog');
@@ -40624,7 +40714,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
     });
 
     ackTest('confirm() calls are accounted for (navigation warning + factory reset)', () => {
-        const confirms = (_ackSource.match(/[^/]confirm\(/g) || []).length;
+        const confirms = (_ackSource.match(/(?<![.\w/])confirm\(/g) || []).length;
         ackEq(confirms, 2, `expected 2 confirm(), found ${confirms}`);
     });
 
@@ -45766,7 +45856,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         );
         ackAssert(fn.includes('placeholder'), 'search input has placeholder');
         ackAssert(fn.includes('renderList'), 'renders list of queue items');
-        ackAssert(fn.includes('search.focus()'), 'auto-focuses search input');
+        ackAssert(fn.includes('focusElement(search)'), 'auto-focuses search input');
     });
 
     ackTest('queue items show PR number and title as clickable link opening new tab', () => {
@@ -50347,7 +50437,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         try {
             buildCommitPrefix = () => pfx;
             ta.value = 'existing comment text';
-            ta.focus();
+            focusElement(ta);
             prefillCommitHash(host);
             ackEq(ta.value, 'existing comment text', 'should not modify non-empty textarea');
         } finally {
@@ -50373,7 +50463,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         const pfx = '> [abc1234](https://github.com/o/r/pull/1/changes/abc1234) _msg_:\n\n';
         try {
             buildCommitPrefix = () => pfx;
-            ta.focus();
+            focusElement(ta);
             prefillCommitHash(host);
             ackEq(ta.value, '', 'reply textarea stays empty (no prefix)');
         } finally {
@@ -50394,7 +50484,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         const pfx = '> [abc1234](https://github.com/o/r/pull/1/changes/abc1234) _msg_:\n\n';
         try {
             buildCommitPrefix = () => pfx;
-            ta.focus();
+            focusElement(ta);
             prefillCommitHash(host);
             ackEq(ta.value, '', 'reply container stays empty (no prefix)');
         } finally {
@@ -50426,7 +50516,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         const pfx = '> [abc1234](https://github.com/o/r/pull/1/changes/abc1234) _msg_:\n\n';
         try {
             buildCommitPrefix = () => pfx;
-            ta.focus();
+            focusElement(ta);
             prefillCommitHash(host);
             ackEq(ta.value, '', 'existing thread reply stays empty (no prefix)');
         } finally {
@@ -50455,7 +50545,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
                 buildCommitPrefix = () => pfx;
                 ta.value = 'hello';
                 ta.dataset.ackAllowPrepend = 'true';
-                ta.focus();
+                focusElement(ta);
                 prefillCommitHash(host);
                 ackEq(ta.value, 'hello', 'value unchanged (no prepend)');
             } finally {
@@ -50536,7 +50626,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             try {
                 buildCommitPrefix = () => pfx;
                 isCommitScopedPRView = () => true;
-                ta.focus();
+                focusElement(ta);
                 prefillCommitHash(host);
                 ackEq(ta.value, pfx, 'prefix inserted');
             } finally {
@@ -50559,7 +50649,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         const pfx = '> [abc1234](https://github.com/o/r/pull/1/changes/abc1234) _msg_:\n\n';
         try {
             buildCommitPrefix = () => pfx;
-            ta.focus();
+            focusElement(ta);
             prefillCommitHash(host);
             ackEq(ta.value, pfx, 'prefix inserted');
         } finally {
@@ -51408,7 +51498,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
             ackAssert(panel.isConnected, 'Escape outside the panel leaves it open');
             const input = panel.querySelector('textarea');
-            input.focus();
+            focusElement(input);
             input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true }));
             ackAssert(panel.isConnected, 'Escape during text composition leaves it open');
             input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
@@ -58188,10 +58278,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         let cancelClicks = 0;
         let submitEvents = 0;
         cancelBtn.addEventListener('click', () => cancelClicks++);
-        form.addEventListener('submit', (e) => {
-            submitEvents++;
-            e.preventDefault();
-        });
+        observeFixtureSave(saveBtn, () => submitEvents++);
         try {
             trackEditForms(host);
             ackAssert(saveBtn.textContent.includes(EDIT_SAVE_DIFF_EMOJI), 'save button is marked as diff-confirmed');
@@ -58364,7 +58451,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
                     attempts.push([before, after]);
                     finish = resolve;
                 });
-                ta.focus();
+                focusElement(ta);
                 save.click();
                 ackDeepEq([canceled, submitted.length], [1, 0], 'unchanged Save cancels without a native write');
                 ackAssert(save.querySelector('.ack-edit-diff-marker'), 'marks the native edit button');
@@ -58432,7 +58519,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
                     overlay = document.querySelector('.ack-diff-dialog-overlay');
                     return decision;
                 };
-                if (scenario !== 'untracked-editor') ta.focus();
+                if (scenario !== 'untracked-editor') focusElement(ta);
                 ta.value = '**Draft**';
                 if (scenario === 'late-footer') editor.firstElementChild.appendChild(footer);
                 if (scenario === 'replaced-editor') {
@@ -58646,10 +58733,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             (btn) => editButtonLabel(btn) === 'Update review comment',
         );
         let submitEvents = 0;
-        form.addEventListener('submit', (e) => {
-            submitEvents++;
-            e.preventDefault();
-        });
+        observeFixtureSave(saveBtn, () => submitEvents++);
         try {
             trackEditForms(host);
             ackAssert(isEditSaveButton(saveBtn), 'Changes-view update label is treated as edit save');
@@ -59368,7 +59452,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
 
     ackTest('IIFE is named ACKtopusMain', () => {
         ensureSelfSource();
-        ackAssert(_ackSource.includes('function ACKtopusMain()'), 'IIFE should be named ACKtopusMain');
+        ackAssert(_ackSource.includes('function ACKtopusMain('), 'IIFE should be named ACKtopusMain');
     });
 
     ackTest('all SHA_FORMATS hotkeys are wired via HOTKEY_MAP', () => {
@@ -60007,7 +60091,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
     });
 
     ackDomTest('DOM: userscript runtime has GM_xmlhttpRequest (required for CORS)', () => {
-        ackAssert(typeof GM_xmlhttpRequest === 'function', 'GM_xmlhttpRequest missing — userscript grants broken?');
+        ackAssert(test.hasPrivilegedRequests, 'GM_xmlhttpRequest missing — userscript grants broken?');
     });
 
     ackDomTest('DOM: required @require libraries are loaded (marked, Diff, openpgp)', () => {
@@ -60042,12 +60126,9 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(svg, 'no SVG logo in toolbar');
     });
 
-    ackDomTest('DOM: COMMENT_CONTAINER_SELECTOR matches on PR conversation pages', async () => {
+    ackDomTest('DOM: COMMENT_CONTAINER_SELECTOR matches on PR conversation pages', () => {
         if (!isPRConversationPage(location.pathname)) return;
         const containerOrDescSel = `${COMMENT_CONTAINER_SELECTOR}, ${PR_DESCRIPTION_ROOT_SELECTOR}`;
-        if (!document.querySelector(containerOrDescSel)) {
-            await waitForEl(document, containerOrDescSel, 2500);
-        }
         const containers = document.querySelectorAll(containerOrDescSel);
         // A PR page should have at least the PR description or a comment container
         ackAssert(
@@ -60056,11 +60137,8 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         );
     });
 
-    ackDomTest('DOM: MARKDOWN_BODY_SELECTOR matches on PR conversation pages', async () => {
+    ackDomTest('DOM: MARKDOWN_BODY_SELECTOR matches on PR conversation pages', () => {
         if (!isPRConversationPage(location.pathname)) return;
-        if (!document.querySelector(MARKDOWN_BODY_SELECTOR)) {
-            await waitForEl(document, MARKDOWN_BODY_SELECTOR, 2500);
-        }
         const bodies = document.querySelectorAll(MARKDOWN_BODY_SELECTOR);
         ackAssert(bodies.length > 0, `MARKDOWN_BODY_SELECTOR ("${MARKDOWN_BODY_SELECTOR}") matched 0 elements`);
     });
@@ -60080,12 +60158,8 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         );
     });
 
-    ackDomTest('DOM: quick-action icons injected on comments', async () => {
+    ackDomTest('DOM: quick-action icons injected on comments', () => {
         if (!isPRConversationPage(location.pathname)) return;
-        addQuickCommentActions(document);
-        if (!document.querySelector('.ack-quick-actions')) {
-            await waitForEl(document, '.ack-quick-actions', 2500);
-        }
         const actions = document.querySelectorAll('.ack-quick-actions');
         // After inject, there should be action icons on comments
         if (actions.length > 0) return;
@@ -60095,8 +60169,6 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
 
     ackDomTest('DOM: reaction smiley triggers findable', () => {
         if (!isPRPage(location.pathname)) return;
-        // When running the test suite, observers are disabled and GitHub may still be hydrating
-        // fragments in the background. Ensure the pass runs at least once.
         // autoOpenReactionPopup marks add-reaction triggers (details or button) with
         // data-ack-reaction-hover. Existing reaction buttons may also contain smiley
         // icons and are intentionally ignored.
@@ -60145,7 +60217,6 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             (el) => !isExistingReactionButton(el) && !isOwnReactionTrigger(el),
         );
         if (addReactionTriggers.length === 0) return; // no add-reaction trigger on this page state, skip
-        autoOpenReactionPopup(document);
         const processed = addReactionTriggers.filter((el) => el.dataset.ackReactionHover);
         ackAssert(
             processed.length > 0,
@@ -60243,7 +60314,6 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
 
     ackDomTest('DOM: PR title proofread button injected into header actions', () => {
         if (!isPRPage(location.pathname)) return;
-        addPRTitleProofreadButton(document);
         const btns = document.querySelectorAll('.ack-pr-title-proofread');
         ackEq(btns.length, 1, `expected 1 .ack-pr-title-proofread, found ${btns.length}`);
         const actions = document.querySelector('[data-component="PH_Actions"]');
@@ -60445,131 +60515,191 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
 
     let _ackTestsRunning = false;
 
-    async function runACKtopusTests(onProgress) {
-        if (_ackTestsRunning) {
-            return { passed: 0, failed: 0, total: _ackTests.length, failures: [], skipped: _ackTests.length, busy: true };
+    function buildSelfTestEnvironment(frame, url) {
+        const testWindow = frame.contentWindow;
+        const testDocument = frame.contentDocument;
+        if (!testWindow || !testDocument?.head || !testDocument.body) {
+            throw new Error('ACKtopus could not create the isolated test document');
         }
+
+        const policy = testDocument.createElement('meta');
+        policy.httpEquiv = 'Content-Security-Policy';
+        policy.content = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'";
+        testDocument.head.appendChild(policy);
+        testDocument.addEventListener('submit', (event) => event.preventDefault(), true);
+        testDocument.addEventListener('click', (event) => {
+            if (event.target.closest?.('a[href], area[href]')) event.preventDefault();
+        }, true);
+
+        // Real focus in an offscreen frame can steal the user's draft focus or be
+        // reversed by a parent focus trap. Deliver focus events inside the fixture.
+        let focused;
+        Object.defineProperty(testDocument, 'activeElement', {
+            get: () => focused?.isConnected ? focused : testDocument.body,
+        });
+        const focus = (element) => {
+            const previous = focused;
+            if (previous === element) return;
+            focused = element;
+            previous?.dispatchEvent(new testWindow.FocusEvent('focusout', { bubbles: true, relatedTarget: element }));
+            element?.dispatchEvent(new testWindow.FocusEvent('focusin', { bubbles: true, relatedTarget: previous }));
+        };
+        testWindow.fetch = () => Promise.reject(new Error('Network is disabled in ACKtopus self-tests'));
+        testWindow.open = () => null;
+        testWindow.alert = () => {};
+        testWindow.confirm = () => false;
+
+        // The sandbox disallows scripts, including its own scheduled callbacks.
+        // Use tracked host timers to deliver callbacks to the isolated instance.
+        const timerCleanups = [];
+        for (const [schedule, cancel] of [
+            ['setTimeout', 'clearTimeout'],
+            ['setInterval', 'clearInterval'],
+            ['requestAnimationFrame', 'cancelAnimationFrame'],
+            ['requestIdleCallback', 'cancelIdleCallback'],
+        ]) {
+            if (!window[schedule]) continue;
+            const active = new Set();
+            testWindow[schedule] = (fn, ...args) => {
+                const id = window[schedule]((...values) => {
+                    if (schedule !== 'setInterval') active.delete(id);
+                    fn(...values);
+                }, ...args);
+                active.add(id);
+                return id;
+            };
+            testWindow[cancel] = (id) => {
+                active.delete(id);
+                window[cancel](id);
+            };
+            timerCleanups.push(() => active.forEach((id) => window[cancel](id)));
+        }
+
+        const state = new Map();
+        const session = new Map();
+        const testLocation = new URL(url);
+        const testHistory = {
+            state: null,
+            replaceState(nextState, _unused, route = testLocation.href) {
+                testLocation.href = new URL(route, testLocation.href).href;
+                testHistory.state = nextState;
+            },
+        };
+        return {
+            window: testWindow, document: testDocument, location: testLocation, history: testHistory,
+            unsafeWindow: testWindow, openpgp,
+            focus: (element) => { if (element.isConnected) focus(element); },
+            blur: (element) => { if (focused === element) focus(null); },
+            sessionStorage: {
+                getItem: (key) => session.get(key) ?? null,
+                setItem: (key, value) => session.set(key, String(value)),
+                removeItem: (key) => session.delete(key),
+            },
+            hasPrivilegedRequests: typeof GM_xmlhttpRequest === 'function',
+            GM_info: { script: { version: GM_info?.script?.version }, scriptSource: getSelfSource() },
+            GM_getValue: (key, fallback) => state.has(key) ? state.get(key) : fallback,
+            GM_setValue: (key, value) => state.set(key, value),
+            GM_listValues: () => [...state.keys()],
+            GM_deleteValue: (key) => state.delete(key),
+            GM_setClipboard: () => {},
+            GM_xmlhttpRequest(options) {
+                queueMicrotask(() => options.onerror?.({ status: 0, statusText: 'Self-test network disabled' }));
+                return { abort() {} };
+            },
+            resetStorage() {
+                state.clear();
+                session.clear();
+            },
+            dispose() {
+                timerCleanups.forEach((cleanup) => cleanup());
+            },
+        };
+    }
+
+    function copySelfTestPage(target, source) {
+        const body = target.importNode(source.body, true);
+        body.querySelectorAll(
+            'script, link, meta, base, iframe, frame, object, embed, audio, video, source, track, template',
+        ).forEach((element) => element.remove());
+        body.querySelectorAll('img, input[type="image"], svg image').forEach((image) => {
+            for (const name of ['src', 'srcset', 'href', 'xlink:href']) image.removeAttribute(name);
+        });
+        body.querySelectorAll('[autofocus]').forEach((element) => element.removeAttribute('autofocus'));
+        body.querySelectorAll('.ack-config-overlay').forEach((element) => element.remove());
+        const login = source.querySelector('meta[name="user-login"]');
+        if (login) target.head.appendChild(target.importNode(login, false));
+        target.body.replaceWith(body);
+    }
+
+    async function runACKtopusTests(onProgress) {
+        const total = _ackTests.length;
+        if (_ackTestsRunning) return { passed: 0, failed: 0, total, failures: [], skipped: total, busy: true };
+
         _ackTestsRunning = true;
-        let passed = 0,
-            failed = 0;
-        let skipped = 0;
-        const failures = [];
-        const isGitHub = location.hostname === 'github.com';
-        ensureSelfSource();
-        const hasSource = !!(_ackSource && _ackSource.length > 0);
+        const frame = document.createElement('iframe');
+        frame.className = 'ack-self-test-frame';
+        let env;
+        try {
+            // Use an inherited-origin blank document so only this userscript can
+            // mount fixtures. The frame cannot run page scripts, submit forms,
+            // open windows, or navigate the parent.
+            frame.setAttribute('sandbox', 'allow-same-origin');
+            frame.setAttribute('aria-hidden', 'true');
+            frame.tabIndex = -1;
+            frame.inert = true;
+            Object.assign(frame.style, {
+                position: 'fixed', insetInlineEnd: '100%', insetBlockStart: '0',
+                width: `${window.innerWidth}px`, height: `${window.innerHeight}px`, border: '0', pointerEvents: 'none',
+            });
+            document.body.appendChild(frame);
 
-        // Snapshot mutable global state that live GitHub sessions may have already populated.
-        const stateSnapshot = {
-            alternateMode: ackAlternateMode,
-            lastForcePush,
-            lastForcePushRange,
-            lastForcePushSignature,
-            userAckSha,
-            prFileCategories,
-            selectedFormat,
-            prContextCache: _prContextCache,
-            prContextKey: _prContextKey,
-            prContextGeneration: _prContextGeneration,
-            rateLimitWarned: _rateLimitWarned,
-            patInvalidWarned: _patInvalidWarned,
-            githubBadPat: _githubBadPat,
-            githubRateLimitedUntil: new Map(_githubRateLimitedUntil),
-            githubPatRepoAccess: new Map(_githubPatRepoAccess),
-            githubPatRepoAccessWarned: new Set(_githubPatRepoAccessWarned),
-        };
-
-        const restoreLiveSessionGlobals = () => {
-            ackAlternateMode = stateSnapshot.alternateMode;
-            lastForcePush = stateSnapshot.lastForcePush;
-            lastForcePushRange = stateSnapshot.lastForcePushRange;
-            lastForcePushSignature = stateSnapshot.lastForcePushSignature;
-            userAckSha = stateSnapshot.userAckSha;
-            prFileCategories = stateSnapshot.prFileCategories;
-            selectedFormat = stateSnapshot.selectedFormat;
-            _prContextCache = stateSnapshot.prContextCache;
-            _prContextKey = stateSnapshot.prContextKey;
-            _prContextGeneration = stateSnapshot.prContextGeneration;
-            _rateLimitWarned = stateSnapshot.rateLimitWarned;
-            _patInvalidWarned = stateSnapshot.patInvalidWarned;
-            _githubBadPat = stateSnapshot.githubBadPat;
-            _githubRateLimitedUntil.clear();
-            for (const [bucket, until] of stateSnapshot.githubRateLimitedUntil) {
-                _githubRateLimitedUntil.set(bucket, until);
-            }
-            _githubPatRepoAccess.clear();
-            for (const [key, access] of stateSnapshot.githubPatRepoAccess) {
-                _githubPatRepoAccess.set(key, access);
-            }
-            _githubPatRepoAccessRequests.clear();
-            _githubPatRepoAccessWarned.clear();
-            for (const key of stateSnapshot.githubPatRepoAccessWarned) {
-                _githubPatRepoAccessWarned.add(key);
-            }
-        };
-
-        // Try to sandbox Greasemonkey/Tampermonkey storage so tests are deterministic
-        // and don't depend on (or clobber) a user's real config.
-        const gmMem = new Map();
-        const gmOrig = {
-            getValue: typeof GM_getValue === 'function' ? GM_getValue : null,
-            setValue: typeof GM_setValue === 'function' ? GM_setValue : null,
-            deleteValue: typeof GM_deleteValue === 'function' ? GM_deleteValue : null,
-            listValues: typeof GM_listValues === 'function' ? GM_listValues : null,
-        };
-        let gmMode = 'none'; // 'stub' | 'snapshot' | 'none'
-        let gmSnapshot = null;
-
-        const canUseGM = !!(gmOrig.getValue && gmOrig.setValue);
-
-        const tryStubGM = () => {
-            if (!canUseGM || !gmOrig.deleteValue || !gmOrig.listValues) return false;
-            try {
-                GM_getValue = (key, def) => (gmMem.has(key) ? gmMem.get(key) : def);
-                GM_setValue = (key, val) => {
-                    gmMem.set(key, val);
-                };
-                GM_deleteValue = (key) => {
-                    gmMem.delete(key);
-                };
-                GM_listValues = () => Array.from(gmMem.keys());
-                gmMode = 'stub';
+            const isGitHub = location.hostname === 'github.com';
+            const pageUrl = location.href;
+            env = buildSelfTestEnvironment(frame, isGitHub ? pageUrl : 'https://github.com/');
+            const suite = ACKtopusMain(null, env);
+            return await suite.runIsolatedTests(_ackTests.map(({ name }) => name), onProgress, () => {
+                if (!isGitHub || location.href !== pageUrl) return false;
+                copySelfTestPage(env.document, document);
                 return true;
-            } catch (_) {
-                // If any reassignment succeeded before throwing, restore originals.
-                try {
-                    if (gmOrig.getValue) GM_getValue = gmOrig.getValue;
-                    if (gmOrig.setValue) GM_setValue = gmOrig.setValue;
-                    if (gmOrig.deleteValue) GM_deleteValue = gmOrig.deleteValue;
-                    if (gmOrig.listValues) GM_listValues = gmOrig.listValues;
-                } catch (_) {}
-                return false;
-            }
-        };
+            });
+        } finally {
+            env?.dispose();
+            frame.remove();
+            _ackTestsRunning = false;
+        }
+    }
 
-        const snapshotAndClearGM = () => {
-            if (!canUseGM || !gmOrig.deleteValue || !gmOrig.listValues) return false;
-            gmSnapshot = new Map();
-            let keys = [];
+    async function runIsolatedTests(names, onProgress, loadGitHubSnapshot) {
+        ensureSelfSource();
+        const failures = [];
+        const tests = new Map(_ackTests.map((entry) => [entry.name, entry]));
+        let passed = 0;
+        let skipped = 0;
+        const fixtureUrl = 'https://github.com/bitcoin/bitcoin/pull/1';
+        const snapshotUrl = location.href;
+
+        async function run({ name, fn }) {
+            let error = '';
             try {
-                keys = gmOrig.listValues();
-                for (const k of keys) gmSnapshot.set(k, gmOrig.getValue(k, undefined));
-            } catch (_) {
-                gmSnapshot = null;
-                return false;
+                await fn();
+                passed++;
+            } catch (e) {
+                error = e?.message || String(e);
+                failures.push({ name, error });
+                console.error(`ACKtopus TEST FAIL: ${name}
+${error}`);
             }
-            // Best-effort clear. Even if this partially fails, the final restore
-            // will put everything back from `gmSnapshot`.
-            try {
-                for (const k of keys) gmOrig.deleteValue(k);
-            } catch (_) {}
-            gmMode = 'snapshot';
-            return true;
-        };
+            onProgress?.(passed, failures.length, names.length, name, !error, skipped, error);
+        }
 
-        if (!tryStubGM()) snapshotAndClearGM();
-
-        const resetUnitState = () => {
-            // Keep unit tests independent from live session state.
+        // Exercise unit tests on a blank document and a fixed route. Load the
+        // inert snapshot only after fixtures have completed.
+        location.href = fixtureUrl;
+        for (const name of names) {
+            const entry = tests.get(name);
+            if (!entry) throw new Error(`Missing isolated self-test: ${name}`);
+            if (entry.dom) continue;
+            test.resetStorage();
             ackAlternateMode = false;
             lastForcePush = null;
             lastForcePushRange = null;
@@ -60585,137 +60715,33 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             _githubPatRepoAccessRequests.clear();
             _githubPatRepoAccessWarned.clear();
             invalidatePRContext();
-            if (gmMode === 'stub') {
-                gmMem.clear();
-            } else if (gmMode === 'snapshot' && gmOrig.deleteValue && gmOrig.listValues) {
-                // Clear scratch GM storage between tests so they don't leak state.
-                try {
-                    for (const k of gmOrig.listValues()) gmOrig.deleteValue(k);
-                } catch (_) {}
-            }
-        };
-
-        // Fixture forms must never actually submit: untrusted clicks on
-        // type=submit buttons still run activation behavior, so a fixture form
-        // that our edit machinery deliberately does not intercept would
-        // GET-navigate the live page mid-suite (e.g.
-        // .../issues/123/comments?comment%5Bbody%5D=...). preventDefault only,
-        // so tests can still observe the submit events themselves.
-        const blockTestFormSubmit = (e) => e.preventDefault();
-        document.addEventListener('submit', blockTestFormSubmit, true);
-
-        _ackTesting = true;
-        if (!hasSource) console.error('ACKtopus: self source unavailable, structural tests will likely fail');
-
-        try {
-            for (let i = 0; i < _ackTests.length; i++) {
-                const { name, fn, dom } = _ackTests[i];
-                if (dom && !isGitHub) {
-                    skipped++;
-                    onProgress?.(passed, failed, _ackTests.length, name, true, skipped, '');
-                    continue;
-                }
-
-                if (dom) restoreLiveSessionGlobals();
-                else resetUnitState();
-                try {
-                    await fn();
-                    passed++;
-                    onProgress?.(passed, failed, _ackTests.length, name, true, skipped, '');
-                } catch (e) {
-                    failed++;
-                    const errMsg = e?.message || String(e);
-                    failures.push({ name, error: errMsg });
-                    console.error(
-                        `%cACKtopus TEST FAIL: ${name}%c\n${errMsg}`,
-                        'color: #f85149; font-weight: bold',
-                        'color: #8b949e',
-                    );
-                    onProgress?.(passed, failed, _ackTests.length, name, false, skipped, errMsg);
-                }
-            }
-        } finally {
-            _ackTesting = false;
-            _ackTestsRunning = false;
-            document.removeEventListener('submit', blockTestFormSubmit, true);
-            // Restore mutable globals.
-            restoreLiveSessionGlobals();
-
-            // Restore Greasemonkey/Tampermonkey storage before reading PAT status.
-            try {
-                if (gmMode === 'stub') {
-                    if (gmOrig.getValue) GM_getValue = gmOrig.getValue;
-                    if (gmOrig.setValue) GM_setValue = gmOrig.setValue;
-                    if (gmOrig.deleteValue) GM_deleteValue = gmOrig.deleteValue;
-                    if (gmOrig.listValues) GM_listValues = gmOrig.listValues;
-                } else if (gmMode === 'snapshot' && gmSnapshot && gmOrig.deleteValue && gmOrig.listValues) {
-                    // Remove keys created during the test run, then restore snapshot.
-                    const now = gmOrig.listValues();
-                    for (const k of now) gmOrig.deleteValue(k);
-                    for (const [k, v] of gmSnapshot.entries()) gmOrig.setValue(k, v);
-                }
-            } catch (_) {}
-            refreshGithubPatStatus();
-            setAckAlternateMode(stateSnapshot.alternateMode);
-            if (isGitHub) {
-                setTimeout(() => {
-                    if (_ackTesting) return;
-                    resyncAfterSelfTests();
-                }, 0);
-            }
+            await run(entry);
         }
-        if (failures.length > 0) {
-            console.group(`%cACKtopus: ${failures.length} test(s) failed`, 'color: #f85149; font-weight: bold');
-            for (const f of failures) console.error(`  ❌ ${f.name}: ${f.error}`);
-            console.groupEnd();
-        } else {
-            console.log(`%cACKtopus: ${passed} tests passed, ${skipped} skipped ✅`, 'color: #3fb950; font-weight: bold');
+
+        const inspectSnapshot = names.some((name) => tests.get(name).dom) && loadGitHubSnapshot();
+        location.href = snapshotUrl;
+        for (const name of names) {
+            const entry = tests.get(name);
+            if (!entry.dom) continue;
+            if (inspectSnapshot) await run(entry);
+            else onProgress?.(passed, failures.length, names.length, name, true, ++skipped, '');
         }
-        return { passed, failed, total: _ackTests.length, failures, skipped };
+
+        if (!failures.length) console.log(`ACKtopus: ${passed} tests passed, ${skipped} skipped`);
+        return { passed, failed: failures.length, total: names.length, failures, skipped };
     }
 
-    ackTest('runACKtopusTests re-syncs live page after self-tests', () => {
-        const fn = String(runACKtopusTests);
-        ackAssert(fn.includes('resyncAfterSelfTests'), 'triggers a post-test re-sync');
-        ackAssert(fn.includes('setTimeout('), 're-sync is deferred until testing flag clears');
+    ackTest('Self-tests isolate drafts, settings, and network access', async () => {
+        ackEq(window.frameElement?.getAttribute('sandbox'), 'allow-same-origin');
+        ackAssert(window.frameElement.inert, 'fixtures are outside the live focus order');
+        ackEq(window.open('about:blank'), null, 'popup creation is disabled');
+        GM_setValue('github_pat', 'fixture token');
+        ackEq(GM_getValue('github_pat'), 'fixture token');
+        test.resetStorage();
+        ackEq(GM_getValue('github_pat'), undefined, 'storage is an empty test-local map');
+        const blocked = await window.fetch('data:,network-probe').then(() => false, () => true);
+        ackAssert(blocked, 'the native request path rejects unmocked fetch calls');
     });
-
-    ackTest('runACKtopusTests restores GitHub authentication state after self-tests', () => {
-        const fn = String(runACKtopusTests);
-        ackAssert(fn.includes('githubBadPat: _githubBadPat'), 'snapshots the rejected PAT marker');
-        ackAssert(fn.includes("_githubBadPat = ''"), 'clears rejected PAT state between tests');
-        ackAssert(fn.includes('_githubBadPat = stateSnapshot.githubBadPat'), 'restores the live rejected PAT marker');
-        ackAssert(fn.includes('githubRateLimitedUntil: new Map'), 'snapshots rate-limit buckets');
-        ackAssert(fn.includes('githubPatRepoAccess: new Map'), 'snapshots repository-specific PAT access');
-        ackAssert(fn.includes('refreshGithubPatStatus()'), 'refreshes the settings warning after restoration');
-    });
-
-    ackTest('runACKtopusTests blocks real form submissions from fixture clicks', () => {
-        const fn = String(runACKtopusTests);
-        ackAssert(
-            fn.includes("document.addEventListener('submit', blockTestFormSubmit, true)"),
-            'installs a capture-phase submit blocker for the suite',
-        );
-        ackAssert(
-            fn.includes("document.removeEventListener('submit', blockTestFormSubmit, true)"),
-            'removes the blocker when the suite finishes',
-        );
-        const install = fn.indexOf("document.addEventListener('submit', blockTestFormSubmit, true)");
-        const firstTestLoop = fn.indexOf('for (let i = 0; i < _ackTests.length; i++)');
-        ackAssert(install !== -1 && install < firstTestLoop, 'blocker is armed before any test runs');
-    });
-
-    function resyncAfterSelfTests() {
-        try {
-            resetCommentNav();
-            resetCompareFileNav();
-            _ackPendingReviewActive = isPRPage() ? detectPendingReview() && hasPendingReviewChanges() : false;
-            tryInject();
-            if (isPRPage()) addFloatingCommitNav();
-        } catch (e) {
-            console.warn('ACKtopus: post-test re-sync failed:', e?.message || e);
-        }
-    }
 
     function hasTestExportQueryFlag(search = '') {
         try {
@@ -60730,7 +60756,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
 
     function readTestExportStorageFlag() {
         try {
-            return localStorage.getItem('acktopus_test_exports') === '1';
+            return window.localStorage.getItem('acktopus_test_exports') === '1';
         } catch (_) {
             return false;
         }
@@ -60877,7 +60903,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         runACKtopusTests,
         _ackTests,
     };
-    const exposeTestExports = shouldExposeTestExports();
+    const exposeTestExports = !test && shouldExposeTestExports();
     if (exposeTestExports && typeof unsafeWindow !== 'undefined') unsafeWindow.__ACKtopusTest = _testExports;
     if (exposeTestExports && typeof globalThis !== 'undefined') globalThis.__ACKtopusTest = _testExports;
 
@@ -60949,4 +60975,16 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             { delayMs: 500, reason: 'live-mutation' },
         );
     }).observe(document.body, { childList: true, subtree: true });
-})();
+    if (test) return { runIsolatedTests };
+})({
+    window, document, location, history, fetch,
+    openpgp: typeof openpgp === 'undefined' ? undefined : openpgp,
+    unsafeWindow: typeof unsafeWindow === 'undefined' ? undefined : unsafeWindow,
+    GM_info: typeof GM_info === 'undefined' ? undefined : GM_info,
+    GM_getValue: typeof GM_getValue === 'undefined' ? undefined : GM_getValue,
+    GM_setValue: typeof GM_setValue === 'undefined' ? undefined : GM_setValue,
+    GM_listValues: typeof GM_listValues === 'undefined' ? undefined : GM_listValues,
+    GM_deleteValue: typeof GM_deleteValue === 'undefined' ? undefined : GM_deleteValue,
+    GM_xmlhttpRequest: typeof GM_xmlhttpRequest === 'undefined' ? undefined : GM_xmlhttpRequest,
+    GM_setClipboard: typeof GM_setClipboard === 'undefined' ? undefined : GM_setClipboard,
+});
