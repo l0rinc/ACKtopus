@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.309
+// @version      1.310
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -26351,6 +26351,22 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }).join('\n');
     }
 
+    function findXDraftEditor(editor) {
+        // React's instance lives on the page's DOM wrapper in a userscript.
+        const pageDocument = unsafeWindow?.document || document;
+        const node = qsa(pageDocument, X_POST_EDITOR_SELECTOR).find((target) => target.isSameNode(editor));
+        const pageNode = node?.wrappedJSObject || node;
+        if (!pageNode) return null;
+        const fiberKey = Object.keys(pageNode).find((key) => key.startsWith('__reactFiber$'));
+        if (!fiberKey) return null;
+        for (let fiber = pageNode[fiberKey]; fiber; fiber = fiber.return) {
+            const instance = fiber.stateNode;
+            if (instance?.editor === pageNode && typeof instance.update === 'function' &&
+                typeof instance._latestEditorState?.constructor?.forceSelection === 'function') return instance;
+        }
+        return null;
+    }
+
     async function applyXPostProofread(editor, original, corrected) {
         const originalIsCurrent = () =>
             editor.isConnected && isXPostEditor(editor) && readXPostDraft(editor) === original;
@@ -26362,26 +26378,45 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             return editor.value === corrected;
         }
 
-        const selection = document.getSelection();
-        if (!selection) return false;
-        const range = document.createRange();
-        range.selectNodeContents(editor);
-        selection.removeAllRanges();
-        selection.addRange(range);
-        // Give the rich-text editor time to synchronize its selection before pasting
-        await new Promise(requestAnimationFrame);
-        if (!originalIsCurrent() || document.activeElement !== editor || selection.isCollapsed ||
-            !editor.contains(selection.anchorNode) || !editor.contains(selection.focusNode) ||
-            selection.getRangeAt(0).toString() !== range.toString()) return false;
+        const isDraftEditor = editor.closest('.DraftEditor-root') || editor.querySelector('[data-block="true"]');
+        if (isDraftEditor) {
+            const draft = findXDraftEditor(editor);
+            const state = draft?._latestEditorState;
+            const content = state?.getCurrentContent();
+            if (!content || content.getPlainText() !== original || !originalIsCurrent()) return false;
+            const first = content.getFirstBlock();
+            const last = content.getLastBlock();
+            // Draft.js pastes into its EditorState selection. A DOM-only selection
+            // can leave that model at the old caret and append the correction.
+            const fullSelection = state.getSelection().merge({
+                anchorKey: first.getKey(), anchorOffset: 0,
+                focusKey: last.getKey(), focusOffset: last.getLength(),
+                isBackward: false, hasFocus: true,
+            });
+            draft.update(state.constructor.forceSelection(state, fullSelection));
+            await new Promise(requestAnimationFrame);
+            const current = draft._latestEditorState;
+            if (!originalIsCurrent() || document.activeElement !== editor ||
+                current?.getCurrentContent() !== content || !fullSelection.equals(current.getSelection())) return false;
+        } else {
+            const selection = document.getSelection();
+            if (!selection) return false;
+            const range = document.createRange();
+            range.selectNodeContents(editor);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            await new Promise(requestAnimationFrame);
+            if (!originalIsCurrent() || document.activeElement !== editor || selection.isCollapsed ||
+                !editor.contains(selection.anchorNode) || !editor.contains(selection.focusNode) ||
+                selection.getRangeAt(0).toString() !== range.toString()) return false;
+        }
 
         const clipboardData = new DataTransfer();
         clipboardData.setData('text/plain', corrected);
         const handled = !editor.dispatchEvent(new ClipboardEvent('paste', {
             bubbles: true, cancelable: true, composed: true, clipboardData,
         }));
-        if (!handled && !editor.querySelector('[data-block="true"]') && originalIsCurrent()) {
-            insertIntoTextarea(editor, corrected);
-        }
+        if (!handled && !isDraftEditor && originalIsCurrent()) insertIntoTextarea(editor, corrected);
         await new Promise(requestAnimationFrame);
         return editor.isConnected && readXPostDraft(editor) === corrected;
     }
@@ -34019,6 +34054,56 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             host.remove();
             ({ callLLM, isProviderAvailable, showDiffDialog } = original);
         }
+    });
+
+    ackTest('X proofreading waits for a full Draft.js selection before pasting', async () => {
+        const editor = document.createElement('div');
+        editor.contentEditable = 'true';
+        editor.dataset.testid = 'tweetTextarea_0';
+        editor.innerHTML = '<div data-block="true">Original</div><div data-block="true">Second line</div>';
+        const original = readXPostDraft(editor);
+        const corrected = 'Corrected draft';
+        const content = {
+            getPlainText: () => original,
+            getFirstBlock: () => ({ getKey: () => 'first' }),
+            getLastBlock: () => ({ getKey: () => 'last', getLength: () => 'Second line'.length }),
+        };
+        let offsets;
+        const fullSelection = { equals: (other) => other === fullSelection };
+        const caret = { merge: (selection) => {
+            offsets = selection;
+            return fullSelection;
+        } };
+        const stateWithSelection = (selection) => ({
+            getCurrentContent: () => content,
+            getSelection: () => selection,
+            constructor: { forceSelection: (_state, next) => stateWithSelection(next) },
+        });
+        let acceptSelection = false;
+        const draft = {
+            editor,
+            _latestEditorState: stateWithSelection(caret),
+            update(state) { if (acceptSelection) this._latestEditorState = state; },
+        };
+        editor.__reactFiber$fixture = { stateNode: editor, return: { stateNode: draft } };
+        const pasted = [];
+        editor.addEventListener('paste', (event) => {
+            event.preventDefault();
+            pasted.push(event.clipboardData.getData('text/plain'));
+            editor.innerHTML = '<div data-block="true"></div>';
+            editor.firstElementChild.textContent = pasted.at(-1);
+        });
+        document.body.appendChild(editor);
+        try {
+            ackEq(await applyXPostProofread(editor, original, corrected), false, 'rejects a stale caret');
+            ackEq(readXPostDraft(editor), original, 'preserves the draft when the model rejects the selection');
+            ackDeepEq(pasted, []);
+            acceptSelection = true;
+            ackEq(await applyXPostProofread(editor, original, corrected), true, 'applies after the model accepts the selection');
+            ackDeepEq(offsets, { anchorKey: 'first', anchorOffset: 0, focusKey: 'last', focusOffset: 11,
+                isBackward: false, hasFocus: true }, 'the model selects every block');
+            ackDeepEq(pasted, [corrected], 'pastes the correction exactly once');
+        } finally { editor.remove(); }
     });
 
     ackTest('X proofreading reaches the avatar beside the deeply nested reply editor', async () => {
