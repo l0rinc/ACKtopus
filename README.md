@@ -121,6 +121,7 @@ _Settings for tokens, providers, maintainer list, caches, and compact toolbar be
 - Reviewing diffs with GitHub-side whitespace and comment-minimizing checkboxes
 - Reviewing with LLM chat, local reproducer prompts, maintainer summaries, commit lightbulbs, selection helpers, and cached PR/commit infographics
 - Proofreading comments, PR descriptions, and selected prose with a diff preview before applying changes
+- Proofreading post and reply drafts on X using the configured model provider
 - Starting pending GitHub reviews and opening the review dialog from the Conversation tab
 - Keeping a personal PR review queue
 
@@ -300,6 +301,9 @@ Inline review comments also get a quick link back to the Changes tab when ACKtop
 Reply and comment editors offer manual proofreading, including issue replies without a formatting toolbar.
 Accepting a correction updates the draft without posting it.
 Existing comments and PR descriptions can be proofread while editing.
+
+On `x.com`, the **Proofread post** button beside the draft uses the active provider configured in ACKtopus Settings on GitHub.
+Click to compare the original and revised text, then accept to update the draft or reject to leave it as written.
 
 Markdown textareas get small editor ergonomics: **Tab** indents selected lines, **Shift+Tab** unindents them, and comment boxes grow with their content up to a viewport-sized cap.
 

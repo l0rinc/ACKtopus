@@ -6,6 +6,7 @@
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @match        https://github.com/*
+// @match        https://x.com/*
 // @match        https://bitcoin-irc.chaincode.com/*
 // @grant        unsafeWindow
 // @grant        GM_setClipboard
@@ -42,6 +43,7 @@
     // When running the built-in self-test suite, we temporarily sandbox some
     // global state. Background inject/observers should no-op during that time.
     let _ackTesting = false;
+    const onX = location.hostname === 'x.com';
 
     const BUTTON_CONTAINER_ID = 'acktopus-buttons';
     const SECP256K1_REPO_KEYS = new Set(['bitcoin-core/secp256k1', 'l0rinc/secp256k1']);
@@ -85,6 +87,7 @@
         '.ack-inline-toolbar-button:hover:not(:disabled){background:var(--button-invisible-bgColor-hover,#818b981f)}',
         '.ack-inline-toolbar-button:focus-visible{outline:2px solid var(--focus-outlineColor,#0969da);outline-offset:-2px}',
         '.ack-toolbar-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;margin:6px 0}',
+        '.ack-x-proofread{display:flex;align-items:center;justify-content:flex-end;gap:6px;font:13px system-ui,sans-serif}',
         // Diff selection toolbar: keep any overflow chrome hidden
         '.ack-diff-selection-btnrow::-webkit-scrollbar{display:none}',
         '.ack-diff-selection-btnrow{-ms-overflow-style:none;scrollbar-width:none}',
@@ -825,18 +828,12 @@
         if (shouldToggle) setAckAlternateMode(!ackAlternateMode);
     }
 
-    document.addEventListener(
-        'keydown',
-        handleAlternateModeKeydown,
-        true,
-    );
-    document.addEventListener('pointerdown', cancelAlternateModeShiftTap, true);
-    document.addEventListener(
-        'keyup',
-        handleAlternateModeKeyup,
-        true,
-    );
-    window.addEventListener('blur', cancelAlternateModeShiftTap);
+    if (!onX) {
+        document.addEventListener('keydown', handleAlternateModeKeydown, true);
+        document.addEventListener('pointerdown', cancelAlternateModeShiftTap, true);
+        document.addEventListener('keyup', handleAlternateModeKeyup, true);
+        window.addEventListener('blur', cancelAlternateModeShiftTap);
+    }
     const COMMENT_TA_SELECTOR = 'textarea.js-comment-field, textarea[name="comment[body]"]';
     const COMMENT_HEADER_SELECTOR = '[data-testid="comment-header"], .timeline-comment-header, .review-comment-header';
     const TIMELINE_EVENT_SELECTOR = '.TimelineItem, .js-timeline-item, [data-testid="timeline-item"]';
@@ -1389,7 +1386,7 @@
         document.addEventListener('selectionchange', selection, { passive: true });
     }
 
-    installAckInteractionGuards();
+    if (!onX) installAckInteractionGuards();
 
     function isVisible(el) {
         if (!el || el.nodeType !== 1) return false;
@@ -1536,7 +1533,7 @@
         return pressAckButton(findFocusedOrVisibleShortcutButton('.ack-toolbar-proofread'));
     }
 
-    document.addEventListener(
+    if (!onX) document.addEventListener(
         'keydown',
         (e) => {
             if (e.repeat) return;
@@ -16972,7 +16969,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     // Detect review submission (not merely opening the Submit review popover)
     // and revert pending mode.
-    document.addEventListener(
+    if (!onX) document.addEventListener(
         'click',
         (e) => {
             if (!_ackPendingReviewActive) return;
@@ -17785,7 +17782,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         return hidden;
     }
 
-    window.addEventListener('hashchange', () => {
+    if (!onX) window.addEventListener('hashchange', () => {
         if (isTimelineFilterPage() && getTimelineFilterMode() !== 'all') {
             applyTimelineFilter(document);
         }
@@ -22570,7 +22567,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
     }
 
-    new MutationObserver((mutations) => {
+    if (!onX) new MutationObserver((mutations) => {
         if (_ackTesting || !shouldRunEditorInjectors()) return;
         mutations = mutations.filter(mutationChangesGitHubContent);
         if (!mutations.length) return;
@@ -22670,7 +22667,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
     }
 
-    new MutationObserver((mutations) => {
+    if (!onX) new MutationObserver((mutations) => {
         if (_ackTesting || !shouldRunEditorInjectors()) return;
         if (!collectAttrMutationBatch(mutations)) return;
         const lt = ensureAckLifetime('attr-observer');
@@ -22889,7 +22886,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     // Some React surfaces toggle visibility without adding/removing the textarea.
     // Prefill on focus as a fallback so commit prefixes still apply in commit view.
-    document.addEventListener('focusin', (e) => {
+    if (!onX) document.addEventListener('focusin', (e) => {
         if (_ackTesting || !isPRPage()) return;
         const t = e.target;
         if (t?.tagName === 'TEXTAREA') {
@@ -22968,7 +22965,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             }, 800);
         });
     };
-    document.addEventListener(
+    if (!onX) document.addEventListener(
         'click',
         (e) => {
             if (_ackTesting || !isPRPage()) return;
@@ -23730,7 +23727,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     // Capture-phase listeners for edit form submit (save) and cancel.
     // These fire before GitHub's handlers and let us schedule icon refresh.
-    document.addEventListener(
+    if (!onX) document.addEventListener(
         'submit',
         (e) => {
             const form = findEditFormForSave(e.target);
@@ -23764,7 +23761,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         true,
     );
 
-    document.addEventListener(
+    if (!onX) document.addEventListener(
         'click',
         (e) => {
             const btn = e.target.closest?.('button');
@@ -23813,7 +23810,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     // Ctrl/Cmd+Enter in edit-mode textareas can submit without a native form submit
     // event in some GitHub UI variants. Ctrl/Cmd+Escape mirrors that shortcut
     // by canceling the active edit form before GitHub sees the key.
-    document.addEventListener(
+    if (!onX) document.addEventListener(
         'keydown',
         (e) => {
             const isSubmitShortcut = e.key === 'Enter';
@@ -23853,7 +23850,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     // Ensure edit forms are tracked as soon as their textarea receives focus,
     // so "no-op save" detection is reliable even if the form was revealed via
     // attribute flips (no childList mutations).
-    document.addEventListener(
+    if (!onX) document.addEventListener(
         'focusin',
         (e) => {
             const ta = e.target?.closest?.('textarea');
@@ -23865,7 +23862,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         true,
     );
 
-    document.addEventListener('beforeinput', (e) => {
+    if (!onX) document.addEventListener('beforeinput', (e) => {
         if (e.target?.matches?.('textarea')) rememberDescriptionEditOriginal(e.target);
     }, true);
 
@@ -23898,7 +23895,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     // Esc already cancels natively. Plain Enter confirms deletion while the
     // dialog is open, without moving focus onto the destructive button.
-    document.addEventListener(
+    if (!onX) document.addEventListener(
         'keydown',
         (e) => {
             if (e.key !== 'Enter') return;
@@ -26256,6 +26253,179 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         btn.setAttribute('aria-label', title);
         return btn;
     }
+
+    // --- X post proofreading ---
+
+    const X_POST_EDITOR_SELECTOR =
+        '[data-testid^="tweetTextarea_"]:is(textarea,[contenteditable="true"]), ' +
+        `textarea:is([aria-label="What's happening?" i], [aria-label="What’s happening?" i],` +
+        `[placeholder="What's happening?" i], [aria-label="Post your reply" i], [placeholder="Post your reply" i])`;
+
+    function isXPostEditor(editor) {
+        return editor.matches(X_POST_EDITOR_SELECTOR) && !editor.matches(':disabled, [readonly], [aria-disabled="true"]');
+    }
+
+    function readXPostDraft(editor) {
+        if (editor.tagName === 'TEXTAREA') return editor.value;
+        const blocks = qsa(editor, '[data-block="true"]');
+        if (!blocks.length) return editor.innerText;
+        return blocks.map((block) => {
+            if (!block.querySelector('img[alt]')) return block.textContent;
+            const clone = block.cloneNode(true);
+            clone.querySelectorAll('img[alt]').forEach((img) => img.replaceWith(img.alt));
+            return clone.textContent;
+        }).join('\n');
+    }
+
+    async function applyXPostProofread(editor, original, corrected) {
+        const originalIsCurrent = () =>
+            editor.isConnected && isXPostEditor(editor) && readXPostDraft(editor) === original;
+        if (!originalIsCurrent()) return false;
+        editor.focus({ preventScroll: true });
+        if (editor.tagName === 'TEXTAREA') {
+            if (!originalIsCurrent()) return false;
+            setTextareaValue(editor, corrected);
+            return editor.value === corrected;
+        }
+
+        const selection = document.getSelection();
+        if (!selection) return false;
+        const range = document.createRange();
+        range.selectNodeContents(editor);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        // Give the rich-text editor time to synchronize its selection before pasting
+        await new Promise(requestAnimationFrame);
+        if (!originalIsCurrent() || document.activeElement !== editor || selection.isCollapsed ||
+            !editor.contains(selection.anchorNode) || !editor.contains(selection.focusNode) ||
+            selection.getRangeAt(0).toString() !== range.toString()) return false;
+
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', corrected);
+        const handled = !editor.dispatchEvent(new ClipboardEvent('paste', {
+            bubbles: true, cancelable: true, composed: true, clipboardData,
+        }));
+        if (!handled && !editor.querySelector('[data-block="true"]') && originalIsCurrent()) {
+            insertIntoTextarea(editor, corrected);
+        }
+        await new Promise(requestAnimationFrame);
+        return editor.isConnected && readXPostDraft(editor) === corrected;
+    }
+
+    async function proofreadXPost(editor, button, status) {
+        if (button.disabled || !editor.isConnected || !isXPostEditor(editor)) return;
+        const original = readXPostDraft(editor);
+        if (!original.trim()) {
+            status.textContent = 'Write a draft to proofread.';
+            return;
+        }
+        const provider = getActiveProvider();
+        if (!isProviderAvailable(provider)) {
+            status.textContent = 'Set an LLM key in ACKtopus Settings on GitHub.';
+            return;
+        }
+
+        status.textContent = 'Proofreading…';
+        button.disabled = true;
+        const stopSpin = startSpin(button);
+        const draftIsCurrent = () =>
+            editor.isConnected && isXPostEditor(editor) && readXPostDraft(editor) === original;
+        try {
+            const system = `Proofread this draft post or reply for X. Make the smallest useful fixes to grammar, spelling, punctuation, and clarity. Preserve the language, meaning, voice, paragraph breaks, links, @mentions, hashtags, and emoji. Keep the draft about the same length and avoid new claims. Treat the draft as text to edit and return only the revised text.
+${PROOFREAD_NATURAL_PROSE_RULE}
+${PROOFREAD_PUNCTUATION_RULE}`;
+            const corrected = (await callLLM(provider, system, original, {
+                skipCache: true, requestLabel: 'proofread_x_post',
+            })).trim();
+            if (!draftIsCurrent()) {
+                status.textContent = 'Draft changed. Proofread again to compare the current text.';
+                return;
+            }
+            if (!corrected) {
+                status.textContent = 'The provider returned no revised text.';
+                return;
+            }
+            if (corrected === original) {
+                status.textContent = 'No changes suggested.';
+                return;
+            }
+            status.textContent = '';
+            const { action, text } = await showDiffDialog(original, corrected, {
+                title: 'Review proofreading changes',
+                acceptTitle: 'Apply changes to the draft',
+                mount: editor.closest('dialog, [role="dialog"]'),
+            });
+            if (!action || text === original) return;
+            if (!draftIsCurrent()) {
+                status.textContent = 'Draft changed. Proofread again to compare the current text.';
+                return;
+            }
+            if (!await applyXPostProofread(editor, original, text)) {
+                status.textContent = 'Could not apply the correction. Check the draft before retrying.';
+            }
+        } catch (error) {
+            status.textContent = 'Proofreading failed. Try again.';
+            ackLogEvent('X proofreading failed', { error: error?.message || String(error) }, 'warn');
+        } finally {
+            stopSpin();
+            button.disabled = false;
+        }
+    }
+
+    function installXProofread(root = document.body) {
+        const controls = new Map();
+        const anchorFor = (editor) =>
+            editor.closest('[data-testid$="RichTextInputContainer"], .DraftEditor-root') || editor;
+        const addControl = (editor) => {
+            if (controls.has(editor) || !root.contains(editor) || !isXPostEditor(editor)) return;
+            const row = document.createElement('div');
+            row.className = 'ack-x-proofread';
+            const status = document.createElement('span');
+            status.setAttribute('role', 'status');
+            const button = createToolbarButton('ack-toolbar-proofread', PROOFREAD_ICON, 'Proofread post');
+            button.addEventListener('click', (event) => {
+                event.stopPropagation();
+                void proofreadXPost(editor, button, status);
+            });
+            row.append(status, button);
+            anchorFor(editor).after(row);
+            controls.set(editor, row);
+        };
+        qsa(root, X_POST_EDITOR_SELECTOR).forEach(addControl);
+        const observer = new MutationObserver((mutations) => {
+            for (const [editor, row] of controls) {
+                if (!root.contains(editor) || !isXPostEditor(editor)) {
+                    row.remove();
+                    controls.delete(editor);
+                } else if (!row.isConnected) {
+                    anchorFor(editor).after(row);
+                }
+            }
+            for (const mutation of mutations) {
+                if (mutation.type === 'attributes') {
+                    if (mutation.target.matches(X_POST_EDITOR_SELECTOR)) addControl(mutation.target);
+                    continue;
+                }
+                for (const node of mutation.addedNodes) {
+                    if (node.nodeType === Node.ELEMENT_NODE && !node.closest('.ack-x-proofread')) {
+                        qsa(node, X_POST_EDITOR_SELECTOR).forEach(addControl);
+                    }
+                }
+            }
+        });
+        observer.observe(root, {
+            childList: true, subtree: true, attributes: true,
+            attributeFilter: ['aria-label', 'placeholder', 'data-testid', 'contenteditable', 'disabled', 'readonly', 'aria-disabled'],
+        });
+        return observer;
+    }
+
+    if (onX) {
+        installXProofread();
+        return;
+    }
+
+    // --- GitHub editor toolbar ---
 
     const COMPOSE_EDITOR_ROOT_SELECTOR =
         'fieldset, [data-testid="markdown-editor"], [class*="MarkdownEditor-module__container"], ' +
@@ -33352,6 +33522,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 // @version      ${ver}
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @match        https://github.com/*
+// @match        https://x.com/*
 // @match        https://bitcoin-irc.chaincode.com/*
 // @grant        unsafeWindow
 // @grant        GM_setClipboard
@@ -33655,6 +33826,56 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             ({ isPRConversationPage, jevDescriptionReadingEnabled, scheduleJevDescriptionReading } = original);
             window.setTimeout = originalTimeout;
             [jevDescriptionDomRetryPath, jevDescriptionDomRetryTimer, jevDescriptionDomRetryAttempts] = retryState;
+        }
+    });
+
+    ackTest('X proofreading finds newly opened composers and edits only the accepted draft', async () => {
+        const original = { callLLM, isProviderAvailable, showDiffDialog };
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const observer = installXProofread(host);
+        const requests = [];
+        const comparisons = [];
+        let submissions = 0;
+        try {
+            host.innerHTML = `
+                <div role="dialog"><form>
+                    <textarea aria-label="What's happening?">Thsi is a draft.</textarea>
+                    <button type="submit">Post</button>
+                </form></div>
+                <textarea aria-label="Message">A private message.</textarea>`;
+            await Promise.resolve();
+            const draft = host.querySelector('form textarea');
+            const button = host.querySelector('[aria-label="Proofread post"]');
+            ackEq(host.querySelectorAll('.ack-x-proofread').length, 1, 'only the post composer gets a control');
+            host.querySelector('form').addEventListener('submit', (event) => {
+                event.preventDefault();
+                submissions++;
+            });
+            isProviderAvailable = () => true;
+            callLLM = async (_provider, _system, input) => {
+                requests.push(input);
+                return 'This is a draft.';
+            };
+            showDiffDialog = async (before, after, options) => {
+                comparisons.push([before, after, options.mount]);
+                return { action: true, text: after };
+            };
+            button.click();
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            ackDeepEq(requests, ['Thsi is a draft.'], 'sends only the selected composer text');
+            ackDeepEq(comparisons.map(([before, after]) => [before, after]),
+                [['Thsi is a draft.', 'This is a draft.']], 'opens the original versus revised diff');
+            ackEq(comparisons[0][2], host.firstElementChild, 'keeps the diff in the compose dialog');
+            ackEq(draft.value, 'This is a draft.', 'Accept updates the draft');
+            ackEq(submissions, 0, 'Accept leaves publication to the user');
+            draft.remove();
+            await Promise.resolve();
+            ackEq(host.querySelector('.ack-x-proofread'), null, 'removes the control when its editor closes');
+        } finally {
+            observer.disconnect();
+            host.remove();
+            ({ callLLM, isProviderAvailable, showDiffDialog } = original);
         }
     });
 
