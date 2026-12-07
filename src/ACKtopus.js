@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.310
+// @version      1.311
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -26367,6 +26367,28 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         return null;
     }
 
+    function confirmXPostCorrection(editor, corrected, draft) {
+        const expected = corrected.replace(/\r\n?/g, '\n');
+        const matches = () => editor.isConnected &&
+            (draft?.props?.editorState?.getCurrentContent().getPlainText() ?? readXPostDraft(editor)) === expected;
+        if (matches()) return true;
+        if (!editor.isConnected) return false;
+
+        // A handled paste can update React's controlled editor after the next paint.
+        return new Promise((resolve) => {
+            const finish = (applied) => {
+                observer.disconnect();
+                clearTimeout(timeout);
+                resolve(applied);
+            };
+            const observer = new MutationObserver(() => {
+                if (matches()) finish(true);
+            });
+            const timeout = setTimeout(() => finish(matches()), 800);
+            observer.observe(editor, { subtree: true, childList: true, characterData: true });
+        });
+    }
+
     async function applyXPostProofread(editor, original, corrected) {
         const originalIsCurrent = () =>
             editor.isConnected && isXPostEditor(editor) && readXPostDraft(editor) === original;
@@ -26379,8 +26401,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
 
         const isDraftEditor = editor.closest('.DraftEditor-root') || editor.querySelector('[data-block="true"]');
+        let draft;
         if (isDraftEditor) {
-            const draft = findXDraftEditor(editor);
+            draft = findXDraftEditor(editor);
             const state = draft?._latestEditorState;
             const content = state?.getCurrentContent();
             if (!content || content.getPlainText() !== original || !originalIsCurrent()) return false;
@@ -26417,8 +26440,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             bubbles: true, cancelable: true, composed: true, clipboardData,
         }));
         if (!handled && !isDraftEditor && originalIsCurrent()) insertIntoTextarea(editor, corrected);
-        await new Promise(requestAnimationFrame);
-        return editor.isConnected && readXPostDraft(editor) === corrected;
+        return confirmXPostCorrection(editor, corrected, draft);
     }
 
     async function proofreadXPost(editor, button, status) {
@@ -34090,8 +34112,10 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         editor.addEventListener('paste', (event) => {
             event.preventDefault();
             pasted.push(event.clipboardData.getData('text/plain'));
-            editor.innerHTML = '<div data-block="true"></div>';
-            editor.firstElementChild.textContent = pasted.at(-1);
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+                editor.innerHTML = '<div data-block="true"></div>';
+                editor.firstElementChild.textContent = pasted.at(-1);
+            }));
         });
         document.body.appendChild(editor);
         try {
@@ -34099,7 +34123,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             ackEq(readXPostDraft(editor), original, 'preserves the draft when the model rejects the selection');
             ackDeepEq(pasted, []);
             acceptSelection = true;
-            ackEq(await applyXPostProofread(editor, original, corrected), true, 'applies after the model accepts the selection');
+            ackEq(await applyXPostProofread(editor, original, corrected), true, 'confirms the correction after the delayed render');
             ackDeepEq(offsets, { anchorKey: 'first', anchorOffset: 0, focusKey: 'last', focusOffset: 11,
                 isBackward: false, hasFocus: true }, 'the model selects every block');
             ackDeepEq(pasted, [corrected], 'pastes the correction exactly once');
