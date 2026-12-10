@@ -17868,9 +17868,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (!markdown) return '';
 
         const threadRoot = getCommentThreadRoot(root) || root;
-        const permalinkEl = getCommentPermalinkEl(root);
-        const permalinkHref = permalinkEl?.getAttribute?.('href') || '';
-        const permalink = permalinkHref ? new URL(permalinkHref, location.href).href : location.href;
+        const permalink = getCommentPermalink(root) || location.href;
         const author = getCommentAuthor(body) || '?';
         const date = getCommentDate(root);
         const { file, line, commitSha } = getCommentLocationInfo(root, threadRoot);
@@ -17887,9 +17885,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const text = renderBodyMarkdown(bodyEl);
             if (!text || /^nothing to preview$/i.test(text)) continue;
             const commentContainer = closestCommentContainer(bodyEl) || root;
-            const commentPermalinkEl = getCommentPermalinkEl(commentContainer);
-            const commentHref = commentPermalinkEl?.getAttribute?.('href') || '';
-            const commentPermalink = commentHref ? new URL(commentHref, location.href).href : '';
+            const commentPermalink = getCommentPermalink(commentContainer);
             threadComments.push({
                 author: getCommentAuthor(bodyEl) || '?',
                 date: getCommentDate(commentContainer),
