@@ -25000,7 +25000,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const existingTa = await waitForEditTextarea(container, lt, 150);
         if (existingTa) return existingTa;
         let activation = null;
-        let activatedNativeEdit = false;
         let roots = [];
         try {
             const request = getEditFormRequest(container, opts);
@@ -25021,7 +25020,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (!isVisible(fragHost)) {
                 activation = activateEditFormForFragment(frag, container);
                 if (!activation) return null;
-                activatedNativeEdit = true;
                 const nativeTa = await waitForEditTextarea(container, lt, 250, roots);
                 if (nativeTa) return nativeTa;
             }
@@ -25040,14 +25038,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         } catch (e) {
             const nativeFailureWaitMs = Math.max(0, opts.nativeFailureWaitMs ?? 1200);
             const nativeTa =
-                (activatedNativeEdit && nativeFailureWaitMs
+                (activation && nativeFailureWaitMs
                     ? await waitForEditTextarea(container, lt, nativeFailureWaitMs, roots)
                     : null) || findOpenEditTextarea(container, roots);
             if (nativeTa) {
                 ackLogEvent('edit: native editor opened after fragment failure', { reason });
                 return nativeTa;
             }
-            const nativeScope = activatedNativeEdit ? findOpenEditScope(container, roots) : null;
+            const nativeScope = activation ? findOpenEditScope(container, roots) : null;
             if (nativeScope) {
                 ackLogEvent('edit: native editor is opening after fragment failure', { reason });
                 return nativeScope;
