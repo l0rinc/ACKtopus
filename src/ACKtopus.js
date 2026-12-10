@@ -1938,9 +1938,9 @@
     function setTextareaValue(el, value) {
         let nativeSet = null;
         try {
-            if (el.tagName === 'TEXTAREA' && typeof HTMLTextAreaElement !== 'undefined') {
+            if (el.tagName === 'TEXTAREA') {
                 nativeSet = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
-            } else if (el.tagName === 'INPUT' && typeof HTMLInputElement !== 'undefined') {
+            } else if (el.tagName === 'INPUT') {
                 nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
             }
         } catch (_) {}
