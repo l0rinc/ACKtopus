@@ -9099,9 +9099,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                 if (inputTokens || outputTokens) addUsage(provider, inputTokens, outputTokens, model);
                 if (
                     refused ||
-                    /^(?:refusal|safety|blocked|content_filter|prohibited_content|blocklist|recitation|spii|image_safety|image_prohibited_content|model_armor)$/i.test(
-                        finishReason,
-                    )
+                    /^(?:refusal|blocked|content_filter)$/i.test(finishReason) ||
+                    GEMINI_REFUSAL_FINISH_REASON_RE.test(finishReason)
                 ) {
                     rejectWithLoggedError('response refused', responseText || finishReason);
                     return;
