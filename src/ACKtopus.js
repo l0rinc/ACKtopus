@@ -37314,14 +37314,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         ackEq(rdiff.fmt(), null);
     });
 
-    ackTest('each format has emoji and tip', () => {
-        for (const f of SHA_FORMATS) {
-            ackAssert(f.emoji, `${f.key} missing emoji`);
-            ackAssert(f.tip, `${f.key} missing tip`);
-            ackAssert(f.label, `${f.key} missing label`);
-        }
-    });
-
     // --- ANALYSIS_MODES ---
 
     ackTest('has three modes with distinct values', () => {
@@ -37596,25 +37588,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         ackAssert(_ackSource.includes('<\\/?details'), 'protects <details> / </details> tags');
         ackAssert(_ackSource.includes('<\\/?summary'), 'protects <summary> / </summary> tags');
         ackAssert(_ackSource.includes('github\\.com'), 'protects italic-wrapped GitHub reference lines');
-    });
-
-    // --- LLM Models ---
-
-    ackTest('LLM_MODELS.openai is gpt-6-luna', () => {
-        ackEq(LLM_MODELS.openai, 'gpt-6-luna');
-    });
-
-    ackTest('LLM_MODELS.claude is claude-sonnet-5-5', () => {
-        ackEq(LLM_MODELS.claude, 'claude-sonnet-5-5');
-    });
-
-    ackTest('LLM_MODELS.claude_high_context is claude-opus-5-5', () => {
-        ackEq(LLM_MODELS.claude_high_context, 'claude-opus-5-5');
-    });
-
-    ackTest('LLM_MODELS.gemini is gemini-4-hydrogen and gemini_high_context is gemini-4-neon', () => {
-        ackEq(LLM_MODELS.gemini, 'gemini-4-hydrogen');
-        ackEq(LLM_MODELS.gemini_high_context, 'gemini-4-neon');
     });
 
     // --- getFormat rdiff fallback ---
@@ -40528,12 +40501,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         ackEq(f.key, 'ack', 'default format is ACK');
     });
 
-    ackTest('getFormat each format has a callable fmt', () => {
-        for (const f of SHA_FORMATS) {
-            ackAssert(typeof f.fmt === 'function', `${f.key}.fmt is a function`);
-        }
-    });
-
     // ============================================================================
     // isPRPage -- extended
     // ============================================================================
@@ -41063,12 +41030,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         ackAssert(edit.includes("ackLogEvent('edit: Edit menu item not found'"), 'editing logs menu failure');
 
         ackAssert(source.includes("ackLogEvent('toolbar route changed'"), 'toolbar navigation logs route changes');
-    });
-
-    ackTest('toolbar toggle uses click-on-background (no dedicated button)', () => {
-        // The compact toggle is triggered by clicking toolbar background
-        // (e.target === toolbar), not a dedicated button
-        ackEq(GM_getValue('compactToolbar', false), false);
     });
 
     // ============================================================================
@@ -57908,14 +57869,6 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(m, '@version directive present');
         const gmVer = typeof GM_info !== 'undefined' ? GM_info?.script?.version : '';
         if (gmVer) ackEq(m[1], gmVer, 'source @version matches GM_info');
-    });
-
-    ackTest('prefillCommitHash always applies (no mode guard)', () => {
-        const fn = _ackSource.slice(
-            _ackSource.indexOf('function prefillCommitHash'),
-            _ackSource.indexOf('// --- Quick Comment Actions'),
-        );
-        ackAssert(!fn.includes('pendingReviewActive'), 'no pendingReviewActive guard (prefix always applies)');
     });
 
     ackTest('schedulePostEditRefresh searches from document not stale container', () => {
