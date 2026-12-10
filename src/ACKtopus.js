@@ -37327,8 +37327,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         }
     });
 
-    // --- LLM_MODELS ---
-
     // --- qsa (scoped querySelectorAll) ---
 
     ackTest('qsa is exported', () => {
@@ -40826,14 +40824,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         ackAssert(LLM_MODELS.openai.includes('gpt'), 'openai model string contains "gpt"');
         ackAssert(LLM_MODELS.gemini.includes('gemini'), 'gemini model string contains "gemini"');
     });
-
-    // ============================================================================
-    // ANALYSIS_MODES -- extended
-    // ============================================================================
-
-    // ============================================================================
-    // hasUnsavedCommentText -- extended
-    // ============================================================================
 
     // ============================================================================
     // PROVIDER_META
@@ -47631,8 +47621,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const helper = sourceSection(source, 'function enhanceForcePushLinks', 'function parseGitHubRepoPath');
         ackAssert(helper.includes("qsa(root, 'a[href*=\"/compare/\"]')"), 'force-push link scan is root-scoped');
     });
-
-    // --- parseCoAuthoredBy ---
 
     // --- fetchPRContext and buildContextBlock ---
 
