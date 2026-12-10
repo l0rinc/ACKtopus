@@ -18328,6 +18328,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     const JEV_CACHE_LIMIT = 2400;
     const JEV_CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
     const JEV_LINE_READING_KEY = 'jev_line_reading_mode';
+    // The three reading levels a line, sentence or title can be marked with.
+    const JEV_READING_CLASSES = ['ack-jev-reading-background', 'ack-jev-reading-foreground', 'ack-jev-reading-essence'];
     const JEV_PUBLIC_CHECK_TTL_MS = 60000;
     // Bounds both queued or running Jev work and actual TypeSafe POSTs per page.
     const JEV_MAX_REQUESTS_PER_PAGE = 40;
@@ -18659,7 +18661,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     function clearJevLineAnnotations(root = document) {
         dismissJevReadingHover();
         qsa(root, '[data-ack-jev-line-id], .ack-jev-reading-background:not(.ack-jev-description-segment), .ack-jev-reading-foreground:not(.ack-jev-description-segment), .ack-jev-reading-essence:not(.ack-jev-description-segment)').forEach((cell) => {
-            cell.classList.remove('ack-jev-reading-background', 'ack-jev-reading-foreground', 'ack-jev-reading-essence');
+            cell.classList.remove(...JEV_READING_CLASSES);
             delete cell.dataset.ackJevLinePriority;
             delete cell.dataset.ackJevLineId;
             delete cell.dataset.ackJevComparisonUnrelated;
@@ -20537,7 +20539,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     function clearJevLineCell(cell, lineNumberCell) {
-        cell.classList.remove('ack-jev-reading-background', 'ack-jev-reading-foreground', 'ack-jev-reading-essence');
+        cell.classList.remove(...JEV_READING_CLASSES);
         delete cell.dataset.ackJevLinePriority;
         delete cell.dataset.ackJevComparisonUnrelated;
         const marker = lineNumberCell?.querySelector(':scope > .ack-jev-line-priority');
@@ -21000,7 +21002,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         sentence.marker = null;
         const decision = jevReadingGuideDecision(result);
         for (const span of sentence.spans) {
-            span.classList.remove('ack-jev-reading-background', 'ack-jev-reading-foreground', 'ack-jev-reading-essence');
+            span.classList.remove(...JEV_READING_CLASSES);
             span.dataset.ackJevDescriptionPriority = decision.level;
             if (decision.level === 'background') span.classList.add('ack-jev-reading-background');
             if (decision.level === 'foreground') span.classList.add('ack-jev-reading-foreground');
@@ -21637,8 +21639,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     function clearJevPullRequestList(root = document) {
         jevPullListGeneration++;
         qsa(root, '.ack-jev-pr-list-title').forEach((link) => {
-            link.classList.remove('ack-jev-pr-list-title', 'ack-jev-reading-background',
-                'ack-jev-reading-foreground', 'ack-jev-reading-essence');
+            link.classList.remove('ack-jev-pr-list-title', ...JEV_READING_CLASSES);
         });
         qsa(root, '.ack-jev-pr-list-badges').forEach((slot) => slot.remove());
         jevPullListRecords.clear();
@@ -21794,7 +21795,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (!facts.participationKnown && !facts.participated && !facts.own) badges.push(['❔', 'Published participation could not be completely checked. No background priority is assigned.']);
         const signature = JSON.stringify([level, badges, data.headRefOid || data.head?.sha, data.updatedAt || data.updated_at]);
         if (slot.dataset.signature === signature && entry.link.classList.contains(`ack-jev-reading-${level}`)) return;
-        entry.link.classList.remove('ack-jev-reading-background', 'ack-jev-reading-foreground', 'ack-jev-reading-essence');
+        entry.link.classList.remove(...JEV_READING_CLASSES);
         entry.link.classList.add('ack-jev-pr-list-title', `ack-jev-reading-${level}`);
         slot.dataset.signature = signature;
         slot.replaceChildren();
