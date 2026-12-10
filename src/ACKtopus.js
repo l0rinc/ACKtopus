@@ -8255,47 +8255,36 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
 
         const clearRow = document.createElement('div');
         Object.assign(clearRow.style, { marginTop: '6px' });
-        const clearBtn = document.createElement('button');
-        clearBtn.textContent = '🗑️ Clear cache for this PR';
-        Object.assign(clearBtn.style, {
-            padding: '4px 12px',
-            fontSize: '11px',
-            background: '#21262d',
-            color: '#c9d1d9',
-            border: '1px solid #30363d',
-            borderRadius: '6px',
-            cursor: 'pointer',
-        });
-        clearBtn.addEventListener('click', () => {
-            const n = clearCacheForPR();
-            clearBtn.textContent = `✓ Cleared ${n} entries`;
-            setTimeout(() => {
-                clearBtn.textContent = '🗑️ Clear cache for this PR';
-            }, 2000);
-        });
-        clearRow.appendChild(clearBtn);
-
-        const clearAllBtn = document.createElement('button');
-        clearAllBtn.textContent = '💣 Clear all caches';
-        clearAllBtn.title = 'Clears all LLM caches, org member cache, commit lists - forces fresh data on next load';
-        Object.assign(clearAllBtn.style, {
-            padding: '4px 12px',
-            fontSize: '11px',
-            background: '#21262d',
-            color: '#c9d1d9',
-            border: '1px solid #30363d',
-            borderRadius: '6px',
-            cursor: 'pointer',
-            marginLeft: '6px',
-        });
-        clearAllBtn.addEventListener('click', () => {
-            const n = clearAllCaches();
-            clearAllBtn.textContent = `✓ Cleared ${n} entries`;
-            setTimeout(() => {
-                clearAllBtn.textContent = '💣 Clear all caches';
-            }, 2000);
-        });
-        clearRow.appendChild(clearAllBtn);
+        // Adds a button that runs `clear` and briefly reports how many entries it removed.
+        const addClearButton = (label, clear, title = '', extraStyle = {}) => {
+            const btn = document.createElement('button');
+            btn.textContent = label;
+            if (title) btn.title = title;
+            Object.assign(btn.style, {
+                padding: '4px 12px',
+                fontSize: '11px',
+                background: '#21262d',
+                color: '#c9d1d9',
+                border: '1px solid #30363d',
+                borderRadius: '6px',
+                cursor: 'pointer',
+            }, extraStyle);
+            btn.addEventListener('click', () => {
+                const n = clear();
+                btn.textContent = `✓ Cleared ${n} entries`;
+                setTimeout(() => {
+                    btn.textContent = label;
+                }, 2000);
+            });
+            clearRow.appendChild(btn);
+        };
+        addClearButton('🗑️ Clear cache for this PR', () => clearCacheForPR());
+        addClearButton(
+            '💣 Clear all caches',
+            () => clearAllCaches(),
+            'Clears all LLM caches, org member cache, commit lists - forces fresh data on next load',
+            { marginLeft: '6px' },
+        );
 
         const resetAllBtn = document.createElement('button');
         resetAllBtn.textContent = '☢ Factory reset';
