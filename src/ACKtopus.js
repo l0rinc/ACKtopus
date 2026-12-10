@@ -1770,6 +1770,11 @@
         return !!context && /^\d+$/.test(String(context.pr || ''));
     }
 
+    // The owner/repo#number form that githubHttpCachePRKey derives from a URL.
+    function pullRequestKey(pr) {
+        return `${pr.owner}/${pr.repo}#${pr.pr}`;
+    }
+
     function isFullSha(value) {
         return /^[0-9a-f]{40}$/i.test(value);
     }
@@ -2671,7 +2676,7 @@
     }
 
     function cachedReviewCommentAuthors(pr = parsePR()) {
-        const prKey = pr ? `${pr.owner}/${pr.repo}#${pr.pr}` : '';
+        const prKey = pr ? pullRequestKey(pr) : '';
         return _reviewCommitMap?.prKey === prKey ? _reviewCommitMap.authors || {} : {};
     }
 
@@ -5367,7 +5372,7 @@
 
     function pullRequestSizeIdentity(pr) {
         if (!pr?.owner || !pr?.repo || !/^[1-9]\d*$/.test(String(pr.pr || ''))) return '';
-        return `${pr.owner}/${pr.repo}#${pr.pr}`;
+        return pullRequestKey(pr);
     }
 
     // Reads the head and update time from a list row, REST, or GraphQL shape.
@@ -7620,9 +7625,9 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             delete prSizeIndex[prSizeIdentity];
             GM_setValue(PULL_REQUEST_SIZE_CACHE_INDEX_KEY, prSizeIndex);
         }
-        count += invalidateGithubHttpCacheForPR(`${pr.owner}/${pr.repo}#${pr.pr}`);
+        count += invalidateGithubHttpCacheForPR(pullRequestKey(pr));
         jevInvalidateCommentCachesForPR(pr);
-        count += jevDeleteCacheForPR(`${pr.owner}/${pr.repo}#${pr.pr}`);
+        count += jevDeleteCacheForPR(pullRequestKey(pr));
         count += clearRobotChatHistoryForPage();
         return count;
     }
@@ -9529,7 +9534,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         const head = String(headSha || '').toLowerCase();
         return pr?.owner && pr?.repo && hasConcretePullRequest(pr) &&
             /^[0-9a-f]{40}$/.test(base) && /^[0-9a-f]{40}$/.test(head)
-            ? `${pr.owner}/${pr.repo}#${pr.pr}:${base}...${head}`
+            ? `${pullRequestKey(pr)}:${base}...${head}`
             : '';
     }
 
@@ -10059,7 +10064,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         }
         const description = String(prInfo?.body || '');
         const descriptionHash = hashPrompt(description);
-        const key = `${pr.owner}/${pr.repo}#${pr.pr}:${fullSha.toLowerCase()}:${descriptionHash}`;
+        const key = `${pullRequestKey(pr)}:${fullSha.toLowerCase()}:${descriptionHash}`;
         return cachedPromise(jevCommitContextCache, key, JEV_COMMIT_CONTEXT_CACHE_MAX, async () => {
             const patch = await fetchFullCommitPatch(pr, fullSha).catch(() => '');
             if (!patch) return null;
@@ -11775,7 +11780,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             usable: !!patAuthHeaderValue(),
         };
         ackLogEvent('pending review context: started', {
-            pullRequest: `${pr.owner}/${pr.repo}#${pr.pr}`,
+            pullRequest: pullRequestKey(pr),
             pathname: location.pathname,
             patConfigured: auth.configured,
             patUsable: auth.usable,
@@ -11811,7 +11816,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         const domComments = gatherPendingReviewDomComments(document, domDiagnostics);
         const comments = mergePendingReviewComments(graphQLComments, restComments, embeddedComments, domComments);
         ackLogEvent(`pending review context: ${comments.length} merged comment${comments.length === 1 ? '' : 's'}`, {
-            pullRequest: `${pr.owner}/${pr.repo}#${pr.pr}`,
+            pullRequest: pullRequestKey(pr),
             authentication: auth,
             graphQL: graphQLComments.length,
             rest: restComments.length,
@@ -16311,7 +16316,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     async function fetchVerifiedFetchMetaFromChanges(pr, force = false) {
         try {
             if (!pr) return { nonce: '', clientVersion: '', ts: Date.now() };
-            const key = `${pr.owner}/${pr.repo}#${pr.pr}`;
+            const key = pullRequestKey(pr);
             const now = Date.now();
             const cached = _verifiedFetchMetaCache.get(key);
             // The verified-fetch nonce can change frequently and must be accepted by the
@@ -16434,7 +16439,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const msg = json?.error || json?.message || resp.statusText || 'request failed';
             throw new Error(`create_review_comment HTTP ${resp.status}: ${msg}`);
         }
-        markGithubHttpCacheStaleForPR(`${pr.owner}/${pr.repo}#${pr.pr}`);
+        markGithubHttpCacheStaleForPR(pullRequestKey(pr));
         jevInvalidateCommentCachesForPR(pr);
         return json;
     }
@@ -17983,7 +17988,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const parsed = new URL(url, location.href);
             const pr = parsePR(parsed.pathname);
             return parsed.hostname === 'github.com' && pr && parsed.hash
-                ? `${pr.owner}/${pr.repo}#${pr.pr}:${parsed.hash}` : '';
+                ? `${pullRequestKey(pr)}:${parsed.hash}` : '';
         } catch (_) { return ''; }
     }
 
@@ -19080,7 +19085,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     }, { key: kind, intervalMs: 2000 });
                     const result = await jevPost(kind, state, questions, 0, pageKey);
                     if (epoch !== jevEpoch || !jevEnabled()) return resolve(null);
-                    jevWriteCache(id, result, `${pr.owner}/${pr.repo}#${pr.pr}`);
+                    jevWriteCache(id, result, pullRequestKey(pr));
                     if (location.pathname !== routePath || (kind === 'pr_list' && location.href !== routeHref) || !readingEnabled()) return resolve(null);
                     const completed = jevDiagnosticCount('completed', kind);
                     jevDiagnostic('request completed', {
@@ -19348,11 +19353,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     function jevCommentListKey(pr, kind) {
-        return `${pr.owner}/${pr.repo}#${pr.pr}:${kind}`;
+        return `${pullRequestKey(pr)}:${kind}`;
     }
 
     function jevCommentPRKey(pr) {
-        return `${pr.owner}/${pr.repo}#${pr.pr}:`;
+        return `${pullRequestKey(pr)}:`;
     }
 
     function jevInvalidateCommentCachesForPR(pr, includeCodeEvidence = true) {
@@ -19829,7 +19834,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
         if (!changed.size) return;
         jevInvalidateCommentCachesForPR(pr, false);
-        markGithubHttpCacheStaleForPR(`${pr.owner}/${pr.repo}#${pr.pr}`);
+        markGithubHttpCacheStaleForPR(pullRequestKey(pr));
         for (const [root, changedBodies] of changed) {
             jevCommentThreadVersions.set(root, (jevCommentThreadVersions.get(root) || 0) + 1);
             root.querySelectorAll?.('.ack-jev-comment-badges').forEach((slot) => slot.remove());
@@ -20147,7 +20152,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const visibleHead = getImmediatePRHeadSHA();
         const visibleShas = visibleCommits.map((commit) => commit.sha);
         const visibleList = visibleShas.join(',');
-        const visibleKey = `${pr.owner}/${pr.repo}#${pr.pr}:${visibleHead}:${hashPrompt(visibleList)}`;
+        const visibleKey = `${pullRequestKey(pr)}:${visibleHead}:${hashPrompt(visibleList)}`;
         let summary = placement.container.querySelector(':scope > .ack-jev-stack-summary');
         if (!summary) {
             summary = document.createElement(placement.inline ? 'span' : 'div');
@@ -20192,7 +20197,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (!Array.isArray(commits) || !commits.length || !stillCurrent(visibleHead)) return;
             const head = commits[commits.length - 1]?.sha || '';
             if (visibleHead && commits.length <= JEV_STACK_MAX_COMMITS && head !== visibleHead) return;
-            const evidence = `${pr.owner}/${pr.repo}#${pr.pr}, ${commits.length > JEV_STACK_MAX_COMMITS ? `more than ${JEV_STACK_MAX_COMMITS}` : commits.length} ordered commits`;
+            const evidence = `${pullRequestKey(pr)}, ${commits.length > JEV_STACK_MAX_COMMITS ? `more than ${JEV_STACK_MAX_COMMITS}` : commits.length} ordered commits`;
             if (commits.length > JEV_STACK_MAX_COMMITS) {
                 jevRenderStack(slot, null, `${evidence} (stack limit)`, true);
                 summary.dataset.ackJevStackDone = '1';
@@ -21935,7 +21940,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         let immediatelyQueuedFiles = 0;
         jevDiagnostic('page trigger started', {
             pathname: location.pathname,
-            pullRequest: pr ? `${pr.owner}/${pr.repo}#${pr.pr}` : '',
+            pullRequest: pr ? pullRequestKey(pr) : '',
             page: isPRConversationPage() ? 'conversation' : isComparePage() ? 'compare' : files.length ? 'diff' : 'pull request',
             diffFilesInDOM: files.length,
             readingGuideEnabled: jevLineReadingPreferred(),
@@ -27082,7 +27087,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const viewerLogin = getCurrentGitHubLogin();
         const suggestStartedAt = Date.now();
         const suggestDiagnostics = {
-            pullRequest: `${pr.owner}/${pr.repo}#${pr.pr}`,
+            pullRequest: pullRequestKey(pr),
             provider,
             viewer: viewerLogin || 'unknown',
             replyToId: target.replyToId || null,
@@ -29453,7 +29458,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const loc = [
             pr?.compare
                 ? `${pr.owner}/${pr.repo} compare ${pr.compareBase}...${pr.compareHead}`
-                : pr ? `${pr.owner}/${pr.repo}#${pr.pr}` : '',
+                : pr ? pullRequestKey(pr) : '',
             sha ? `Commit ${sha.slice(0, 8)}` : '',
             ctx.file ? ctx.file : '',
             ctx.startLabel
@@ -30407,7 +30412,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             let fallbackFailures = 0;
             const initialState = getRevealMineState(document, login, { commentAuthors });
             ackLogEvent('reveal mine: comment ownership ready', {
-                pullRequest: pr ? `${pr.owner}/${pr.repo}#${pr.pr}` : null,
+                pullRequest: pr ? pullRequestKey(pr) : null,
                 knownReviewComments: Object.keys(commentAuthors).length,
                 mine: knownMineCommentIds.size,
                 lazyThreads: document.querySelectorAll('[data-hidden-comment-ids]').length,
