@@ -20612,6 +20612,16 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         return `${meaning}\nJev confidence: ${Math.round(decision.classification.probability * 100)}%\nEvidence: ${evidence}\nModel: ${result.model}\nAdvisory only. Read the surrounding context.`;
     }
 
+    // Makes an emoji marker a button: hovering names its category, activating it asks for the explanation.
+    function jevActivateReadingMarker(marker, decision, explanation, contextFactory) {
+        marker.dataset.quickExplanation = `${decision.meaning}\n${Math.round(decision.classification.probability * 100)}% confidence · click for explanation`;
+        marker.title = explanation;
+        marker.setAttribute('role', 'button');
+        marker.setAttribute('aria-label', `${explanation}\nClick, Enter, or Space opens the AI explanation popup.`);
+        marker.tabIndex = 0;
+        bindJevReadingHover(marker, contextFactory);
+    }
+
     function jevLineSelectionContext(line, marker) {
         const meta = getDiffSelectionLineMeta(line.cell);
         const text = String(line.cell?.textContent || '').replace(/\r\n/g, '\n');
@@ -20683,13 +20693,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const marker = document.createElement('span');
         marker.className = 'ack-jev-line-priority';
         marker.textContent = decision.emoji;
-        const explanation = jevReadingGuideTitle(decision, result, evidence, 'line');
-        marker.dataset.quickExplanation = `${decision.meaning}\n${Math.round(decision.classification.probability * 100)}% confidence · click for explanation`;
-        marker.title = explanation;
-        marker.setAttribute('role', 'button');
-        marker.setAttribute('aria-label', `${explanation}\nClick, Enter, or Space opens the AI explanation popup.`);
-        marker.tabIndex = 0;
-        bindJevReadingHover(marker, () => jevLineSelectionContext(line, marker));
+        jevActivateReadingMarker(marker, decision, jevReadingGuideTitle(decision, result, evidence, 'line'), () =>
+            jevLineSelectionContext(line, marker));
         lineNumberCell.prepend(marker);
         return decision.level;
     }
@@ -21003,13 +21008,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const marker = document.createElement('span');
         marker.className = 'ack-jev-description-priority';
         marker.dataset.emoji = decision.emoji;
-        const explanation = jevReadingGuideTitle(decision, result, evidence, 'sentence');
-        marker.dataset.quickExplanation = `${decision.meaning}\n${Math.round(decision.classification.probability * 100)}% confidence · click for explanation`;
-        marker.title = explanation;
-        marker.setAttribute('role', 'button');
-        marker.setAttribute('aria-label', `${explanation}\nClick, Enter, or Space opens the AI explanation popup.`);
-        marker.tabIndex = 0;
-        bindJevReadingHover(marker, () =>
+        jevActivateReadingMarker(marker, decision, jevReadingGuideTitle(decision, result, evidence, 'sentence'), () =>
             jevDescriptionSelectionContext(sentence, marker, pr, parentText, context));
         // Never nest a role="button" marker inside <a> or <code>: lift it before
         // that inline element so clicking the emoji does not trigger navigation.
