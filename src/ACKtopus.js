@@ -15122,13 +15122,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             };
             const secondaryStyle = { background: '#21262d', color: '#c9d1d9', border: '1px solid #30363d' };
             if (readOnly) {
-                const closeBtn = makeDialogButton(opts.closeLabel || 'Close', secondaryStyle);
+                const closeBtn = makeDialogButton('Close', secondaryStyle);
                 closeBtn.className = 'ack-diff-close';
                 // Read-only: Close resolves with the corrected text, like clicking outside.
                 closeBtn.addEventListener('click', rejectDialog);
                 btnRow.appendChild(closeBtn);
             } else {
-                const rejectBtn = makeDialogButton(opts.rejectLabel || 'Reject', secondaryStyle);
+                const rejectBtn = makeDialogButton('Reject', secondaryStyle);
                 rejectBtn.addEventListener('click', rejectDialog);
                 const acceptBtn = makeDialogButton(opts.acceptLabel || 'Accept', {
                     background: '#238636',
@@ -23444,7 +23444,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             }
             const { action, text } = await showDiffDialog(original, current, {
                 title: 'Review edit before updating - click diffs to revert',
-                rejectLabel: 'Reject',
                 acceptLabel: 'Accept and update',
                 acceptTitle: 'Submit this edited post',
             });
