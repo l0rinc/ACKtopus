@@ -2219,7 +2219,6 @@
                 : `${f.emoji} ${formatLabel(f)}${alternateSuffix(f)}${COPY_ICON}`;
             mainBtn.title = formatTitle(f);
         };
-        updateMainLabel();
         registerAlternateRenderer(mainBtn, updateMainLabel);
         if (buildSHAGroup._ac) buildSHAGroup._ac.abort();
         buildSHAGroup._ac = new AbortController();
@@ -2247,7 +2246,6 @@
             const renderItem = () => {
                 item.textContent = `${f.emoji}  ${formatLabel(f)}${alternateSuffix(f)}`;
             };
-            renderItem();
             registerAlternateRenderer(item, renderItem);
             item.title = formatTitle(f);
             item.dataset.ackFmtKey = f.key;
@@ -31003,7 +31001,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             mainBtn.style.opacity = enabled ? '' : '0.35';
             mainBtn.style.cursor = enabled ? 'pointer' : 'default';
         };
-        updateMainLabel();
         registerAlternateRenderer(mainBtn, updateMainLabel);
         Object.assign(mainBtn.style, SPLIT_MAIN_BUTTON_STYLE);
         mainBtn.addEventListener('mouseenter', () => (mainBtn.style.background = '#30363d'));
@@ -31041,7 +31038,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             const renderItem = () => {
                 item.textContent = `${action.emoji} ${contextLabel(action)}${contextModeSuffix(action)}`;
             };
-            renderItem();
             registerAlternateRenderer(item, renderItem);
             item.addEventListener('click', async () => {
                 if (!action.enabled()) return;
@@ -31088,7 +31084,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 ? 'Close every open review thread'
                 : 'Reveal hidden timeline items, resolved threads, and collapsed sections before copying context';
         };
-        renderRevealItem();
         registerAlternateRenderer(revealItem, renderRevealItem);
         revealItem.addEventListener('mouseenter', () => (revealItem.style.background = '#30363d'));
         revealItem.addEventListener('mouseleave', () => (revealItem.style.background = 'transparent'));
@@ -31126,7 +31121,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 ? 'Close every open review thread that contains one of your comments'
                 : 'Load every comment and open each review thread that contains one of your comments';
         };
-        renderRevealMineItem();
         registerAlternateRenderer(revealMineItem, renderRevealMineItem);
         revealMineItem.addEventListener('mouseenter', () => (revealMineItem.style.background = '#30363d'));
         revealMineItem.addEventListener('mouseleave', () => (revealMineItem.style.background = 'transparent'));
@@ -31181,7 +31175,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 : `${action.emoji} ${robotActionLabel(action)}${robotAlternateSuffix(action)}`;
             mainBtn.title = robotAlternateTitle(action);
         };
-        updateMainLabel();
         registerAlternateRenderer(mainBtn, updateMainLabel);
         Object.assign(mainBtn.style, SPLIT_MAIN_BUTTON_STYLE);
         mainBtn.addEventListener('mouseenter', () => (mainBtn.style.background = '#30363d'));
@@ -31225,7 +31218,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             const renderItem = () => {
                 item.textContent = `${action.emoji} ${robotActionLabel(action)}${robotAlternateSuffix(action)}`;
             };
-            renderItem();
             registerAlternateRenderer(item, renderItem);
             item.addEventListener('click', async () => {
                 selectedAction = action.key;
