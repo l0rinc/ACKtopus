@@ -28489,7 +28489,8 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             panel.appendChild(sum);
         }
 
-        const makeSection = (title, content, open, opts = {}) => {
+        // Appends a collapsible section unless the model left it empty.
+        const addSection = (title, content, open, opts = {}) => {
             if (!content || content === 'OK' || content === 'standalone' || content === 'none') return;
             const section = document.createElement('div');
             Object.assign(section.style, { marginBottom: '6px' });
@@ -28546,54 +28547,37 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 body.style.display = visible ? 'none' : '';
                 arrow.textContent = visible ? '▸' : '▾';
             });
-            return section;
+            panel.appendChild(section);
         };
 
-        const contextEl = makeSection('🔍 Background', data.context, true, {
+        addSection('🔍 Background', data.context, true, {
             tip: 'Why this commit exists: related history, motivation, and prior discussion',
         });
-        if (contextEl) panel.appendChild(contextEl);
-
-        const filesEl = makeSection('📂 Files changed', data.files_overview, false, {
+        addSection('📂 Files changed', data.files_overview, false, {
             tip: 'How each modified file fits into the project and what this commit changes in it',
         });
-        if (filesEl) panel.appendChild(filesEl);
-
-        const whyCareEl = makeSection('🎯 Why this matters', data.why_care, true, {
+        addSection('🎯 Why this matters', data.why_care, true, {
             tip: 'Top-down reviewer TL;DR: the pain being removed and why it is worth understanding',
         });
-        if (whyCareEl) panel.appendChild(whyCareEl);
-
-        const pseudoEl = makeSection('📝 Pseudocode', data.pseudocode, true, {
+        addSection('📝 Pseudocode', data.pseudocode, true, {
             code: true,
             tip: 'Simplified logic of what the commit does, as Python-like pseudocode',
         });
-        if (pseudoEl) panel.appendChild(pseudoEl);
-
-        const verifyEl = makeSection('🧪 Verify / reproduce', data.verify_repro, false, {
+        addSection('🧪 Verify / reproduce', data.verify_repro, false, {
             tip: 'The simplest practical way to verify or reproduce what this commit changes',
         });
-        if (verifyEl) panel.appendChild(verifyEl);
-
-        const perfEl = makeSection('⚡ Performance / simplifications', data.performance_simplifications, false, {
+        addSection('⚡ Performance / simplifications', data.performance_simplifications, false, {
             tip: 'Performance implications and obvious simplification opportunities',
         });
-        if (perfEl) panel.appendChild(perfEl);
-
-        const concernsEl = makeSection('⚠️ Review concerns', data.concerns, false, {
+        addSection('⚠️ Review concerns', data.concerns, false, {
             tip: 'Potential issues, edge cases, or areas that deserve extra scrutiny',
         });
-        if (concernsEl) panel.appendChild(concernsEl);
-
-        const msgEl = makeSection('📋 Commit message check', data.message_check, false, {
+        addSection('📋 Commit message check', data.message_check, false, {
             tip: 'Whether the commit message accurately describes the changes in the diff',
         });
-        if (msgEl) panel.appendChild(msgEl);
-
-        const depsEl = makeSection('🔗 Dependencies', data.depends, false, {
+        addSection('🔗 Dependencies', data.depends, false, {
             tip: 'Other commits in this PR that this commit builds on or relates to',
         });
-        if (depsEl) panel.appendChild(depsEl);
 
         return panel;
     }
@@ -56008,7 +55992,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(fn.includes('data.files_overview'), 'reads files_overview from LLM response');
         // Files overview is collapsed by default (false = collapsed)
         ackAssert(
-            fn.includes("makeSection('📂 Files changed', data.files_overview, false"),
+            fn.includes("addSection('📂 Files changed', data.files_overview, false"),
             'files overview collapsed by default',
         );
         ackAssert(fn.includes('How each modified file'), 'files section has tooltip');
