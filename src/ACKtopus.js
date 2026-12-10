@@ -16732,15 +16732,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     function getReplyActionContainers(root = document) {
-        const containers = [];
-        const seen = new Set();
-        const push = (container) => {
-            if (!container || seen.has(container)) return;
-            seen.add(container);
-            containers.push(container);
-        };
-
-        for (const form of getReplyReviewForms(root)) push(form);
+        const containers = new Set(getReplyReviewForms(root));
 
         for (const btn of root.querySelectorAll?.('button[name="comment_and_close"], button') || []) {
             const label = buttonBaseLabel(btn);
@@ -16755,22 +16747,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (!container || container.matches?.('form#new_comment_form, form.js-new-comment-form')) continue;
             if (!container.querySelector?.('textarea')) continue;
             if (!findReplyCommentButton(container)) continue;
-            push(container);
+            containers.add(container);
         }
-        return containers;
+        return [...containers];
     }
 
     function getPendingReviewActionContainers(root = document) {
-        const containers = [];
-        const seen = new Set();
-        const push = (container) => {
-            if (!container || seen.has(container)) return;
-            seen.add(container);
-            containers.push(container);
-        };
-        for (const form of qsa(root, 'form[action*="review_comment/create"]')) push(form);
-        for (const container of getReplyActionContainers(root)) push(container);
-        return containers;
+        return [...new Set([...qsa(root, 'form[action*="review_comment/create"]'), ...getReplyActionContainers(root)])];
     }
 
     function syncPendingReviewState(root = document, { includeDocument = root === document } = {}) {
