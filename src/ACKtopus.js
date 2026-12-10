@@ -372,7 +372,7 @@
         const metadata = embeddedPullRequestFor(data, pr);
         if (!metadata) return null;
         const expectedHead = metadata.headSha || metadata.headRefOid || '';
-        if (!/^[0-9a-f]{40}$/i.test(expectedHead) || head && !commitShaMatches(head, expectedHead) ||
+        if (!isFullSha(expectedHead) || head && !commitShaMatches(head, expectedHead) ||
             baseSha && metadata.baseSha !== baseSha) return null;
         const changes = readPRChangesRoute(data);
         if (changes?.truncated || data?.payload?.pullRequestsCommitsRoute?.truncated) return null;
@@ -382,7 +382,7 @@
             sha: row.oid || row.sha || '',
             commit: { message: row.messageHeadline || row.shortMessage || row.commit?.message || '' },
         }));
-        if (commits.some((commit) => !/^[0-9a-f]{40}$/i.test(commit.sha)) ||
+        if (commits.some((commit) => !isFullSha(commit.sha)) ||
             new Set(commits.map((commit) => commit.sha.toLowerCase())).size !== commits.length) return null;
         // Commit-list groups may be presented newest first.
         if (commits.length > 1 && commitShaMatches(commits[0].sha, expectedHead)) commits.reverse();
@@ -419,7 +419,7 @@
             layout?.pullRequest?.headSha ||
             layout?.mergeStatusButtonData?.headSha ||
             '';
-        return /^[0-9a-f]{40}$/i.test(sha) ? sha : '';
+        return isFullSha(sha) ? sha : '';
     }
 
     function readBaseBranchFromSummaryDom() {
@@ -1750,6 +1750,10 @@
         return !!context && /^\d+$/.test(String(context.pr || ''));
     }
 
+    function isFullSha(value) {
+        return /^[0-9a-f]{40}$/i.test(value);
+    }
+
     // Pulls the commit SHA out of /commits/<sha>, /commit/<sha>, /changes/<sha>
     // URLs (7-40 hex chars). Returns '' if the path isn't scoped to a commit.
     function pathCommitSha(path = location.pathname) {
@@ -1764,7 +1768,7 @@
             _prContextCache && _prContextKey.startsWith(`${pr.owner}/${pr.repo}/${pr.pr}:`)
                 ? _prContextCache.headSha || ''
                 : '';
-        if (/^[0-9a-f]{40}$/i.test(cached)) return cached;
+        if (isFullSha(cached)) return cached;
         return readHeadShaFromSSR();
     }
 
@@ -1868,11 +1872,11 @@
     async function resolveFullCommitSha(pr, sha) {
         const raw = String(sha || '').trim();
         if (!raw) return '';
-        if (/^[0-9a-f]{40}$/i.test(raw)) return raw;
+        if (isFullSha(raw)) return raw;
         const findFullMatch = (commits) =>
             commits
                 .map(commitHashFromEntry)
-                .find((full) => /^[0-9a-f]{40}$/i.test(full) && (full.startsWith(raw) || raw.startsWith(full)));
+                .find((full) => isFullSha(full) && (full.startsWith(raw) || raw.startsWith(full)));
 
         const pageMatch = findFullMatch(parseCommitsFromPage());
         if (pageMatch) return pageMatch;
@@ -1884,7 +1888,7 @@
             } catch (_) {}
             try {
                 const commit = await gmFetch(`https://api.github.com/repos/${pr.owner}/${pr.repo}/commits/${raw}`);
-                if (/^[0-9a-f]{40}$/i.test(String(commit?.sha || ''))) return commit.sha;
+                if (isFullSha(String(commit?.sha || ''))) return commit.sha;
             } catch (_) {}
         }
 
@@ -1895,7 +1899,7 @@
         if (!pr) return null;
         const checkout = await getRecipeCheckoutMeta(pr);
         const baseSha = String(checkout?.baseSha || '').trim();
-        if (!/^[0-9a-f]{40}$/i.test(baseSha)) return null;
+        if (!isFullSha(baseSha)) return null;
         return baseSha;
     }
 
@@ -2972,7 +2976,7 @@
         if (!scope && !sha && !/^(?:[:.!]|\s*$)/.test(suffix)) return null;
         const kind = vote.toLowerCase() === 'tack' ? 'tACK' : vote.toUpperCase();
         const type = scope ? `${scope[0].toUpperCase()}${scope.slice(1).toLowerCase()} ${kind}`
-            : kind !== 'NACK' && sha && /^[0-9a-f]{40}$/i.test(head) && !head.toLowerCase().startsWith(sha)
+            : kind !== 'NACK' && sha && isFullSha(head) && !head.toLowerCase().startsWith(sha)
                 ? 'Stale ACK' : kind;
         return { type, user, url, at: Date.parse(at) || 0, sha };
     }
@@ -9519,8 +9523,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
 
     function exactCompareDiffUrl(pr, baseSha, headSha) {
         if (!pr?.owner || !pr?.repo ||
-            !/^[0-9a-f]{40}$/i.test(String(baseSha || '')) ||
-            !/^[0-9a-f]{40}$/i.test(String(headSha || ''))) return '';
+            !isFullSha(String(baseSha || '')) ||
+            !isFullSha(String(headSha || ''))) return '';
         return `https://github.com/${pr.owner}/${pr.repo}/compare/${baseSha}...${headSha}.diff`;
     }
 
@@ -9549,9 +9553,9 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
 
     function fetchPatch(pr, opts = {}) {
         const expectedHead = String(opts.expectedHead || '').toLowerCase();
-        const exactHead = /^[0-9a-f]{40}$/i.test(expectedHead) ? expectedHead : '';
+        const exactHead = isFullSha(expectedHead) ? expectedHead : '';
         const expectedBase = String(opts.baseSha || '').toLowerCase();
-        const exactBase = /^[0-9a-f]{40}$/i.test(expectedBase) ? expectedBase : '';
+        const exactBase = isFullSha(expectedBase) ? expectedBase : '';
         const key = prPatchCacheKey(pr, exactBase, exactHead);
         if (key && _prPatchCache.has(key)) return _prPatchCache.get(key);
         const url = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.pr}.patch`;
@@ -9650,7 +9654,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                 return {
                     ...emptyPRContext(),
                     diff: comparePatch,
-                    headSha: /^[0-9a-f]{40}$/i.test(pr.compareHead || '') ? pr.compareHead : '',
+                    headSha: isFullSha(pr.compareHead || '') ? pr.compareHead : '',
                 };
             }
             const linked = await fetchPRContext({ owner: pr.owner, repo: pr.repo, pr: pr.pr });
@@ -9685,7 +9689,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             }
             if (
                 ctx.diff &&
-                /^[0-9a-f]{40}$/i.test(ctx.headSha) &&
+                isFullSha(ctx.headSha) &&
                 jevCommentPatchHead(ctx.diff).toLowerCase() !== ctx.headSha.toLowerCase()
             ) {
                 try {
@@ -9694,7 +9698,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                     ctx.diff = '';
                 }
             }
-            if (ctx.diff && /^[0-9a-f]{40}$/i.test(ctx.headSha) && /^[0-9a-f]{40}$/i.test(ctx.baseSha)) {
+            if (ctx.diff && isFullSha(ctx.headSha) && isFullSha(ctx.baseSha)) {
                 rememberExactPRPatch(pr, ctx.baseSha, ctx.headSha, ctx.diff);
             }
             complete = [patchResp, commitsResp, prResp].every((response) => response.status === 'fulfilled');
@@ -9979,7 +9983,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                 `https://api.github.com/repos/${pr.owner}/${pr.repo}/commits/${sha}`,
                 'patch',
             );
-        if (!/^[0-9a-f]{40}$/i.test(String(sha))) return request();
+        if (!isFullSha(String(sha))) return request();
         return cachedPromise(_fullCommitPatchCache, commitPatchCacheKey(pr, sha), COMMIT_PATCH_CACHE_MAX, request);
     }
 
@@ -10019,7 +10023,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     async function fetchJevCommitReviewContext(pr, sha) {
         if (!pr?.owner || !pr?.repo || !/^\d+$/.test(String(pr.pr || ''))) return null;
         const fullSha = await resolveFullCommitSha(pr, sha);
-        if (!/^[0-9a-f]{40}$/i.test(fullSha || '')) return null;
+        if (!isFullSha(fullSha || '')) return null;
         let prInfo = null;
         try {
             prInfo = await gmFetch(
@@ -19469,7 +19473,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 { freshForMs: 0 }).catch(() => null);
         const head = String(info?.head?.sha || '');
         const baseSha = String(info?.base?.sha || '');
-        if (!/^[0-9a-f]{40}$/i.test(head) || !/^[0-9a-f]{40}$/i.test(baseSha) ||
+        if (!isFullSha(head) || !isFullSha(baseSha) ||
             (immediateHead && immediateHead !== head)) return null;
         jevCommentRevisionHints.set(prPrefix, { info, ts: Date.now() });
         const initialDescription = jevPRDescriptionEvidence(info);
@@ -20181,7 +20185,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 summary.dataset.ackJevStackDone = '1';
                 return;
             }
-            if (commits.some((commit) => !/^[0-9a-f]{40}$/i.test(commit.sha || ''))) return;
+            if (commits.some((commit) => !isFullSha(commit.sha || ''))) return;
             if (!jevStackVisibleListMatches(commits, visibleShas, visibleHead)) return;
             const records = [];
             let partial = false;
@@ -28527,7 +28531,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             })),
         };
         const cacheable = getLLMConfig().cacheEnabled &&
-            commits.every((commit) => /^[0-9a-f]{40}$/i.test(String(commit.sha || '')));
+            commits.every((commit) => isFullSha(String(commit.sha || '')));
         const ck = cacheable ? commitReviewAidCacheKey(pr, provider, cacheInput) : '';
         if (!forceRefresh) {
             const cached = ck ? GM_getValue(ck, null) : null;
@@ -29602,7 +29606,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             })),
         };
         const cacheable = getLLMConfig().cacheEnabled &&
-            commits.every((commit) => /^[0-9a-f]{40}$/i.test(String(commit.sha || '')));
+            commits.every((commit) => isFullSha(String(commit.sha || '')));
         const ck = cacheable ? commitExplainCacheKey(pr, provider, cacheInput) : '';
         if (!forceRefresh) {
             const cached = ck ? GM_getValue(ck, null) : null;
@@ -31558,7 +31562,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const contextKey = `${owner}/${repo}/${prNum}:`;
         const baseSha = _prContextKey.startsWith(contextKey) && _prContextCache?.baseSha ||
             embeddedPullRequestFor(data, pr)?.baseSha || '';
-        const cacheKey = head && /^[0-9a-f]{40}$/i.test(baseSha)
+        const cacheKey = head && isFullSha(baseSha)
             ? `${owner}/${repo}/${prNum}:${baseSha.toLowerCase()}:${head.toLowerCase()}` : '';
         if (cacheKey && commitListCache.has(cacheKey)) return commitListCache.get(cacheKey);
 
