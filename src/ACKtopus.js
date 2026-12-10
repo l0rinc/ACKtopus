@@ -937,6 +937,8 @@
     const PREVIEW_LINE_NUMBER_SELECTOR = 'td[class*="diffLineNumber__"]';
     // The heading that carries the commit subject on single-commit pages.
     const COMMIT_TITLE_SELECTOR = '.commit-title, [data-testid="commit-title"], .bgColor-inset h2, .tmp-p-3 h2';
+    // ACKtopus's own panels and dialogs.
+    const ACK_OVERLAY_SELECTOR = '#acktopus-analysis, #acktopus-queue, .ack-config-overlay, .ack-diff-dialog-overlay';
     const NO_CHANGES_MSG = 'No changes needed; text is already correct';
 
     const OVERVIEW_DESCRIPTION_SELECTOR = 'section[aria-label="Description"]';
@@ -26442,8 +26444,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
     }
 
     function isProofreadableComposeTextarea(ta, path = location.pathname) {
-        if (!ta || ta.closest?.('#acktopus-analysis, #acktopus-queue, .ack-config-overlay, .ack-diff-dialog-overlay'))
-            return false;
+        if (!ta || ta.closest?.(ACK_OVERLAY_SELECTOR)) return false;
         const form = ta.closest?.('form') || null;
         const isPRCreation = form ? isPRCreationForm(form, path) : isPRCreationPage(path, document);
         if (!isPRPage(path) && !isIssuePage(path) && !isPRCreation) return false;
@@ -26501,7 +26502,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
 
     function fitCommentTextarea(ta) {
         if (!ta?.isConnected || ta.dataset.ackFitTextarea !== '1') return;
-        if (ta.closest('#acktopus-analysis, #acktopus-queue, .ack-config-overlay, .ack-diff-dialog-overlay')) return;
+        if (ta.closest(ACK_OVERLAY_SELECTOR)) return;
         const maxHeight = Math.max(160, Math.round((window.innerHeight || 800) * 0.55));
         const minHeight = parseFloat(ta.dataset.ackFitTextareaMinHeight || '') || ta.offsetHeight || 80;
         ta.style.height = 'auto';
@@ -27840,9 +27841,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
     }
 
     function isAckOwnedOverlay(el) {
-        return !!el?.closest?.(
-            `#${BUTTON_CONTAINER_ID}, #acktopus-analysis, #acktopus-queue, .ack-config-overlay, .ack-diff-dialog-overlay`,
-        );
+        return !!el?.closest?.(`#${BUTTON_CONTAINER_ID}, ${ACK_OVERLAY_SELECTOR}`);
     }
 
     function isElementOutsideViewport(el, margin = 16) {
@@ -32576,9 +32575,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 // Skip hidden textareas (React cancelled state leaves them in DOM)
                 if (ta.offsetParent === null) continue;
                 // Skip ACKtopus's own dialogs and panels
-                if (ta.closest('#acktopus-analysis, #acktopus-queue, .ack-config-overlay, .ack-diff-dialog-overlay')) {
-                    continue;
-                }
+                if (ta.closest(ACK_OVERLAY_SELECTOR)) continue;
                 // Skip textareas inside edit-mode containers -- those are
                 // pre-filled with the original comment text, not new input.
                 if (
