@@ -1122,6 +1122,7 @@
         const timers = new Set();
         const rafs = new Set();
         const cleanups = [];
+        const onceKeys = new Set();
 
         const lt = {
             gen,
@@ -1131,6 +1132,12 @@
             timers,
             rafs,
             onAbort(fn) {
+                cleanups.push(fn);
+            },
+            // For callers that run many times in a lifetime but need their cleanup registered once.
+            onAbortOnce(onceKey, fn) {
+                if (onceKeys.has(onceKey)) return;
+                onceKeys.add(onceKey);
                 cleanups.push(fn);
             },
         };
@@ -22282,7 +22289,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     const pendingMutationRoots = new Set();
     let pendingMutationReviewUiChanged = false;
     let pendingMutationDocRefreshNeeded = false;
-    let _domObserverAbortGen = 0;
 
     function isAckOwnedMutationRoot(root) {
         if (!root || root.nodeType !== 1) return false;
@@ -22418,15 +22424,12 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         jevInvalidateChangedCommentBadges(mutations);
         if (!collectDomMutationBatch(mutations)) return;
         const lt = ensureAckLifetime('dom-observer');
-        if (lt.gen !== _domObserverAbortGen) {
-            _domObserverAbortGen = lt.gen;
-            lt.onAbort(() => {
-                mutationPending = false;
-                pendingMutationRoots.clear();
-                pendingMutationReviewUiChanged = false;
-                pendingMutationDocRefreshNeeded = false;
-            });
-        }
+        lt.onAbortOnce('dom-observer', () => {
+            mutationPending = false;
+            pendingMutationRoots.clear();
+            pendingMutationReviewUiChanged = false;
+            pendingMutationDocRefreshNeeded = false;
+        });
         if (mutationPending) return;
         requeueDomMutationBatch(null, 120, 'mutation');
     }).observe(document.body, { childList: true, characterData: true, subtree: true });
@@ -22436,7 +22439,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     // avoid thrashing on rapid attribute changes during React reconciliation.
     let attrRefreshPending = false;
     const pendingAttrRoots = new Set();
-    let _attrObserverAbortGen = 0;
     const ATTR_REFRESH_SELECTOR =
         `${COMMENT_CONTAINER_SELECTOR}, ${EDIT_FORM_SELECTOR}, [data-testid="markdown-editor"], ` +
         '[class*="MarkdownEditor-module__container"], .js-previewable-comment-form, .js-write-bucket, form, ' +
@@ -22514,13 +22516,10 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (_ackTesting || !shouldRunEditorInjectors()) return;
         if (!collectAttrMutationBatch(mutations)) return;
         const lt = ensureAckLifetime('attr-observer');
-        if (lt.gen !== _attrObserverAbortGen) {
-            _attrObserverAbortGen = lt.gen;
-            lt.onAbort(() => {
-                attrRefreshPending = false;
-                pendingAttrRoots.clear();
-            });
-        }
+        lt.onAbortOnce('attr-observer', () => {
+            attrRefreshPending = false;
+            pendingAttrRoots.clear();
+        });
         if (attrRefreshPending) return;
         attrRefreshPending = true;
         scheduleAckBackgroundWork('attr-observer', ({ isCanceled }) => drainAttrMutationBatch(isCanceled), {
@@ -22777,15 +22776,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     let _commitPrefillSweepPending = false;
-    let _commitPrefillSweepAbortGen = 0;
     const scheduleCommitPrefillSweep = (root = document) => {
         const lt = ensureAckLifetime('commit-prefill-sweep');
-        if (lt.gen !== _commitPrefillSweepAbortGen) {
-            _commitPrefillSweepAbortGen = lt.gen;
-            lt.onAbort(() => {
-                _commitPrefillSweepPending = false;
-            });
-        }
+        lt.onAbortOnce('commit-prefill-sweep', () => {
+            _commitPrefillSweepPending = false;
+        });
         if (_commitPrefillSweepPending) return;
         _commitPrefillSweepPending = true;
         ackRaf(() => {
@@ -51792,6 +51787,22 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackEq(lifetime.timers.size, 0, 'no timers remain');
     });
 
+    ackTest('a page lifetime registers a keyed abort cleanup once', () => {
+        const lifetime = createAckLifetime(0, 'test once');
+        const calls = [];
+        lifetime.onAbortOnce('first', () => calls.push('first'));
+        lifetime.onAbortOnce('first', () => calls.push('first again'));
+        lifetime.onAbortOnce('second', () => calls.push('second'));
+        lifetime.onAbort(() => calls.push('plain'));
+        ackEq(calls.length, 0, 'nothing runs before the abort');
+        lifetime.ac.abort();
+        ackEq(calls.join(','), 'first,second,plain', 'each key runs once, in registration order');
+        const next = createAckLifetime(1, 'test once');
+        next.onAbortOnce('first', () => calls.push('next first'));
+        next.ac.abort();
+        ackEq(calls.at(-1), 'next first', 'a new lifetime registers the key again');
+    });
+
     ackTest('waitForNextPaint settles when navigation cancels the frame', async () => {
         const pending = waitForNextPaint();
         abortAckLifetime('test navigation');
@@ -60594,7 +60605,6 @@ ${error}`);
     }).observe(document.body, { childList: true, subtree: true });
 
     let liveRefreshPending = false;
-    let _liveRefreshAbortGen = 0;
     new MutationObserver((mutations) => {
         if (_ackTesting) return;
         if (liveRefreshPending || location.href !== lastUrl) return;
@@ -60603,12 +60613,9 @@ ${error}`);
         // A lifetime abort drops the scheduled job and its flag reset; clear the
         // flag on abort or live refresh stays disabled.
         const lt = ensureAckLifetime('live-toolbar-refresh');
-        if (lt.gen !== _liveRefreshAbortGen) {
-            _liveRefreshAbortGen = lt.gen;
-            lt.onAbort(() => {
-                liveRefreshPending = false;
-            });
-        }
+        lt.onAbortOnce('live-toolbar-refresh', () => {
+            liveRefreshPending = false;
+        });
         liveRefreshPending = true;
         scheduleAckBackgroundWork(
             'live-toolbar-refresh',
