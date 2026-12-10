@@ -923,6 +923,9 @@
     const NATIVE_DIALOG_ROOT_SELECTOR =
         'details-dialog, modal-dialog, dialog, [role="dialog"], .Overlay, .overlay, [aria-modal="true"], ' +
         '[popover], anchored-position[popover], [class*="Dialog-module__"], [class*="Overlay-module__"], .prc-Dialog-Dialog';
+    const NATIVE_REVIEW_BODY_SELECTOR =
+        'textarea#pull_request_review_body, textarea[name="pull_request_review[body]"], [data-testid="review-body"] textarea';
+    const NATIVE_REVIEW_EVENT_SELECTOR = 'input[name="reviewEvent"], input[name="pull_request_review[event]"]';
     const TIMELINE_FILTER_STORAGE_PREFIX = 'ack_timeline_filter:';
     const TIMELINE_FILTER_MODES = Object.freeze(['all', 'comments', 'unresolved']);
     // React "Files changed" views use hashed CSS-module classes (see the
@@ -16132,16 +16135,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     function hasNativeReviewDialogControls(root, { loose = false } = {}) {
         if (!root || root.nodeType !== 1) return false;
         const hasReviewTextarea = !![...root.querySelectorAll('textarea')].find(isVisible);
-        const hasSpecificReviewTextarea = !!root.querySelector(
-            'textarea#pull_request_review_body, textarea[name="pull_request_review[body]"], [data-testid="review-body"] textarea',
-        );
+        const hasSpecificReviewTextarea = !!root.querySelector(NATIVE_REVIEW_BODY_SELECTOR);
         const hasReviewSubmit = !![...root.querySelectorAll('button, [role="button"]')].find((btn) => {
             if (!isVisible(btn)) return false;
             const text = (btn.textContent || '').trim();
             return /^(submit\s*review|comment\s*review|approve|request changes|comment)$/i.test(text);
         });
         const hasReviewChoices = !!root.querySelector(
-            'input[name="reviewEvent"], input[name="pull_request_review[event]"], input[type="radio"][value="comment"], input[type="radio"][value="approve"], input[type="radio"][value="request changes"]',
+            `${NATIVE_REVIEW_EVENT_SELECTOR}, input[type="radio"][value="comment"], input[type="radio"][value="approve"], input[type="radio"][value="request changes"]`,
         );
         if (loose) return hasReviewTextarea || hasReviewSubmit || hasReviewChoices;
         return hasReviewChoices || hasSpecificReviewTextarea || (hasReviewSubmit && hasReviewTextarea);
@@ -16159,16 +16160,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         // The selector also covers open popovers and open dialogs.
         querySelectorAllSafe(document, NATIVE_DIALOG_ROOT_SELECTOR).forEach(push);
 
-        const controlSelector =
-            'textarea#pull_request_review_body, textarea[name="pull_request_review[body]"], [data-testid="review-body"] textarea, ' +
-            'input[name="reviewEvent"], input[name="pull_request_review[event]"], button, [role="button"]';
-        for (const control of querySelectorAllSafe(document, controlSelector)) {
+        const reviewControlSelector = `${NATIVE_REVIEW_BODY_SELECTOR}, ${NATIVE_REVIEW_EVENT_SELECTOR}`;
+        for (const control of querySelectorAllSafe(document, `${reviewControlSelector}, button, [role="button"]`)) {
             if (!isVisible(control) || isAckOwnedReviewControl(control)) continue;
             const text = (control.textContent || '').trim();
             const isReviewSpecificControl =
-                control.matches?.(
-                    'textarea#pull_request_review_body, textarea[name="pull_request_review[body]"], [data-testid="review-body"] textarea, input[name="reviewEvent"], input[name="pull_request_review[event]"]',
-                ) || /^(submit\s*review|comment\s*review|approve|request changes)$/i.test(text);
+                control.matches?.(reviewControlSelector) ||
+                /^(submit\s*review|comment\s*review|approve|request changes)$/i.test(text);
             if (!isReviewSpecificControl) continue;
             // The control is not ACK-owned, so none of its ancestors are either.
             for (let el = control; el && el !== document.body; el = el.parentElement) {
