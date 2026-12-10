@@ -11281,8 +11281,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
 
         const wrapFencedCode = (text, lang = '') => {
             const raw = String(text || '').replace(/\n+$/, '');
-            const runs = raw.match(/`{3,}/g) || [];
-            const fence = '`'.repeat(Math.max(3, ...runs.map((s) => s.length + 1), 3));
+            const fence = codeFenceForText(raw);
             return `${fence}${lang}\n${raw}\n${fence}`;
         };
 
