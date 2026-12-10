@@ -9527,7 +9527,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     function prPatchCacheKey(pr, baseSha, headSha) {
         const base = String(baseSha || '').toLowerCase();
         const head = String(headSha || '').toLowerCase();
-        return pr?.owner && pr?.repo && /^\d+$/.test(String(pr.pr || '')) &&
+        return pr?.owner && pr?.repo && hasConcretePullRequest(pr) &&
             /^[0-9a-f]{40}$/.test(base) && /^[0-9a-f]{40}$/.test(head)
             ? `${pr.owner}/${pr.repo}#${pr.pr}:${base}...${head}`
             : '';
@@ -10046,7 +10046,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     }
 
     async function fetchJevCommitReviewContext(pr, sha) {
-        if (!pr?.owner || !pr?.repo || !/^\d+$/.test(String(pr.pr || ''))) return null;
+        if (!pr?.owner || !pr?.repo || !hasConcretePullRequest(pr)) return null;
         const fullSha = await resolveFullCommitSha(pr, sha);
         if (!isFullSha(fullSha || '')) return null;
         let prInfo = null;
