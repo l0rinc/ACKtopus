@@ -10867,11 +10867,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     }
 
     function commentHasOwnPendingReviewMarker(container, root = document) {
-        const markers = [
-            ...(container?.matches?.(PENDING_REVIEW_MARKER_SELECTOR) ? [container] : []),
-            ...qsa(container, PENDING_REVIEW_MARKER_SELECTOR),
-        ];
-        return markers
+        // qsa already lists the container itself when it is a marker.
+        return qsa(container, PENDING_REVIEW_MARKER_SELECTOR)
             .filter(isPendingReviewMarker)
             .some((marker) => findPendingReviewCommentContainer(marker, root) === container);
     }
