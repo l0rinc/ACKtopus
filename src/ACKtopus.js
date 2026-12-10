@@ -2394,74 +2394,39 @@
                 // hijack browser shortcuts like Ctrl+D/L/K/J.
                 if (!hotkeyArmed) return;
 
+                // Every shortcut takes the key and closes the chooser before it acts.
+                const fire = (action) => {
+                    e.preventDefault();
+                    hideHotkeyHints();
+                    menu.style.display = 'none';
+                    action();
+                };
+
                 // When the chooser is visible, Enter selects the currently active
                 // clipboard format (the one shown on the main button).
-                if (e.key === 'Enter') {
-                    e.preventDefault();
-                    hideHotkeyHints();
-                    menu.style.display = 'none';
-                    copySHA(mainBtn, updateMainLabel);
-                    return;
-                }
+                if (e.key === 'Enter') return fire(() => copySHA(mainBtn, updateMainLabel));
 
                 // Navigation shortcuts
-                if (letter === 'j') {
-                    e.preventDefault();
-                    hideHotkeyHints();
-                    menu.style.display = 'none';
-                    navigateCommit(-1);
-                    return;
-                }
-                if (letter === 'k') {
-                    e.preventDefault();
-                    hideHotkeyHints();
-                    menu.style.display = 'none';
-                    navigateCommit(1);
-                    return;
-                }
-                if (letter === 'd') {
-                    e.preventDefault();
-                    hideHotkeyHints();
-                    menu.style.display = 'none';
-                    openReviewDialog();
-                    return;
-                }
-                if (letter === 'q') {
-                    e.preventDefault();
-                    hideHotkeyHints();
-                    menu.style.display = 'none';
-                    toggleAckPanel();
-                    return;
-                }
-                if (letter === 'l') {
-                    e.preventDefault();
-                    hideHotkeyHints();
-                    menu.style.display = 'none';
-                    toggleQueuePanel();
-                    return;
-                }
-                if (letter === 'n') {
-                    e.preventDefault();
-                    hideHotkeyHints();
-                    menu.style.display = 'none';
-                    navigatePrimaryReviewTarget(usesAlternateToolbarMode() ? 1 : -1);
-                    return;
-                }
+                if (letter === 'j') return fire(() => navigateCommit(-1));
+                if (letter === 'k') return fire(() => navigateCommit(1));
+                if (letter === 'd') return fire(() => openReviewDialog());
+                if (letter === 'q') return fire(() => toggleAckPanel());
+                if (letter === 'l') return fire(() => toggleQueuePanel());
+                if (letter === 'n') return fire(() => navigatePrimaryReviewTarget(usesAlternateToolbarMode() ? 1 : -1));
 
                 const f = HOTKEY_MAP[letter];
                 if (!f) return;
                 if ((f.key === 'rdiff' || f.key === 'rebasediff') && !lastForcePush && !userAckSha) return;
                 if (f.cond && !prFileCategories?.[f.cond]?.length) return;
-                e.preventDefault();
-                hideHotkeyHints();
-                menu.style.display = 'none';
-                selectedFormat = f.key;
-                GM_setValue('shaFormat', f.key);
-                updateMainLabel();
-                [...menu.children].forEach((c) => (c.style.background = 'transparent'));
-                const menuItem = menu.querySelector(`[data-ack-fmt-key="${f.key}"]`);
-                if (menuItem) menuItem.style.background = '#30363d';
-                copySHA(mainBtn, updateMainLabel);
+                fire(() => {
+                    selectedFormat = f.key;
+                    GM_setValue('shaFormat', f.key);
+                    updateMainLabel();
+                    [...menu.children].forEach((c) => (c.style.background = 'transparent'));
+                    const menuItem = menu.querySelector(`[data-ack-fmt-key="${f.key}"]`);
+                    if (menuItem) menuItem.style.background = '#30363d';
+                    copySHA(mainBtn, updateMainLabel);
+                });
             },
             { signal },
         );
