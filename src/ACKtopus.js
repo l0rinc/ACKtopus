@@ -30337,11 +30337,12 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
     // Wrap-up for the reveal/close toolbar actions: stop the spinner, show the
     // outcome on the button and popup, then restore both after restoreMs.
     function makeRevealFinisher(btn, popup, origText, restoreMs, { stopAnim = null, stopCompactSpin = null, onFinish = null } = {}) {
-        return (msg, shortMsg, ok = false) => {
+        return (msg, ok) => {
+            const icon = ok ? '✅' : '❌';
             if (stopAnim) stopAnim();
-            if (stopCompactSpin) stopCompactSpin(shortMsg || msg);
-            else btn.textContent = shortMsg || msg;
-            popup.textContent = `${shortMsg === '✅' ? '✅' : shortMsg === '❌' ? '❌' : ''} ${msg}`.trim();
+            if (stopCompactSpin) stopCompactSpin(icon);
+            else btn.textContent = icon;
+            popup.textContent = `${icon} ${msg}`.trim();
             onFinish?.(msg, ok);
             const restore = () => {
                 btn.textContent = origText;
@@ -30389,7 +30390,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 popup.textContent =
                     state.total > 0 ? `Revealing ${phase}... ${state.total} remaining` : 'Finalizing...';
                 if (state.total === 0) {
-                    return finish('Revealed everything needed for context copy', '✅', true);
+                    return finish('Revealed everything needed for context copy', true);
                 }
 
                 if (round === 0 || openedCount - lastScrolledAt >= 10) {
@@ -30416,15 +30417,15 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 }
 
                 const waitMs = state.paginationBtns.length + state.timelineLoadMore.length > 0 ? 1800 : 700;
-                if (await ackSleep(waitMs, lt)) return finish(REVEAL_PAGE_CHANGED_MESSAGE, '❌', false);
+                if (await ackSleep(waitMs, lt)) return finish(REVEAL_PAGE_CHANGED_MESSAGE, false);
             }
 
             const remaining = getRevealAllState().total;
-            if (remaining === 0) return finish('Revealed everything needed for context copy', '✅', true);
-            return finish(`${remaining} items still appear collapsed`, '❌', false);
+            if (remaining === 0) return finish('Revealed everything needed for context copy', true);
+            return finish(`${remaining} items still appear collapsed`, false);
         } catch (e) {
             console.error('ACKtopus: reveal all context failed:', e);
-            return finish(`Error: ${e.message}`, '❌', false);
+            return finish(`Error: ${e.message}`, false);
         }
     }
 
@@ -30445,12 +30446,12 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         });
         const lt = ensureAckLifetime('reveal-mine');
 
-        if (!login) return finish('Could not identify your GitHub account', '❌', false);
+        if (!login) return finish('Could not identify your GitHub account', false);
         try {
             if (pr) {
                 popup.textContent = 'Finding your review threads...';
                 await fetchReviewCommentCommits(pr.owner, pr.repo, pr.pr);
-                if (lt.signal.aborted) return finish(REVEAL_PAGE_CHANGED_MESSAGE, '❌', false);
+                if (lt.signal.aborted) return finish(REVEAL_PAGE_CHANGED_MESSAGE, false);
             }
             const commentAuthors = cachedReviewCommentAuthors(pr);
             const knownMineCommentIds = currentUserReviewCommentIds(login, commentAuthors);
@@ -30495,7 +30496,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                     }
                     if (pendingFallback.size > 0) {
                         popup.textContent = `Checking review threads... ${pendingFallback.size} loading`;
-                        if (await ackSleep(500, lt)) return finish(REVEAL_PAGE_CHANGED_MESSAGE, '❌', false);
+                        if (await ackSleep(500, lt)) return finish(REVEAL_PAGE_CHANGED_MESSAGE, false);
                         continue;
                     }
                 }
@@ -30506,36 +30507,36 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 });
                 if (state.total === 0) {
                     if (fallbackFailures > 0) {
-                        return finish(`${fallbackFailures} review threads could not be checked`, '❌', false);
+                        return finish(`${fallbackFailures} review threads could not be checked`, false);
                     }
-                    return finish('Revealed your comments and review threads', '✅', true);
+                    return finish('Revealed your comments and review threads', true);
                 }
                 if (state.paginationBtns.length + state.timelineLoadMore.length > 0) {
                     popup.textContent = `Loading hidden comments... ${state.total} remaining`;
                     state.paginationBtns.forEach((button) => button.click());
                     state.timelineLoadMore.forEach((button) => button.click());
                     hiddenWaitRounds = 0;
-                    if (await ackSleep(1800, lt)) return finish(REVEAL_PAGE_CHANGED_MESSAGE, '❌', false);
+                    if (await ackSleep(1800, lt)) return finish(REVEAL_PAGE_CHANGED_MESSAGE, false);
                     continue;
                 }
                 if (state.hiddenCount > 0) {
                     if (++hiddenWaitRounds >= 20) {
-                        return finish(`${state.hiddenCount} hidden comments could not be loaded`, '❌', false);
+                        return finish(`${state.hiddenCount} hidden comments could not be loaded`, false);
                     }
                     popup.textContent = `Waiting for hidden comments... ${state.hiddenCount} remaining`;
-                    if (await ackSleep(500, lt)) return finish(REVEAL_PAGE_CHANGED_MESSAGE, '❌', false);
+                    if (await ackSleep(500, lt)) return finish(REVEAL_PAGE_CHANGED_MESSAGE, false);
                     continue;
                 }
                 if (state.targets.length > 0) {
                     stalledTargetRounds = state.targets.length === lastTargetCount ? stalledTargetRounds + 1 : 0;
                     lastTargetCount = state.targets.length;
                     if (stalledTargetRounds >= 8) {
-                        return finish(`${state.targets.length} review threads could not be opened`, '❌', false);
+                        return finish(`${state.targets.length} review threads could not be opened`, false);
                     }
                     const batch = state.targets.slice(0, REVEAL_MINE_BATCH_SIZE);
                     popup.textContent = `Opening your review threads... ${state.targets.length} remaining`;
                     batch.forEach((item) => item.setOpen(true));
-                    if (await ackSleep(700, lt)) return finish(REVEAL_PAGE_CHANGED_MESSAGE, '❌', false);
+                    if (await ackSleep(700, lt)) return finish(REVEAL_PAGE_CHANGED_MESSAGE, false);
                     continue;
                 }
 
@@ -30548,17 +30549,17 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                     pendingFallback.set(item.scope, { item, waitRounds: 0 });
                     item.setOpen(true);
                 }
-                if (await ackSleep(500, lt)) return finish(REVEAL_PAGE_CHANGED_MESSAGE, '❌', false);
+                if (await ackSleep(500, lt)) return finish(REVEAL_PAGE_CHANGED_MESSAGE, false);
             }
             const remaining = getRevealMineState(document, login, {
                 commentAuthors,
                 checkedScopes: checkedFallbackScopes,
             }).total;
-            if (remaining === 0) return finish('Revealed your comments and review threads', '✅', true);
-            return finish(`${remaining} items still appear hidden or collapsed`, '❌', false);
+            if (remaining === 0) return finish('Revealed your comments and review threads', true);
+            return finish(`${remaining} items still appear hidden or collapsed`, false);
         } catch (e) {
             console.error('ACKtopus: reveal mine failed:', e);
-            return finish(`Error: ${e.message}`, '❌', false);
+            return finish(`Error: ${e.message}`, false);
         }
     }
 
@@ -30575,11 +30576,11 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const finish = makeRevealFinisher(btn, popup, origText, restoreMs, { stopAnim });
         const lt = ensureAckLifetime('close-review-threads');
 
-        if (mineOnly && !login) return finish('Could not identify your GitHub account', '❌', false);
+        if (mineOnly && !login) return finish('Could not identify your GitHub account', false);
         try {
             for (let round = 0; round < 10; round++) {
                 const openItems = getReviewThreadToggleItems({ mineOnly, login }).filter((item) => item.isOpen());
-                if (openItems.length === 0) return finish(`Closed ${label}`, '✅', true);
+                if (openItems.length === 0) return finish(`Closed ${label}`, true);
                 popup.textContent = `Closing ${label}... ${openItems.length} remaining`;
                 openItems
                     .map((item) => {
@@ -30589,14 +30590,14 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                     })
                     .sort((a, b) => b.depth - a.depth)
                     .forEach(({ item }) => item.setOpen(false));
-                if (await ackSleep(250, lt)) return finish(REVEAL_PAGE_CHANGED_MESSAGE, '❌', false);
+                if (await ackSleep(250, lt)) return finish(REVEAL_PAGE_CHANGED_MESSAGE, false);
             }
             const remaining = getReviewThreadToggleItems({ mineOnly, login }).filter((item) => item.isOpen()).length;
-            if (remaining === 0) return finish(`Closed ${label}`, '✅', true);
-            return finish(`${remaining} review threads still appear open`, '❌', false);
+            if (remaining === 0) return finish(`Closed ${label}`, true);
+            return finish(`${remaining} review threads still appear open`, false);
         } catch (e) {
             console.error(`ACKtopus: close ${mineOnly ? 'mine' : 'all'} failed:`, e);
-            return finish(`Error: ${e.message}`, '❌', false);
+            return finish(`Error: ${e.message}`, false);
         }
     }
 
@@ -30615,18 +30616,18 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         try {
             for (let round = 0; round < 10; round++) {
                 const targets = getPendingReviewRevealTargets();
-                if (targets.length === 0) return finish('Pending comments are open or loaded', '✅', true);
+                if (targets.length === 0) return finish('Pending comments are open or loaded', true);
                 popup.textContent = `Opening pending review comments only... ${targets.length} remaining`;
                 targets[0]?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
                 targets.forEach((target) => target.click?.());
-                if (await ackSleep(500, lt)) return finish(REVEAL_PAGE_CHANGED_MESSAGE, '❌', false);
+                if (await ackSleep(500, lt)) return finish(REVEAL_PAGE_CHANGED_MESSAGE, false);
             }
             const remaining = getPendingReviewRevealTargets().length;
-            if (remaining === 0) return finish('Pending comments are open or loaded', '✅', true);
-            return finish(`${remaining} pending comments still appear collapsed`, '❌', false);
+            if (remaining === 0) return finish('Pending comments are open or loaded', true);
+            return finish(`${remaining} pending comments still appear collapsed`, false);
         } catch (e) {
             console.error('ACKtopus: reveal pending review comments failed:', e);
-            return finish(`Error: ${e.message}`, '❌', false);
+            return finish(`Error: ${e.message}`, false);
         }
     }
 
