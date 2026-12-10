@@ -3179,11 +3179,7 @@
             if (githubPatRepoAccessState(repoKey, pat) === 'denied') throw githubRepoAccessError(repoKey, url);
             throw error;
         });
-        const tracked = request.finally(() => {
-            if (_githubPatRepoAccessRequests.get(key) === tracked) _githubPatRepoAccessRequests.delete(key);
-        });
-        _githubPatRepoAccessRequests.set(key, tracked);
-        return tracked;
+        return trackPendingRequest(_githubPatRepoAccessRequests, key, request);
     }
 
     function verifyGithubPatForCurrentRepo(input, status) {
@@ -3716,11 +3712,7 @@
                 ...githubGetTransportHandlers(url, reject),
             });
         });
-        const tracked = request.finally(() => {
-            if (_githubJsonRequests.get(requestKey) === tracked) _githubJsonRequests.delete(requestKey);
-        });
-        _githubJsonRequests.set(requestKey, tracked);
-        return tracked;
+        return trackPendingRequest(_githubJsonRequests, requestKey, request);
     }
 
     const _githubTextRequests = new Map();
@@ -3813,11 +3805,7 @@
             });
         });
         if (force) return request;
-        const tracked = request.finally(() => {
-            if (_githubTextRequests.get(key) === tracked) _githubTextRequests.delete(key);
-        });
-        _githubTextRequests.set(key, tracked);
-        return tracked;
+        return trackPendingRequest(_githubTextRequests, key, request);
     }
 
     // Like gmFetch, but returns text. Web patches can rely on GitHub cookies, so keep their bodies in this page session.
@@ -5365,13 +5353,8 @@
                 if (shouldWarnOptionalGitHubApiError(e))
                     console.warn(`ACKtopus: failed to fetch default branch for ${repoKey}`, e);
                 return '';
-            })
-            .finally(() => {
-                // A cache clear may have started a newer request for this repo.
-                if (repoDefaultBranchRequests.get(repoKey) === request) repoDefaultBranchRequests.delete(repoKey);
             });
-        repoDefaultBranchRequests.set(repoKey, request);
-        return request;
+        return trackPendingRequest(repoDefaultBranchRequests, repoKey, request);
     }
 
     function isGitHubRepoPage(path = location.pathname, root = document) {
@@ -9222,11 +9205,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             });
         });
         if (!requestKey) return request;
-        const tracked = request.finally(() => {
-            if (_llmRequests.get(requestKey) === tracked) _llmRequests.delete(requestKey);
-        });
-        _llmRequests.set(requestKey, tracked);
-        return tracked;
+        return trackPendingRequest(_llmRequests, requestKey, request);
     }
 
     function parseProviderError(response) {
@@ -9993,6 +9972,16 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             if (visibleCats) delete visibleCats.benchFiles;
             return visibleCats;
         }
+    }
+
+    // Registers an in-flight request under `key` until it settles. A newer
+    // request that replaced it meanwhile stays registered.
+    function trackPendingRequest(pending, key, request) {
+        const tracked = request.finally(() => {
+            if (pending.get(key) === tracked) pending.delete(key);
+        });
+        pending.set(key, tracked);
+        return tracked;
     }
 
     // Keeps the newest `max` promises by key. A rejected promise, or a value
@@ -16168,7 +16157,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             });
         });
         if (!cacheKey) return request;
-        const tracked = request.then((data) => {
+        return trackPendingRequest(_githubGraphQLRequests, pendingKey, request.then((data) => {
             if (resetGeneration === _githubGraphQLResetGeneration &&
                 generation === (_githubHttpPrGenerations.get(prKey) || 0)) {
                 _githubGraphQLResults.delete(cacheKey);
@@ -16176,11 +16165,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 while (_githubGraphQLResults.size > 32) _githubGraphQLResults.delete(_githubGraphQLResults.keys().next().value);
             }
             return data;
-        }).finally(() => {
-            if (_githubGraphQLRequests.get(pendingKey) === tracked) _githubGraphQLRequests.delete(pendingKey);
-        });
-        _githubGraphQLRequests.set(pendingKey, tracked);
-        return tracked;
+        }));
     }
 
     function isAckOwnedReviewControl(el) {
@@ -19615,7 +19600,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             reason: error?.message || 'Current PR patch unavailable',
             prDescription: initialDescription,
         }));
-        const tracked = request.then((evidence) => {
+        return trackPendingRequest(jevCommentEvidenceRequests, requestKey, request.then((evidence) => {
             if (evidence && resetGeneration === jevCommentResetGeneration) {
                 jevCommentEvidenceSnapshots.set(requestKey, { evidence, ts: Date.now() });
                 while (jevCommentEvidenceSnapshots.size > 4) {
@@ -19623,11 +19608,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 }
             }
             return evidence;
-        }).finally(() => {
-            if (jevCommentEvidenceRequests.get(requestKey) === tracked) jevCommentEvidenceRequests.delete(requestKey);
-        });
-        jevCommentEvidenceRequests.set(requestKey, tracked);
-        return tracked;
+        }));
     }
 
     async function jevCommentReviewState(pr, comment, body) {
