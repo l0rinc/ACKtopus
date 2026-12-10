@@ -55,10 +55,11 @@
     try {
         sessionStorage = test ? test.sessionStorage : window.sessionStorage;
     } catch (_) {}
+    // The page's own window when the userscript sandbox exposes it.
+    const pageWindow = unsafeWindow ?? window;
 
     if (location.hostname === 'bitcoin-irc.chaincode.com') {
-        const page = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-        if (typeof page.jQuery === 'function') page.jQuery(() => installIrcLogReader());
+        if (typeof pageWindow.jQuery === 'function') pageWindow.jQuery(() => installIrcLogReader());
         else installIrcLogReader();
         return;
     }
@@ -3784,7 +3785,7 @@
             if (_githubTextResetGeneration !== resetGeneration ||
                 githubHttpCacheGeneration(url) !== generation ||
                 (_githubTextForceGenerations.get(baseKey) || 0) !== forceGeneration) throw githubHttpInvalidatedError(url);
-            const pageFetch = (typeof unsafeWindow !== 'undefined' ? unsafeWindow : window).fetch;
+            const pageFetch = pageWindow.fetch;
             const response = await pageFetchWithRetry(pageFetch, url, {
                 method: 'GET',
                 credentials: 'same-origin',
@@ -16380,7 +16381,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         // Use the page's native fetch (unsafeWindow) to stay in GitHub's
         // session context.  Tampermonkey's sandboxed fetch() can't
         // authenticate the verified-fetch nonce, causing 404s.
-        const pageFetch = (typeof unsafeWindow !== 'undefined' ? unsafeWindow : window).fetch;
+        const pageFetch = pageWindow.fetch;
         const mkHeaders = (n, cv) => ({
             accept: 'application/json',
             'content-type': 'application/json',
@@ -32752,7 +32753,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         return false;
     }
 
-    const navWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    const navWindow = pageWindow;
     navWindow.addEventListener('beforeunload', (e) => {
         if (_ackSuppressUnsavedCommentWarning) return;
         if (hasUnsavedCommentText()) {
@@ -32877,7 +32878,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const scope = (day) => `${encodeURIComponent(day.channel)}:${day.month}`;
         const key = (day) => `${prefix}${encodeURIComponent(day.channel)}:${day.day}`;
         const bots = () => new Set(String(settings.botNicks).split(/[,\s]+/).filter(Boolean).map((nick) => nick.toLowerCase()));
-        const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
         const stopNativeLive = () => { try { pageWindow.Live?.stop(); } catch (_) {} };
         stopNativeLive();
 
