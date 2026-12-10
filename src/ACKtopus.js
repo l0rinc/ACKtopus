@@ -7374,37 +7374,21 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return repo?.owner && repo?.repo ? `${repo.owner}/${repo.repo}` : 'the project';
     }
 
+    // The rule blocks are written for Bitcoin Core; other projects get them under their own name.
+    function reviewRulesFor(rules, kind, context) {
+        return rules.replace(`Bitcoin Core ${kind} rules:`, `${getReviewProjectName(context)} ${kind} rules:`);
+    }
+
     function getReviewPRDescriptionRules(context = location.pathname) {
-        if (isSecp256k1Repo(context)) {
-            return BITCOIN_CORE_PR_DESCRIPTION_RULES.replace('Bitcoin Core PR-description rules:', 'libsecp256k1 PR-description rules:');
-        }
-        if (isBitcoinCoreRepo(context, { defaultWhenUnknown: true })) return BITCOIN_CORE_PR_DESCRIPTION_RULES;
-        return BITCOIN_CORE_PR_DESCRIPTION_RULES.replace(
-            'Bitcoin Core PR-description rules:',
-            `${getReviewProjectName(context)} PR-description rules:`,
-        );
+        return reviewRulesFor(BITCOIN_CORE_PR_DESCRIPTION_RULES, 'PR-description', context);
     }
 
     function getReviewCommitMessageRules(context = location.pathname) {
-        if (isSecp256k1Repo(context)) {
-            return BITCOIN_CORE_COMMIT_MESSAGE_RULES.replace('Bitcoin Core commit-message rules:', 'libsecp256k1 commit-message rules:');
-        }
-        if (isBitcoinCoreRepo(context, { defaultWhenUnknown: true })) return BITCOIN_CORE_COMMIT_MESSAGE_RULES;
-        return BITCOIN_CORE_COMMIT_MESSAGE_RULES.replace(
-            'Bitcoin Core commit-message rules:',
-            `${getReviewProjectName(context)} commit-message rules:`,
-        );
+        return reviewRulesFor(BITCOIN_CORE_COMMIT_MESSAGE_RULES, 'commit-message', context);
     }
 
     function getReviewPRTitleRules(context = location.pathname) {
-        if (isSecp256k1Repo(context)) {
-            return BITCOIN_CORE_PR_TITLE_RULES.replace('Bitcoin Core PR-title rules:', 'libsecp256k1 PR-title rules:');
-        }
-        if (isBitcoinCoreRepo(context, { defaultWhenUnknown: true })) return BITCOIN_CORE_PR_TITLE_RULES;
-        return BITCOIN_CORE_PR_TITLE_RULES.replace(
-            'Bitcoin Core PR-title rules:',
-            `${getReviewProjectName(context)} PR-title rules:`,
-        );
+        return reviewRulesFor(BITCOIN_CORE_PR_TITLE_RULES, 'PR-title', context);
     }
 
     function getDefaultInstruction(key, context = location.pathname) {
