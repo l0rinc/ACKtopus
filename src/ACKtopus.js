@@ -24495,9 +24495,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 );
             }
 
-            // Skip insertion if no buttons were added
-            if (actionContainer.children.length === 0) continue;
-
             // Insertion point: after badges (React BadgesGroupContainer) or
             // between badges and kebab (Classic -- parent has flex-row-reverse,
             // so DOM order is reversed visually: insert BEFORE badges in DOM
