@@ -14571,6 +14571,18 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         return { hasChanges, text: finalText, html: parts.join('') };
     }
 
+    // Returns a function that scrolls the page back to where it is now.
+    function capturePageScroll() {
+        const x = window.scrollX;
+        const y = window.scrollY;
+        return () => {
+            if (window.scrollX === x && window.scrollY === y) return;
+            try {
+                window.scrollTo(x, y);
+            } catch (_) {}
+        };
+    }
+
     function showDiffDialog(original, corrected, opts = {}) {
         const readOnly = !!opts.readOnly;
         const diff = wordDiff(original, corrected);
@@ -14581,8 +14593,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
         return new Promise((resolve) => {
             const mount = opts.mount && document.body.contains(opts.mount) ? opts.mount : document.body;
-            const pageScrollX = window.scrollX ?? window.pageXOffset ?? 0;
-            const pageScrollY = window.scrollY ?? window.pageYOffset ?? 0;
+            const restorePageScroll = capturePageScroll();
             const overlay = document.createElement('div');
             overlay.className = 'ack-diff-dialog-overlay';
             overlay.tabIndex = -1;
@@ -14660,15 +14671,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             let navIndex = -1;
             let navPrevBtn = null;
             let navNextBtn = null;
-
-            const restorePageScroll = () => {
-                const currentX = window.scrollX ?? window.pageXOffset ?? 0;
-                const currentY = window.scrollY ?? window.pageYOffset ?? 0;
-                if (currentX === pageScrollX && currentY === pageScrollY) return;
-                try {
-                    window.scrollTo(pageScrollX, pageScrollY);
-                } catch (_) {}
-            };
 
             const focusDialogAtTop = () => {
                 dialog.scrollTop = 0;
@@ -25257,14 +25259,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         kebab.dataset.ackMenuActionBusy = '1';
         const details = getCommentMenuDetails(kebab);
         const restoreNativeMenu = concealNativeCommentMenu(kebab, details);
-        const pageScrollX = window.scrollX ?? window.pageXOffset ?? 0;
-        const pageScrollY = window.scrollY ?? window.pageYOffset ?? 0;
-        const restorePageScroll = () => {
-            const currentX = window.scrollX ?? window.pageXOffset ?? 0;
-            const currentY = window.scrollY ?? window.pageYOffset ?? 0;
-            if (currentX === pageScrollX && currentY === pageScrollY) return;
-            try { window.scrollTo(pageScrollX, pageScrollY); } catch (_) {}
-        };
+        const restorePageScroll = capturePageScroll();
         const wasOpen = !!details?.hasAttribute('open');
         const nearbyBeforeOpen = new Set(getNearbyCommentMenuRoots(kebab));
         const wasReactOpen = kebab.getAttribute('aria-expanded') === 'true';
