@@ -18708,6 +18708,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }));
     }
 
+    // The stored index lists each shard without its result.
+    function jevWriteCacheIndex(shards) {
+        GM_setValue(JEV_CACHE_INDEX_KEY, shards.map(({ id, prKey, ts }) => ({ id, prKey, ts })));
+    }
+
     function jevCacheEntries() {
         if (!jevCacheMemory) {
             const now = Date.now();
@@ -18721,10 +18726,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 for (const entry of index) {
                     if (entry?.id && !liveIds.has(entry.id)) GM_deleteValue(`${JEV_CACHE_ENTRY_PREFIX}${entry.id}`);
                 }
-                GM_setValue(
-                    JEV_CACHE_INDEX_KEY,
-                    sharded.map(({ id, prKey, ts }) => ({ id, prKey, ts })),
-                );
+                jevWriteCacheIndex(sharded);
             }
             const shardedIds = new Set(sharded.map((entry) => entry.id));
             const storedLegacy = GM_getValue(JEV_CACHE_KEY, []);
@@ -18765,10 +18767,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         );
         jevCacheMemory = [...legacy, ...keptShards, entry];
         GM_setValue(`${JEV_CACHE_ENTRY_PREFIX}${id}`, { result, prKey, ts: now });
-        GM_setValue(
-            JEV_CACHE_INDEX_KEY,
-            [...keptShards, entry].map(({ id: cacheId, prKey: cachePR, ts }) => ({ id: cacheId, prKey: cachePR, ts })),
-        );
+        jevWriteCacheIndex([...keptShards, entry]);
     }
 
     function jevDeleteCacheForPR(prKey) {
@@ -18777,12 +18776,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         for (const entry of matchingShards) GM_deleteValue(`${JEV_CACHE_ENTRY_PREFIX}${entry.id}`);
 
         const keptShards = entries.filter((entry) => entry?.storage === 'shard' && entry.prKey !== prKey);
-        if (matchingShards.length) {
-            GM_setValue(
-                JEV_CACHE_INDEX_KEY,
-                keptShards.map(({ id, prKey: cachePR, ts }) => ({ id, prKey: cachePR, ts })),
-            );
-        }
+        if (matchingShards.length) jevWriteCacheIndex(keptShards);
 
         const storedLegacy = GM_getValue(JEV_CACHE_KEY, []);
         const legacy = Array.isArray(storedLegacy) ? storedLegacy : [];
