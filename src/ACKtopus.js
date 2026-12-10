@@ -26930,6 +26930,14 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const out = [];
         const knownPages = Math.min(maxPages, githubPagedHint(urlForPage));
         let nextPage = 1;
+        // Appends one page of rows and reports whether it was the last page.
+        const addPage = (page, rows) => {
+            if (!Array.isArray(rows)) throw new Error('GitHub paginated response was not an array');
+            out.push(...rows);
+            if (rows.length >= 100) return false;
+            rememberGithubPagedHint(urlForPage, page);
+            return true;
+        };
 
         // Every cached page is still conditionally validated. Bounded parallelism
         // removes serial 304 latency without flooding GitHub on long discussions.
@@ -26942,34 +26950,13 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 pages.map((page) => runGithubPagedValidation(() => fetchPage(urlForPage(page)))),
             );
             for (let index = 0; index < batches.length; index++) {
-                const page = pages[index];
-                const rows = batches[index];
-                nextPage = page + 1;
-                if (!Array.isArray(rows)) throw new Error('GitHub paginated response was not an array');
-                if (rows.length === 0) {
-                    rememberGithubPagedHint(urlForPage, page);
-                    return out;
-                }
-                out.push(...rows);
-                if (rows.length < 100) {
-                    rememberGithubPagedHint(urlForPage, page);
-                    return out;
-                }
+                nextPage = pages[index] + 1;
+                if (addPage(pages[index], batches[index])) return out;
             }
         }
 
         for (let page = nextPage; page <= maxPages; page++) {
-            const rows = await fetchPage(urlForPage(page));
-            if (!Array.isArray(rows)) throw new Error('GitHub paginated response was not an array');
-            if (rows.length === 0) {
-                rememberGithubPagedHint(urlForPage, page);
-                return out;
-            }
-            out.push(...rows);
-            if (rows.length < 100) {
-                rememberGithubPagedHint(urlForPage, page);
-                return out;
-            }
+            if (addPage(page, await fetchPage(urlForPage(page)))) return out;
         }
         if (maxPages > 0) rememberGithubPagedHint(urlForPage, maxPages);
         return out;
