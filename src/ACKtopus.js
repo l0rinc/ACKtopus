@@ -2525,16 +2525,22 @@
 
     function getHiddenCount() {
         let total = getIssueTimelineLoadMoreCount();
-        document.querySelectorAll(HIDDEN_CONVERSATION_SELECTOR).forEach((el) => {
-            const m = (el.textContent || '').match(HIDDEN_TIMELINE_COUNT_RE);
+        for (const scope of hiddenConversationScopes()) {
+            const m = (scope.textContent || '').match(HIDDEN_TIMELINE_COUNT_RE);
             if (m) total += parseInt(m[1], 10);
-        });
-        document.querySelectorAll(AJAX_PAGINATION_BTN_SELECTOR).forEach((b) => {
-            if (b.closest(HIDDEN_CONVERSATION_SELECTOR)) return; // form pass above already counted wrapped buttons
-            const m = b.textContent.match(HIDDEN_TIMELINE_COUNT_RE);
-            if (m) total += parseInt(m[1], 10);
-        });
+        }
         return total;
+    }
+
+    // Each control that announces hidden timeline items: the pagination forms, then the buttons
+    // outside them (AJAX_PAGINATION_BTN_SELECTOR also matches the buttons a form already covers).
+    function hiddenConversationScopes(root = document) {
+        return [
+            ...root.querySelectorAll(HIDDEN_CONVERSATION_SELECTOR),
+            ...[...root.querySelectorAll(AJAX_PAGINATION_BTN_SELECTOR)].filter(
+                (button) => !button.closest(HIDDEN_CONVERSATION_SELECTOR),
+            ),
+        ];
     }
 
     function getRevealAllState() {
@@ -2832,13 +2838,7 @@
 
     function getMineHiddenConversationCount(commentAuthors, mineCommentIds, root = document) {
         let total = 0;
-        const scopes = [
-            ...root.querySelectorAll(HIDDEN_CONVERSATION_SELECTOR),
-            ...[...root.querySelectorAll(AJAX_PAGINATION_BTN_SELECTOR)].filter(
-                (button) => !button.closest(HIDDEN_CONVERSATION_SELECTOR),
-            ),
-        ];
-        for (const scope of scopes) {
+        for (const scope of hiddenConversationScopes(root)) {
             if (!hiddenCommentScopeMayContainMine(scope, commentAuthors, mineCommentIds)) continue;
             const match = String(scope.textContent || '').match(HIDDEN_TIMELINE_COUNT_RE);
             total += match ? parseInt(match[1], 10) : 1;
