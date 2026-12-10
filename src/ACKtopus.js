@@ -10943,9 +10943,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         }
 
         if (!line) {
-            const inlineMarkerCell = container.closest(
-                'td[data-line-number], td.diff-text-cell, td[class*="diffTextCell__"]',
-            );
+            const inlineMarkerCell = container.closest(`td[data-line-number], ${REACT_DIFF_TEXT_CELL_SELECTOR}`);
             const markerRow = inlineMarkerCell?.closest('tr');
             if (markerRow) {
                 const nums = [...markerRow.querySelectorAll('[data-line-number]')]
@@ -11082,7 +11080,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     function getCommentCodeContext(container, threadRoot = null, loc = null) {
         const commentRow = container.closest('tr.inline-comments, tr.js-inline-comments-container');
         const inlineMarkerRow = !commentRow
-            ? container.closest('[data-inline-markers="true"], td.diff-text-cell, td[class*="diffTextCell__"]')?.closest('tr') ||
+            ? container.closest(`[data-inline-markers="true"], ${REACT_DIFF_TEXT_CELL_SELECTOR}`)?.closest('tr') ||
               null
             : null;
         const threadEl = threadRoot || getCommentThreadRoot(container) || container;
