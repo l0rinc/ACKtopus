@@ -16499,11 +16499,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (direct) return direct;
 
         // Conversation tab review threads: header link has file path as text.
-        const threadRoot =
-            form?.closest?.(
-                '.js-line-comments, [data-testid="review-thread"], .review-thread-component, .inline-comments, ' +
-                    'details[data-resolved], .js-resolvable-timeline-thread-container',
-            ) || form;
+        const threadRoot = getCommentThreadRoot(form) || form;
 
         const overviewPath = overviewThreadLocation(threadRoot)?.file;
         if (overviewPath) return overviewPath;
@@ -26767,10 +26763,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         try {
             const page = parsePageContext();
             const ctx = await fetchPRContext(page);
-            const threadRoot = container.closest(
-                '.js-line-comments, [data-testid="review-thread"], .review-thread-component, ' +
-                    '.inline-comments, .js-resolvable-timeline-thread-container, details[data-resolved]',
-            );
+            const threadRoot = getCommentThreadRoot(container);
             const threadContext = threadRoot
                 ? buildSelectionThreadContextFromRoot({ threadRoot, targetBodyEl: bodyEl })
                 : '';
@@ -29253,10 +29246,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         if (container) {
             const targetBodyEl =
                 rootEl?.closest?.(MARKDOWN_BODY_SELECTOR) || container.querySelector?.(MARKDOWN_BODY_SELECTOR);
-            const threadRoot = container.closest(
-                '.js-line-comments, [data-testid="review-thread"], .review-thread-component, ' +
-                    '.inline-comments, .js-resolvable-timeline-thread-container, details[data-resolved]',
-            );
+            const threadRoot = getCommentThreadRoot(container);
             if (threadRoot && targetBodyEl) {
                 threadText = buildSelectionThreadContextFromRoot({ threadRoot, targetBodyEl });
             }
