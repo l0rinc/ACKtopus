@@ -16698,8 +16698,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         );
     }
 
-    function getReplyActionContainers(root = document) {
-        const containers = new Set(getReplyReviewForms(root));
+    function getReplyActionContainers(root = document, replyForms = getReplyReviewForms(root)) {
+        const containers = new Set(replyForms);
 
         for (const btn of root.querySelectorAll?.('button[name="comment_and_close"], button') || []) {
             const label = buttonBaseLabel(btn);
@@ -16841,7 +16841,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     function addStartReviewButtons(root = document) {
         if (!isPRPage()) return;
         const replyForms = getReplyReviewForms(root);
-        if (!replyForms.length && !getReplyActionContainers(root).length) return;
+        if (!replyForms.length && !getReplyActionContainers(root, replyForms).length) return;
 
         const pendingReviewActive =
             _ackPendingReviewActive ||
