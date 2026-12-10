@@ -1193,6 +1193,12 @@
         _ackLifetime?.timers?.delete(id);
     }
 
+    // Whether a timer from ackSetTimeout is still waiting. A lifetime abort drops
+    // timers without telling the caller that holds the id.
+    function ackTimeoutPending(id) {
+        return !!id && ensureAckLifetime('timeout').timers.has(id);
+    }
+
     function ackRaf(fn) {
         const lt = ensureAckLifetime('raf');
         const id = requestAnimationFrame((t) => {
@@ -22617,7 +22623,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                   : root?.parentElement || document;
         if (target !== document && target.tagName !== 'TEXTAREA' && !target.querySelector?.('textarea')) return;
         _fastCommitPrefillRoots.add(target);
-        if (_fastCommitPrefillTimer && ensureAckLifetime('commit-prefill').timers.has(_fastCommitPrefillTimer)) return;
+        if (ackTimeoutPending(_fastCommitPrefillTimer)) return;
         _fastCommitPrefillTimer = ackSetTimeout(() => {
             _fastCommitPrefillTimer = null;
             const roots = [..._fastCommitPrefillRoots];
@@ -27904,7 +27910,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
     let _outOfViewMenuCloseTimer = null;
     function scheduleCloseOutOfViewMenus() {
         if (_ackTesting) return;
-        if (_outOfViewMenuCloseTimer && ensureAckLifetime('menu-closer').timers.has(_outOfViewMenuCloseTimer)) return;
+        if (ackTimeoutPending(_outOfViewMenuCloseTimer)) return;
         _outOfViewMenuCloseTimer = ackSetTimeout(() => {
             _outOfViewMenuCloseTimer = null;
             closeOutOfViewMenus();
@@ -31727,7 +31733,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
     }
 
     function schedulePendingCommitSearchJump(reason = 'commit-search-jump', attempt = 0) {
-        if (commitSearchJumpTimer && ensureAckLifetime('commit-search-jump').timers.has(commitSearchJumpTimer)) return;
+        if (ackTimeoutPending(commitSearchJumpTimer)) return;
         commitSearchJumpTimer = ackSetTimeout(() => {
             commitSearchJumpTimer = null;
             runPendingCommitSearchJump(reason, attempt);
