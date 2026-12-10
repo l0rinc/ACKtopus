@@ -10810,6 +10810,11 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return container?.closest?.(COMMENT_THREAD_SELECTOR) || null;
     }
 
+    // Prefers the nearest comment container over the wider timeline wrappers.
+    function closestCommentContainer(el) {
+        return el?.closest?.(COMMENT_CONTAINER_SELECTOR) || el?.closest?.(WIDE_COMMENT_CONTAINER_SELECTOR) || null;
+    }
+
     function getCommentThreadId(container, threadRoot = null) {
         const threadEl = threadRoot || getCommentThreadRoot(container);
         const markerId = container?.closest?.('[data-marker-id]')?.getAttribute?.('data-marker-id') || '';
@@ -17933,10 +17938,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     function gatherCommentContext(container) {
-        const root =
-            container?.closest?.(COMMENT_CONTAINER_SELECTOR) ||
-            container?.closest?.(WIDE_COMMENT_CONTAINER_SELECTOR) ||
-            container;
+        const root = closestCommentContainer(container) || container;
         if (!root) return '';
 
         const body = root.querySelector(MARKDOWN_BODY_SELECTOR);
@@ -17964,8 +17966,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         for (const bodyEl of threadRoot.querySelectorAll(MARKDOWN_BODY_SELECTOR)) {
             const text = renderBodyMarkdown(bodyEl);
             if (!text || /^nothing to preview$/i.test(text)) continue;
-            const commentContainer =
-                bodyEl.closest(COMMENT_CONTAINER_SELECTOR) || bodyEl.closest(WIDE_COMMENT_CONTAINER_SELECTOR) || root;
+            const commentContainer = closestCommentContainer(bodyEl) || root;
             const commentPermalinkEl = getCommentPermalinkEl(commentContainer);
             const commentHref = commentPermalinkEl?.getAttribute?.('href') || '';
             const commentPermalink = commentHref ? new URL(commentHref, location.href).href : '';
@@ -23588,10 +23589,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     function postEditRefreshLocator(container) {
         if (container?.closest?.(OVERVIEW_DESCRIPTION_SELECTOR)) return { overviewDescription: true };
-        const root =
-            container?.closest?.(COMMENT_CONTAINER_SELECTOR) ||
-            container?.closest?.(WIDE_COMMENT_CONTAINER_SELECTOR) ||
-            container;
+        const root = closestCommentContainer(container) || container;
         if (!root) return null;
         if (root.matches?.('[data-testid="issue-body"]')) return { issueBody: true };
         const identityEl = qsa(
@@ -24849,7 +24847,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (ta) return ta;
         const active = document.activeElement;
         if (active?.matches?.('textarea') && isVisible(active)) {
-            const activeRoot = active.closest?.(COMMENT_CONTAINER_SELECTOR) || active.closest?.(WIDE_COMMENT_CONTAINER_SELECTOR);
+            const activeRoot = closestCommentContainer(active);
             if (roots.includes(activeRoot) || roots.some((root) => root.contains?.(active))) {
                 return active;
             }
@@ -25047,11 +25045,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     function activateEditFormForFragment(frag, container) {
         const form = frag?.closest?.('form.js-comment-update, form[action]');
         if (!form?.isConnected) return null;
-        const scope =
-            form.closest(COMMENT_CONTAINER_SELECTOR) ||
-            form.closest(WIDE_COMMENT_CONTAINER_SELECTOR) ||
-            form.closest('[data-testid="issue-body"]') ||
-            container;
+        const scope = closestCommentContainer(form) || form.closest('[data-testid="issue-body"]') || container;
         const hadEditingClass = !!scope?.classList?.contains('is-comment-editing');
         const hadHidden = form.hasAttribute('hidden');
         const formStyle = {
@@ -25595,11 +25589,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     function isOwnReactionTrigger(trigger) {
         const login = getCurrentGitHubLogin();
         if (!login || !trigger) return false;
-        const container =
-            trigger.closest?.(COMMENT_CONTAINER_SELECTOR) ||
-            trigger.closest?.(WIDE_COMMENT_CONTAINER_SELECTOR) ||
-            null;
-        if (container?.classList?.contains('current-user')) return true;
+        if (closestCommentContainer(trigger)?.classList?.contains('current-user')) return true;
         const author = getCommentAuthor(trigger);
         return !!author && author.toLowerCase() === login.toLowerCase();
     }
@@ -26923,8 +26913,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const seen = new Set();
         for (const bodyEl of qsa(document, MARKDOWN_BODY_SELECTOR)) {
             if (!bodyEl || bodyEl.closest('form')) continue;
-            const container =
-                bodyEl.closest(COMMENT_CONTAINER_SELECTOR) || bodyEl.closest(WIDE_COMMENT_CONTAINER_SELECTOR);
+            const container = closestCommentContainer(bodyEl);
             if (!container) continue;
             const permalink = getCommentPermalink(container);
             // The PR description permalink (#issue-N) is context, not a reply.
@@ -27078,21 +27067,13 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
     function getSuggestedReplyTarget(ta, selectedContainer = null) {
         const form = ta?.closest?.('form') || null;
         const replyToId = form?.querySelector?.(REVIEW_REPLY_TO_INPUT_SELECTOR)?.value || '';
-        const explicitContainer =
-            selectedContainer?.closest?.(COMMENT_CONTAINER_SELECTOR) ||
-            selectedContainer?.closest?.(WIDE_COMMENT_CONTAINER_SELECTOR) ||
-            selectedContainer ||
-            null;
+        const explicitContainer = closestCommentContainer(selectedContainer) || selectedContainer || null;
         const threadRoot = getCommentThreadRoot(explicitContainer) || getCommentThreadRoot(ta);
         const bodies = [...(threadRoot?.querySelectorAll?.(MARKDOWN_BODY_SELECTOR) || [])].filter(
             (body) => !form?.contains(body),
         );
         const targetBody = bodies[bodies.length - 1] || null;
-        const targetContainer =
-            explicitContainer ||
-            targetBody?.closest?.(COMMENT_CONTAINER_SELECTOR) ||
-            targetBody?.closest?.(WIDE_COMMENT_CONTAINER_SELECTOR) ||
-            null;
+        const targetContainer = explicitContainer || closestCommentContainer(targetBody);
         const locationInfo = targetContainer
             ? getCommentLocationInfo(targetContainer, threadRoot)
             : { file: '', line: '', commitSha: '' };
