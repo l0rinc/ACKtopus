@@ -22439,7 +22439,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 pendingMutationRoots.add(n);
                 scheduleFastEditorAffordancesForMutation(n);
                 scheduleFastCommitPrefill(n);
-                if (mutationRootMayNeedDocInjectors(n)) pendingMutationDocRefreshNeeded = true;
+                if (!pendingMutationDocRefreshNeeded && mutationRootMayNeedDocInjectors(n)) pendingMutationDocRefreshNeeded = true;
             }
             for (const n of m.removedNodes) {
                 if (n.nodeType !== 1 || isAckOwnedMutationRoot(n)) continue;
