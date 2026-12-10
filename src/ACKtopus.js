@@ -16142,9 +16142,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (isVisible(el)) roots.push(el);
         };
 
+        // The selector also covers open popovers and open dialogs.
         querySelectorAllSafe(document, NATIVE_DIALOG_ROOT_SELECTOR).forEach(push);
-        querySelectorAllSafe(document, ':popover-open').forEach(push);
-        querySelectorAllSafe(document, 'dialog[open], modal-dialog[open], details-dialog[open]').forEach(push);
 
         const controlSelector =
             'textarea#pull_request_review_body, textarea[name="pull_request_review[body]"], [data-testid="review-body"] textarea, ' +
