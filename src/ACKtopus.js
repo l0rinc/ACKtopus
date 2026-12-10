@@ -10206,7 +10206,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             if (prTitle) parts.push(`${isIssuePage() ? 'Issue' : 'PR'} Title: ${prTitle}`);
 
             const prBodyEl = findPRDescriptionBody();
-            const prBody = prBodyEl ? (renderBodyMarkdown(prBodyEl) || textWithoutAcktopusDecorations(prBodyEl).trim()) : '';
+            const prBody = prBodyEl ? (renderBodyMarkdown(prBodyEl) || textWithoutAcktopusDecorations(prBodyEl)) : '';
             if (prBody) parts.push(`${isIssuePage() ? 'Issue' : 'PR'} Description:\n${prBody.slice(0, 5000)}`);
 
             // Commits from page
@@ -10221,10 +10221,10 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             const titleEl = document.querySelector(
                 '.commit-title, [data-testid="commit-title"], .bgColor-inset h2, main h2',
             );
-            const commitTitle = titleEl ? textWithoutAcktopusDecorations(titleEl).trim() : '';
+            const commitTitle = textWithoutAcktopusDecorations(titleEl);
             if (commitTitle) parts.push(`Commit Title: ${commitTitle}`);
             const descEl = document.querySelector('.commit-desc, [data-testid="commit-description"], .commit-message pre');
-            const commitDesc = descEl ? textWithoutAcktopusDecorations(descEl).trim() : '';
+            const commitDesc = textWithoutAcktopusDecorations(descEl);
             if (commitDesc) parts.push(`Commit Message:\n${commitDesc.slice(0, 5000)}`);
         }
 
@@ -10272,11 +10272,11 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             : cell.querySelector?.('code.diff-text, .blob-code-inner, [data-testid="diff-line-content"], [class*="blobCode"]');
         const source = directCode || cell;
         if (!source.querySelector?.('[data-inline-markers="true"], .ack-jev-badges, .ack-jev-line-priority, .ack-jev-description-priority, .ack-diff-explain-btn, [data-ack-decoration]')) {
-            return textWithoutAcktopusDecorations(source).trim();
+            return textWithoutAcktopusDecorations(source);
         }
         const clone = source.cloneNode(true);
         clone.querySelectorAll?.('[data-inline-markers="true"]').forEach((el) => el.remove());
-        return textWithoutAcktopusDecorations(clone).trim();
+        return textWithoutAcktopusDecorations(clone);
     }
 
     function gatherPageIndex() {
@@ -10295,7 +10295,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             if (!body || seenBodies.has(body)) return;
             if (onPR && body.closest(PR_DESCRIPTION_ROOT_SELECTOR)) return;
             seenBodies.add(body);
-            const text = textWithoutAcktopusDecorations(body).trim();
+            const text = textWithoutAcktopusDecorations(body);
             if (!text || text.length < 5 || /^nothing to preview$/i.test(text)) return;
             const author = getCommentAuthor(body) || '?';
             const threadRoot = getCommentThreadRoot(container);
@@ -11118,7 +11118,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                 .map((el) => el.getAttribute('data-line-number') || '')
                 .filter(Boolean);
             const previewLineEl = row.querySelector(PREVIEW_LINE_NUMBER_SELECTOR);
-            const previewLine = previewLineEl ? textWithoutAcktopusDecorations(previewLineEl).trim() : '';
+            const previewLine = textWithoutAcktopusDecorations(previewLineEl);
             return nums[nums.length - 1] || row.getAttribute?.('data-line-number') || (/^\d+$/.test(previewLine) ? previewLine : '');
         };
 
@@ -12120,7 +12120,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             } catch (_) {
                 prTitle = getPRTitle();
                 const bodyEl = findPRDescriptionBody(); // classic PR pages
-                description = bodyEl ? (renderBodyMarkdown(bodyEl) || textWithoutAcktopusDecorations(bodyEl).trim()) : '';
+                description = bodyEl ? (renderBodyMarkdown(bodyEl) || textWithoutAcktopusDecorations(bodyEl)) : '';
             }
         }
 
@@ -12141,7 +12141,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             const titleEl = document.querySelector(
                 '.commit-title, [data-testid="commit-title"], .bgColor-inset h2, .tmp-p-3 h2',
             );
-            commitSummary = titleEl ? textWithoutAcktopusDecorations(titleEl).trim() : '';
+            commitSummary = textWithoutAcktopusDecorations(titleEl);
         }
 
         const meta = pr ? [`* PR: ${prUrl}`] : [`* Repository: https://github.com/${ctx.owner}/${ctx.repo}`];
@@ -14239,17 +14239,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const commitLink = el.getAttribute('data-commit-link') || '';
             const sha = commitLink.match(/\/(?:commits?|changes)\/([0-9a-f]{7,40})/)?.[1];
             const titleLink = el.querySelector('[data-listview-item-title-container] a, a.color-fg-default');
-            const msg =
-                (titleLink ? textWithoutAcktopusDecorations(titleLink).trim() : '') ||
-                titleLink?.getAttribute('title') ||
-                '';
+            const msg = textWithoutAcktopusDecorations(titleLink) || titleLink?.getAttribute('title') || '';
             if (sha) commits.push({ sha, msg, el });
         });
         if (commits.length === 0) {
             document.querySelectorAll('[data-testid="timeline-commit-row"]').forEach((el) => {
                 const link = el.querySelector('a[aria-label^="Commit:"], a[href*="/commit/"], a[href*="/commits/"], a[href*="/changes/"]');
                 const sha = link?.getAttribute('href')?.match(/\/(?:commits?|changes)\/([0-9a-f]{7,40})/)?.[1];
-                if (sha) commits.push({ sha, msg: textWithoutAcktopusDecorations(link).trim(), el });
+                if (sha) commits.push({ sha, msg: textWithoutAcktopusDecorations(link), el });
             });
         }
         // Classic UI fallback
@@ -14258,7 +14255,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 const link = el.querySelector('a[href*="/commits/"], a[href*="/changes/"], a.markdown-title');
                 if (!link) return;
                 const sha = link.href.match(/\/(?:commits?|changes)\/([0-9a-f]{7,40})/)?.[1];
-                const msg = textWithoutAcktopusDecorations(link).trim();
+                const msg = textWithoutAcktopusDecorations(link);
                 if (sha) commits.push({ sha, msg, el });
             });
         }
@@ -14268,7 +14265,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 if (!link) return;
                 const sha = link.href.match(/\/(?:commits?|changes)\/([0-9a-f]{7,40})/)?.[1];
                 const titleEl = el.querySelector('.markdown-title, .commit-title') || link;
-                const msg = textWithoutAcktopusDecorations(titleEl).trim();
+                const msg = textWithoutAcktopusDecorations(titleEl);
                 if (sha) commits.push({ sha, msg, el });
             });
         }
@@ -15307,7 +15304,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         const threadParts = [];
                         for (const sib of siblings) {
                             const sibAuthor = getCommentAuthor(sib) || '?';
-                            const sibText = textWithoutAcktopusDecorations(sib).trim();
+                            const sibText = textWithoutAcktopusDecorations(sib);
                             if (sibText) threadParts.push(`${sibAuthor}: ${sibText}`);
                         }
                         if (threadParts.length) {
@@ -21255,7 +21252,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     function jevCommitMessageRenderedText(view) {
-        return view?.blocks?.map((block) => textWithoutAcktopusDecorations(block).trim())
+        return view?.blocks?.map((block) => textWithoutAcktopusDecorations(block))
             .filter(Boolean).join('\n\n') || '';
     }
 
@@ -22876,7 +22873,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 }
             }
             const commentText = bodyEl
-                ? renderBodyMarkdown(bodyEl) || textWithoutAcktopusDecorations(bodyEl).trim()
+                ? renderBodyMarkdown(bodyEl) || textWithoutAcktopusDecorations(bodyEl)
                 : '';
             if (!commentText) {
                 console.warn('ACKtopus: explainComment -- no comment text found in container', container);
@@ -22956,7 +22953,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         const parts = [];
                         for (const sib of siblings) {
                             const sibAuthor = getCommentAuthor(sib) || '?';
-                            const sibText = renderBodyMarkdown(sib) || textWithoutAcktopusDecorations(sib).trim();
+                            const sibText = renderBodyMarkdown(sib) || textWithoutAcktopusDecorations(sib);
                             if (!sibText) continue;
                             const isTarget = sib === bodyEl;
                             parts.push(
@@ -23829,7 +23826,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         let bestLen = 0;
         for (const el of candidates) {
             if (el.closest?.('.ack-pr-title-proofread, .ack-github-review-options')) continue;
-            const t = textWithoutAcktopusDecorations(el).trim();
+            const t = textWithoutAcktopusDecorations(el);
             if (!t) continue;
             if (/^#\d+$/.test(t)) continue; // PR or issue number
             if (t.length > bestLen) {
@@ -29009,9 +29006,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             }
         }
         if (!lineEl) lineEl = row?.querySelector(PREVIEW_LINE_NUMBER_SELECTOR) || null;
-        const renderedLineNum = lineEl?.matches(PREVIEW_LINE_NUMBER_SELECTOR)
-            ? textWithoutAcktopusDecorations(lineEl).trim()
-            : '';
+        const renderedLineNum = lineEl?.matches(PREVIEW_LINE_NUMBER_SELECTOR) ? textWithoutAcktopusDecorations(lineEl) : '';
         const lineNum = lineEl?.getAttribute?.('data-line-number') || (/^\d+$/.test(renderedLineNum) ? renderedLineNum : '');
         const anchorId = lineEl?.id || '';
         // React diff cells carry no id; their R/L side lives in data-line-anchor (preferred:
