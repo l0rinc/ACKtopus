@@ -28953,7 +28953,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         return raw;
     }
 
-    function buildDiffSelectionOneLinerRequest(ctx, provider) {
+    function buildDiffSelectionOneLinerRequest(ctx) {
         const selected = String(ctx.text || '').trim().replace(/\r\n/g, '\n');
         const parent = String(ctx.parentText || '').trim().replace(/\r\n/g, '\n');
         const selectedExcerpt = selected.length > 2000 ? `${selected.slice(0, 2000)}\n[selection clipped]` : selected;
@@ -29013,7 +29013,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             _diffSelectionOneLinerTimer = null;
             if (!isCurrent()) return;
             try {
-                const { system, user } = buildDiffSelectionOneLinerRequest(ctx, provider);
+                const { system, user } = buildDiffSelectionOneLinerRequest(ctx);
                 const raw = await callLLM(provider, system, user, {
                     maxTokens: 100,
                     requestLabel: 'selection-quick-summary',
@@ -49966,7 +49966,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             startLabel: 'R42',
             pr: null,
         };
-        const { system, user } = buildDiffSelectionOneLinerRequest(ctx, 'openai');
+        const { system, user } = buildDiffSelectionOneLinerRequest(ctx);
         ackAssert(system.includes('what the selection does and how it contributes'),
             'asks for the selection role in its work unit, not a paraphrase');
         ackAssert(user.includes('Commit aaaaaaaa | src/example.cpp | R42'), 'includes selection location');
@@ -49974,7 +49974,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(user.includes('Thread context:'), 'includes reply thread');
         ackAssert(user.includes('Nearby lines:'), 'includes neighboring diff lines');
         ackAssert(user.endsWith('Selection:\nselected phrase'), 'places exact selection last');
-        const large = buildDiffSelectionOneLinerRequest({ ...ctx, text: 'selected phrase '.repeat(500) }, 'openai');
+        const large = buildDiffSelectionOneLinerRequest({ ...ctx, text: 'selected phrase '.repeat(500) });
         ackAssert(large.user.length < 8000, 'keeps automatic request bounded');
         ackAssert(large.user.includes('[selection clipped]'), 'large selection is explicitly marked incomplete');
     });
@@ -49999,7 +49999,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             GM_setValue(providerKeyStorageKey('claude'), 'test-key');
             GM_setValue('llm_cache_enabled', true);
             const ctx = { text: 'selected phrase', parentText: '', pr: null };
-            const { system, user } = buildDiffSelectionOneLinerRequest(ctx, 'claude');
+            const { system, user } = buildDiffSelectionOneLinerRequest(ctx);
             GM_setValue(buildPromptCacheKey('claude', LLM_MODELS.claude, system, user, '', 100), 'Purpose from cache');
             _diffSelectionOneLinerEl = output;
             _diffSelectionCtxKey = 'test-selection';
