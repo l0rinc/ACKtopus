@@ -10765,6 +10765,13 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return el?.closest?.(COMMENT_CONTAINER_SELECTOR) || el?.closest?.(WIDE_COMMENT_CONTAINER_SELECTOR) || null;
     }
 
+    // The comment bodies under root, without bodies nested in another body and without comment previews.
+    function topLevelCommentBodies(root) {
+        return [...root.querySelectorAll(MARKDOWN_BODY_SELECTOR)].filter(
+            (body) => !body.parentElement?.closest(MARKDOWN_BODY_SELECTOR) && !body.closest('.js-preview-body'),
+        );
+    }
+
     function getCommentThreadId(container, threadRoot = null) {
         const threadEl = threadRoot || getCommentThreadRoot(container);
         const markerId = container?.closest?.('[data-marker-id]')?.getAttribute?.('data-marker-id') || '';
@@ -15278,11 +15285,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     '.js-discussion, .js-line-comments, [data-testid="review-thread"], .review-thread-component, .inline-comments',
                 );
                 if (threadRoot) {
-                    const siblings = [...threadRoot.querySelectorAll(MARKDOWN_BODY_SELECTOR)].filter(
-                        (sib) =>
-                            !sib.parentElement?.closest?.(MARKDOWN_BODY_SELECTOR) &&
-                            !sib.closest?.('.js-preview-body'),
-                    );
+                    const siblings = topLevelCommentBodies(threadRoot);
                     if (siblings.length > 1) {
                         const threadParts = [];
                         for (const sib of siblings) {
@@ -22849,9 +22852,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
         try {
             // Extract comment text -- widen search if not found in container
-            let bodyEl = [...container.querySelectorAll(MARKDOWN_BODY_SELECTOR)].find(
-                (el) => !el.parentElement?.closest?.(MARKDOWN_BODY_SELECTOR) && !el.closest?.('.js-preview-body'),
-            );
+            let bodyEl = topLevelCommentBodies(container)[0];
             if (!bodyEl) {
                 // Files Changed view: body may be sibling or in parent container
                 const parent = container.parentElement?.closest(
@@ -22945,10 +22946,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 // Gather thread context (other comments in same thread)
                 let threadContext = '';
                 if (threadRoot) {
-                    const siblings = [...threadRoot.querySelectorAll(MARKDOWN_BODY_SELECTOR)].filter(
-                        (sib) =>
-                            !sib.parentElement?.closest?.(MARKDOWN_BODY_SELECTOR) && !sib.closest?.('.js-preview-body'),
-                    );
+                    const siblings = topLevelCommentBodies(threadRoot);
                     if (siblings.length > 1) {
                         const parts = [];
                         for (const sib of siblings) {
@@ -27641,11 +27639,8 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         };
         // Start from markdown bodies and walk up to the container — avoids
         // thread-level containers stealing individual comment bodies.
-        const bodies = document.querySelectorAll(MARKDOWN_BODY_SELECTOR);
         let order = 0;
-        for (const body of bodies) {
-            if (body.parentElement?.closest?.(MARKDOWN_BODY_SELECTOR)) continue;
-            if (body.closest?.('.js-preview-body')) continue;
+        for (const body of topLevelCommentBodies(document)) {
             const bodyText = (body.innerText || body.textContent || '').trim();
             if (bodyText.length < 3 || /^nothing to preview$/i.test(bodyText)) continue;
 
@@ -28919,9 +28914,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
 
     function buildSelectionThreadContextFromRoot({ threadRoot, targetBodyEl }) {
         if (!threadRoot) return '';
-        const bodies = Array.from(threadRoot.querySelectorAll(MARKDOWN_BODY_SELECTOR)).filter(
-            (el) => !el.parentElement?.closest?.(MARKDOWN_BODY_SELECTOR) && !el.closest?.('.js-preview-body'),
-        );
+        const bodies = topLevelCommentBodies(threadRoot);
         if (bodies.length <= 1) return '';
 
         const clean = (s) =>
