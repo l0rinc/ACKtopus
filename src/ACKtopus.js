@@ -9274,20 +9274,17 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                             reject(new Error(`OpenAI Image: invalid JSON response: ${r.responseText.slice(0, 100)}`));
                             return;
                         }
-                        const imagePayload = extractOpenAIImagePayload(data);
-                        const b64 = imagePayload.b64;
+                        const { b64, usage, outputFormat, revisedPrompt } = extractOpenAIImagePayload(data);
                         if (!b64) {
                             reject(new Error('OpenAI Image: response did not include image data'));
                             return;
                         }
-                        const usage = imagePayload.usage || {};
                         if (usage.input_tokens || usage.output_tokens)
                             addUsage('openai', usage.input_tokens, usage.output_tokens, OPENAI_IMAGE_MODEL);
-                        const outputFormat = imagePayload.outputFormat || OPENAI_IMAGE_FORMAT;
                         resolve({
                             b64,
                             mimeType: imageFormatToMimeType(outputFormat),
-                            revisedPrompt: imagePayload.revisedPrompt || '',
+                            revisedPrompt,
                             model: OPENAI_IMAGE_MODEL,
                             size: OPENAI_IMAGE_SIZE,
                             quality: OPENAI_IMAGE_QUALITY,
