@@ -27600,9 +27600,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
     // First click jumps to the newest comment; subsequent clicks go older.
     // Opens collapsed threads/details as needed before scrolling.
 
-    let commentNavEntries = [];
     let commentNavIdx = -1;
-    let compareFileNavEntries = [];
     let compareFileNavIdx = -1;
 
     function gatherCommentElements() {
@@ -27717,7 +27715,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
 
     function navigateComment(dir) {
         // Rebuild list each time (DOM may have changed from expanding hidden items)
-        commentNavEntries = gatherCommentElements();
+        const commentNavEntries = gatherCommentElements();
         if (commentNavEntries.length === 0) return;
 
         if (commentNavIdx < 0) {
@@ -27738,7 +27736,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
 
     function resetCommentNav() {
         commentNavIdx = -1;
-        commentNavEntries = [];
     }
 
     function gatherCompareFileElements() {
@@ -27762,7 +27759,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
     }
 
     function navigateCompareFile(dir) {
-        compareFileNavEntries = gatherCompareFileElements();
+        const compareFileNavEntries = gatherCompareFileElements();
         if (compareFileNavEntries.length === 0) return;
 
         if (compareFileNavIdx < 0) {
@@ -27780,7 +27777,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
 
     function resetCompareFileNav() {
         compareFileNavIdx = -1;
-        compareFileNavEntries = [];
     }
 
     function navigatePrimaryReviewTarget(dir) {
