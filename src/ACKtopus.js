@@ -32581,30 +32581,25 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             '[class*="commentBoxContainer__"] textarea',
             '[data-testid="markdown-editor"] textarea',
         ];
-        const checked = new Set();
-        for (const sel of selectors) {
-            for (const ta of document.querySelectorAll(sel)) {
-                if (checked.has(ta)) continue;
-                checked.add(ta);
-                // Skip hidden textareas (React cancelled state leaves them in DOM)
-                if (ta.offsetParent === null) continue;
-                // Skip ACKtopus's own dialogs and panels
-                if (ta.closest(ACK_OVERLAY_SELECTOR)) continue;
-                // Skip textareas inside edit-mode containers -- those are
-                // pre-filled with the original comment text, not new input.
-                if (
-                    ta.closest(
-                        '.is-comment-editing, .js-comment-update, form.js-issue-update, [data-testid="edit-comment-form"]',
-                    )
-                ) {
-                    continue;
-                }
-                const editScope = ta.closest(
-                    'fieldset, [class*="commentBoxContainer__"], [class*="ReviewThreadWrapper__"], [data-testid="markdown-editor"]',
-                );
-                if (editScope && findVisibleEditTextarea([editScope]) === ta) continue;
-                if (ta.value.trim()) return true;
+        for (const ta of document.querySelectorAll(selectors.join(', '))) {
+            // Skip hidden textareas (React cancelled state leaves them in DOM)
+            if (ta.offsetParent === null) continue;
+            // Skip ACKtopus's own dialogs and panels
+            if (ta.closest(ACK_OVERLAY_SELECTOR)) continue;
+            // Skip textareas inside edit-mode containers -- those are
+            // pre-filled with the original comment text, not new input.
+            if (
+                ta.closest(
+                    '.is-comment-editing, .js-comment-update, form.js-issue-update, [data-testid="edit-comment-form"]',
+                )
+            ) {
+                continue;
             }
+            const editScope = ta.closest(
+                'fieldset, [class*="commentBoxContainer__"], [class*="ReviewThreadWrapper__"], [data-testid="markdown-editor"]',
+            );
+            if (editScope && findVisibleEditTextarea([editScope]) === ta) continue;
+            if (ta.value.trim()) return true;
         }
         return false;
     }
