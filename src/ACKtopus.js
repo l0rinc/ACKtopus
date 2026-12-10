@@ -23111,15 +23111,12 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     let _postEditRefreshGeneration = 0;
     let _postEditRefreshTimers = [];
     let _quickActionsSoftRescanTimer = null;
-    let _quickActionsSoftRescanGen = 0;
 
     function scheduleQuickActionsSoftRescan(delayMs = 180, resolveRoot = null) {
         if (_ackTesting) return;
-        _quickActionsSoftRescanGen++;
-        const gen = _quickActionsSoftRescanGen;
+        // A newer request replaces the pending one.
         if (_quickActionsSoftRescanTimer) ackClearTimeout(_quickActionsSoftRescanTimer);
         _quickActionsSoftRescanTimer = ackSetTimeout(() => {
-            if (gen !== _quickActionsSoftRescanGen) return;
             _quickActionsSoftRescanTimer = null;
             const root = typeof resolveRoot === 'function' ? resolveRoot() : document;
             if (root) addQuickCommentActions(root);
@@ -23577,7 +23574,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         _postEditRefreshTimers = [];
         const gen = _postEditRefreshGeneration;
         const refresh = (allowDocumentFallback = false) => {
-            if (gen !== _postEditRefreshGeneration) return;
             scheduleAckBackgroundWork(
                 `post-edit-refresh-${gen}`,
                 ({ isCanceled }) => {
