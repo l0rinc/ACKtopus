@@ -12265,10 +12265,10 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         });
     }
 
-    function truncateMiddle(text, maxChars) {
+    function truncateMiddle(text, maxChars, headRatio = 0.65) {
         const s = String(text || '');
         if (s.length <= maxChars) return s;
-        const head = Math.floor(maxChars * 0.65);
+        const head = Math.floor(maxChars * headRatio);
         const tail = maxChars - head;
         return s.slice(0, head) + `\n\n...[TRUNCATED ${s.length - maxChars} chars]...\n\n` + s.slice(-tail);
     }
@@ -28400,11 +28400,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
     }
 
     function clampLLMContext(text, maxChars = 320000) {
-        const raw = String(text || '');
-        if (raw.length <= maxChars) return raw;
-        const headLen = Math.floor(maxChars * 0.7);
-        const tailLen = maxChars - headLen;
-        return `${raw.slice(0, headLen)}\n\n...[TRUNCATED ${raw.length - maxChars} chars]...\n\n${raw.slice(-tailLen)}`;
+        return truncateMiddle(text, maxChars, 0.7);
     }
 
     function parseLLMJsonObject(raw) {
