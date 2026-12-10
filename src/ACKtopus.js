@@ -25682,16 +25682,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         return out;
     }
 
-    const REACTION_EMOJI_BY_CONTENT = Object.freeze({
-        '+1': '👍',
-        '-1': '👎',
-        laugh: '😄',
-        hooray: '🎉',
-        confused: '😕',
-        heart: '❤',
-        rocket: '🚀',
-        eyes: '👀',
-    });
+    const REACTION_EMOJI_BY_CONTENT = Object.freeze(
+        Object.fromEntries(Object.entries(REACTION_CONTENT_BY_EMOJI).map(([emoji, content]) => [content, emoji])),
+    );
 
     // Find the reaction option button inside an open popup/menu
     function findReactionOptionInPopup(trigger, content) {
