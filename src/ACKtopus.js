@@ -17225,11 +17225,10 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         (item.title || '').toLowerCase().includes(lowerFilter),
                 );
 
-            if (filtered.length === 0 && q.length > 0 && lowerFilter) {
-                // No matches in queue but we have items -- skip empty msg (search results will show)
-            } else if (filtered.length === 0) {
+            // A filter without matches shows nothing here; the search results below take over.
+            if (q.length === 0) {
                 const empty = document.createElement('div');
-                empty.textContent = q.length === 0 ? 'Queue is empty. Add PRs to review.' : 'No matches in queue';
+                empty.textContent = 'Queue is empty. Add PRs to review.';
                 Object.assign(empty.style, { color: '#484f58', fontSize: '11px', padding: '8px', textAlign: 'center' });
                 list.appendChild(empty);
             }
