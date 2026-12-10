@@ -14242,10 +14242,10 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     function parseCommitsFromPage() {
         const commits = [];
+        const shaFromHref = (href) => href?.match(/\/(?:commits?|changes)\/([0-9a-f]{7,40})/)?.[1];
         // React UI: data-testid="commit-row-item" with data-commit-link attribute
         document.querySelectorAll('[data-testid="commit-row-item"]').forEach((el) => {
-            const commitLink = el.getAttribute('data-commit-link') || '';
-            const sha = commitLink.match(/\/(?:commits?|changes)\/([0-9a-f]{7,40})/)?.[1];
+            const sha = shaFromHref(el.getAttribute('data-commit-link'));
             const titleLink = el.querySelector('[data-listview-item-title-container] a, a.color-fg-default');
             const msg = textWithoutAcktopusDecorations(titleLink) || titleLink?.getAttribute('title') || '';
             if (sha) commits.push({ sha, msg, el });
@@ -14253,7 +14253,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (commits.length === 0) {
             document.querySelectorAll('[data-testid="timeline-commit-row"]').forEach((el) => {
                 const link = el.querySelector('a[aria-label^="Commit:"], a[href*="/commit/"], a[href*="/commits/"], a[href*="/changes/"]');
-                const sha = link?.getAttribute('href')?.match(/\/(?:commits?|changes)\/([0-9a-f]{7,40})/)?.[1];
+                const sha = shaFromHref(link?.getAttribute('href'));
                 if (sha) commits.push({ sha, msg: textWithoutAcktopusDecorations(link), el });
             });
         }
@@ -14262,7 +14262,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             document.querySelectorAll('.js-commits-list-item, .TimelineItem--condensed').forEach((el) => {
                 const link = el.querySelector('a[href*="/commits/"], a[href*="/changes/"], a.markdown-title');
                 if (!link) return;
-                const sha = link.href.match(/\/(?:commits?|changes)\/([0-9a-f]{7,40})/)?.[1];
+                const sha = shaFromHref(link.href);
                 const msg = textWithoutAcktopusDecorations(link);
                 if (sha) commits.push({ sha, msg, el });
             });
@@ -14271,7 +14271,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             document.querySelectorAll('ol.commit-group li, .js-navigation-item').forEach((el) => {
                 const link = el.querySelector('a[href*="/commit"]');
                 if (!link) return;
-                const sha = link.href.match(/\/(?:commits?|changes)\/([0-9a-f]{7,40})/)?.[1];
+                const sha = shaFromHref(link.href);
                 const titleEl = el.querySelector('.markdown-title, .commit-title') || link;
                 const msg = textWithoutAcktopusDecorations(titleEl);
                 if (sha) commits.push({ sha, msg, el });
