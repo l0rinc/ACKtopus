@@ -27920,26 +27920,9 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         return rect.bottom < -margin || rect.top > vh + margin || rect.right < -margin || rect.left > vw + margin;
     }
 
-    function isOpenNativePopover(el) {
-        if (!el?.matches?.('[popover]')) return false;
-        try {
-            return el.matches(':popover-open');
-        } catch (_) {
-            return false;
-        }
-    }
-
     const OPEN_GITHUB_DETAILS_MENU_SELECTOR =
         'details.details-overlay[open], details.js-reaction-popover-container[open], ' +
         'details.new-reactions-dropdown[open]';
-
-    function openNativePopovers() {
-        try {
-            return [...document.querySelectorAll('[popover]:popover-open')];
-        } catch (_) {
-            return [...document.querySelectorAll('[popover]')].filter(isOpenNativePopover);
-        }
-    }
 
     // Primer dropdowns absolutely position the menu, so an open <details>'
     // own box reflects only the in-flow <summary> trigger. Measure the
@@ -27962,7 +27945,8 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             details.removeAttribute('open');
             closed++;
         }
-        for (const popover of openNativePopovers()) {
+        // Browsers without :popover-open reject the selector, which leaves nothing to close.
+        for (const popover of querySelectorAllSafe(document, '[popover]:popover-open')) {
             if (isAckOwnedOverlay(popover)) continue;
             if (!isElementOutsideViewport(popover)) continue;
             popover.hidePopover?.();
