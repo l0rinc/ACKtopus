@@ -906,6 +906,8 @@
     const PENDING_REVIEW_MARKER_SELECTOR =
         '.js-pending-review-comment, .Label--warning, [title*="Pending" i], [aria-label*="Pending" i], [data-testid*="pending" i]';
     const MINIMIZED_COMMENT_SELECTOR = '.minimized-comment, .Details-content--hidden-not-important';
+    // The hidden field that marks a comment form as a reply to an existing thread.
+    const IN_REPLY_TO_INPUT_SELECTOR = 'input[name="in_reply_to"], input[name="inReplyTo"]';
     const COMMENT_THREAD_SELECTOR =
         '.js-line-comments, [data-testid="review-thread"], .review-thread-component, .inline-comments, details[data-resolved], .js-resolvable-timeline-thread-container';
     const COMMENT_MENU_TRIGGER_SELECTOR =
@@ -16478,7 +16480,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
         const ta = form.querySelector(`${COMMENT_TA_SELECTOR}, textarea`);
         const text = ta?.value || '';
-        const inReplyTo = form.querySelector('input[name="in_reply_to"], input[name="inReplyTo"]')?.value || '';
+        const inReplyTo = form.querySelector(IN_REPLY_TO_INPUT_SELECTOR)?.value || '';
         const path = findReviewThreadPathForReplyForm(form) || '';
         // Conversation tab forms carry comparison OIDs in hidden inputs.
         const comparisonStartOid =
@@ -16631,7 +16633,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     function getReplyReviewForms(root = document) {
         return qsa(root, 'form').filter(
             (form) =>
-                form.querySelector?.('input[name="in_reply_to"], input[name="inReplyTo"]') &&
+                form.querySelector?.(IN_REPLY_TO_INPUT_SELECTOR) &&
                 form.querySelector?.('button[type="submit"], button'),
         );
     }
@@ -16688,7 +16690,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     function markCommentButtonsPending(root = document) {
         for (const container of getPendingReviewActionContainers(root)) {
             const isReply = !!(
-                container.querySelector?.('input[name="in_reply_to"], input[name="inReplyTo"]') ||
+                container.querySelector?.(IN_REPLY_TO_INPUT_SELECTOR) ||
                 [...(container.querySelectorAll?.('button[name="comment_and_close"], button') || [])].some((btn) =>
                     /^close with comment$/i.test(buttonBaseLabel(btn)),
                 )
