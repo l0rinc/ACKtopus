@@ -1792,6 +1792,46 @@
         return btn;
     }
 
+    // The SHA, context and robot toolbar groups share one split-button look:
+    // a main button, a ▾ button and the menu it opens.
+    const SPLIT_MAIN_BUTTON_STYLE = {
+        padding: '4px 10px',
+        fontSize: '12px',
+        fontWeight: '500',
+        cursor: 'pointer',
+        border: '1px solid #444c56',
+        borderRadius: '6px 0 0 6px',
+        color: '#c9d1d9',
+        background: '#21262d',
+        lineHeight: '1.5',
+        whiteSpace: 'nowrap',
+        borderRight: 'none',
+    };
+    const SPLIT_DROP_BUTTON_STYLE = {
+        padding: '4px 6px',
+        fontSize: '12px',
+        cursor: 'pointer',
+        border: '1px solid #444c56',
+        borderRadius: '0 6px 6px 0',
+        color: '#c9d1d9',
+        background: '#21262d',
+        lineHeight: '1.5',
+    };
+    const TOOLBAR_MENU_STYLE = {
+        display: 'none',
+        position: 'absolute',
+        top: '100%',
+        left: '0',
+        marginTop: '4px',
+        background: '#161b22',
+        border: '1px solid #30363d',
+        borderRadius: '8px',
+        boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
+        zIndex: '100000',
+        minWidth: 'max-content',
+        padding: '4px 0',
+    };
+
     async function fetchSHA() {
         const immediate = getImmediatePRHeadSHA();
         if (immediate) return immediate;
@@ -2184,19 +2224,7 @@
         if (buildSHAGroup._ac) buildSHAGroup._ac.abort();
         buildSHAGroup._ac = new AbortController();
         const { signal } = buildSHAGroup._ac;
-        Object.assign(mainBtn.style, {
-            padding: '4px 10px',
-            fontSize: '12px',
-            fontWeight: '500',
-            cursor: 'pointer',
-            border: '1px solid #444c56',
-            borderRadius: '6px 0 0 6px',
-            color: '#c9d1d9',
-            background: '#21262d',
-            lineHeight: '1.5',
-            whiteSpace: 'nowrap',
-            borderRight: 'none',
-        });
+        Object.assign(mainBtn.style, SPLIT_MAIN_BUTTON_STYLE);
         mainBtn.addEventListener('mouseenter', () => (mainBtn.style.background = '#30363d'));
         mainBtn.addEventListener('mouseleave', () => (mainBtn.style.background = '#21262d'));
         mainBtn.addEventListener('click', () => copySHA(mainBtn, updateMainLabel));
@@ -2205,36 +2233,14 @@
         dropBtn.textContent = '▾';
         dropBtn.title = 'Change copy format';
         dropBtn.dataset.ackToolbarDropdownTrigger = 'sha-format';
-        Object.assign(dropBtn.style, {
-            padding: '4px 6px',
-            fontSize: '12px',
-            cursor: 'pointer',
-            border: '1px solid #444c56',
-            borderRadius: '0 6px 6px 0',
-            color: '#c9d1d9',
-            background: '#21262d',
-            lineHeight: '1.5',
-        });
+        Object.assign(dropBtn.style, SPLIT_DROP_BUTTON_STYLE);
         dropBtn.addEventListener('mouseenter', () => (dropBtn.style.background = '#30363d'));
         dropBtn.addEventListener('mouseleave', () => (dropBtn.style.background = '#21262d'));
 
         const menu = document.createElement('div');
         menu.dataset.ackToolbarDropdown = 'hide';
         menu.dataset.ackToolbarDropdownId = 'sha-format';
-        Object.assign(menu.style, {
-            display: 'none',
-            position: 'absolute',
-            top: '100%',
-            left: '0',
-            marginTop: '4px',
-            background: '#161b22',
-            border: '1px solid #30363d',
-            borderRadius: '8px',
-            boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
-            zIndex: '100000',
-            minWidth: 'max-content',
-            padding: '4px 0',
-        });
+        Object.assign(menu.style, TOOLBAR_MENU_STYLE);
 
         SHA_FORMATS.forEach((f) => {
             const item = document.createElement('div');
@@ -31015,19 +31021,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         };
         updateMainLabel();
         registerAlternateRenderer(mainBtn, updateMainLabel);
-        Object.assign(mainBtn.style, {
-            padding: '4px 10px',
-            fontSize: '12px',
-            fontWeight: '500',
-            cursor: 'pointer',
-            border: '1px solid #444c56',
-            borderRadius: '6px 0 0 6px',
-            color: '#c9d1d9',
-            background: '#21262d',
-            lineHeight: '1.5',
-            whiteSpace: 'nowrap',
-            borderRight: 'none',
-        });
+        Object.assign(mainBtn.style, SPLIT_MAIN_BUTTON_STYLE);
         mainBtn.addEventListener('mouseenter', () => (mainBtn.style.background = '#30363d'));
         mainBtn.addEventListener('mouseleave', () => (mainBtn.style.background = '#21262d'));
         mainBtn.addEventListener('click', async function () {
@@ -31039,34 +31033,12 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         dropBtn.textContent = '▾';
         dropBtn.title = 'Choose context copy format';
         dropBtn.dataset.ackToolbarDropdownTrigger = 'context-copy';
-        Object.assign(dropBtn.style, {
-            padding: '4px 6px',
-            fontSize: '12px',
-            cursor: 'pointer',
-            border: '1px solid #444c56',
-            borderRadius: '0 6px 6px 0',
-            color: '#c9d1d9',
-            background: '#21262d',
-            lineHeight: '1.5',
-        });
+        Object.assign(dropBtn.style, SPLIT_DROP_BUTTON_STYLE);
 
         const menu = document.createElement('div');
         menu.dataset.ackToolbarDropdown = 'hide';
         menu.dataset.ackToolbarDropdownId = 'context-copy';
-        Object.assign(menu.style, {
-            display: 'none',
-            position: 'absolute',
-            top: '100%',
-            left: '0',
-            marginTop: '4px',
-            background: '#161b22',
-            border: '1px solid #30363d',
-            borderRadius: '8px',
-            boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
-            zIndex: '100000',
-            minWidth: 'max-content',
-            padding: '4px 0',
-        });
+        Object.assign(menu.style, TOOLBAR_MENU_STYLE);
         for (const action of actions) {
             const item = document.createElement('div');
             item.title = action.tip;
@@ -31227,19 +31199,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         };
         updateMainLabel();
         registerAlternateRenderer(mainBtn, updateMainLabel);
-        Object.assign(mainBtn.style, {
-            padding: '4px 10px',
-            fontSize: '12px',
-            fontWeight: '500',
-            cursor: 'pointer',
-            border: '1px solid #444c56',
-            borderRadius: '6px 0 0 6px',
-            color: '#c9d1d9',
-            background: '#21262d',
-            lineHeight: '1.5',
-            whiteSpace: 'nowrap',
-            borderRight: 'none',
-        });
+        Object.assign(mainBtn.style, SPLIT_MAIN_BUTTON_STYLE);
         mainBtn.addEventListener('mouseenter', () => (mainBtn.style.background = '#30363d'));
         mainBtn.addEventListener('mouseleave', () => (mainBtn.style.background = '#21262d'));
         mainBtn.addEventListener('click', async function () {
@@ -31257,34 +31217,12 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         dropBtn.textContent = '▾';
         dropBtn.title = 'Choose robot recipe';
         dropBtn.dataset.ackToolbarDropdownTrigger = 'robot-recipe';
-        Object.assign(dropBtn.style, {
-            padding: '4px 6px',
-            fontSize: '12px',
-            cursor: 'pointer',
-            border: '1px solid #444c56',
-            borderRadius: '0 6px 6px 0',
-            color: '#c9d1d9',
-            background: '#21262d',
-            lineHeight: '1.5',
-        });
+        Object.assign(dropBtn.style, SPLIT_DROP_BUTTON_STYLE);
 
         const menu = document.createElement('div');
         menu.dataset.ackToolbarDropdown = 'hide';
         menu.dataset.ackToolbarDropdownId = 'robot-recipe';
-        Object.assign(menu.style, {
-            display: 'none',
-            position: 'absolute',
-            top: '100%',
-            left: '0',
-            marginTop: '4px',
-            background: '#161b22',
-            border: '1px solid #30363d',
-            borderRadius: '8px',
-            boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
-            zIndex: '100000',
-            minWidth: 'max-content',
-            padding: '4px 0',
-        });
+        Object.assign(menu.style, TOOLBAR_MENU_STYLE);
         for (const action of actions) {
             const item = document.createElement('div');
             item.title = robotAlternateTitle(action);
