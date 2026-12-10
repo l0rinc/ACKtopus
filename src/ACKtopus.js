@@ -2087,7 +2087,7 @@
             if (value && !selectors.includes(value)) selectors.push(value);
         };
         addSelector(taSelector && taSelector !== 'textarea' ? taSelector : '');
-        addSelector(taFallback?.id ? `textarea#${cssEscape(taFallback.id)}` : '');
+        addSelector(textareaIdSelector(taFallback, ''));
         addSelector(taFallback?.name ? `textarea[name="${cssEscape(taFallback.name)}"]` : '');
         addSelector(selector);
         const liveContainer = container && document.body.contains(container) ? container : null;
