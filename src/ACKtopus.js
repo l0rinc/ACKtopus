@@ -32016,7 +32016,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             if (active) active.click();
         };
         const applyJumpFilter = () => {
-            const query = jumpSearch.value.trim().toLowerCase();
+            const query = normalizeCommitSearchQuery(jumpSearch.value);
             let visible = 0;
             for (const item of jumpItems) {
                 const textMatches = !query || item.dataset.ackSearch.includes(query);
@@ -32092,7 +32092,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             applyJumpFilter();
         };
         const scheduleJumpDiffSearch = () => {
-            const query = jumpSearch.value.trim().toLowerCase();
+            const query = normalizeCommitSearchQuery(jumpSearch.value);
             if (jumpDiffSearchTimer) clearTimeout(jumpDiffSearchTimer);
             if (!query) {
                 jumpDiffSearchToken++;
@@ -32106,7 +32106,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 return;
             }
             jumpDiffSearchTimer = window.setTimeout(() => {
-                const latest = jumpSearch.value.trim().toLowerCase();
+                const latest = normalizeCommitSearchQuery(jumpSearch.value);
                 if (!latest || latest === jumpDiffSearchQuery) return;
                 jumpDiffSearchQuery = latest;
                 const token = ++jumpDiffSearchToken;
