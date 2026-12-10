@@ -935,6 +935,8 @@
     const DIFF_CODE_CELL_SELECTOR = `td.blob-code, td.diff-text, ${REACT_DIFF_TEXT_CELL_SELECTOR}`;
     const DIFF_CODE_CONTENT_SELECTOR = `${DIFF_CODE_CELL_SELECTOR}, .blob-code-inner, .diff-text-cell, code.diff-text`;
     const PREVIEW_LINE_NUMBER_SELECTOR = 'td[class*="diffLineNumber__"]';
+    // The heading that carries the commit subject on single-commit pages.
+    const COMMIT_TITLE_SELECTOR = '.commit-title, [data-testid="commit-title"], .bgColor-inset h2, .tmp-p-3 h2';
     const NO_CHANGES_MSG = 'No changes needed; text is already correct';
 
     const OVERVIEW_DESCRIPTION_SELECTOR = 'section[aria-label="Description"]';
@@ -12132,10 +12134,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             } catch (_) {}
         }
         if (!commitSummary) {
-            const titleEl = document.querySelector(
-                '.commit-title, [data-testid="commit-title"], .bgColor-inset h2, .tmp-p-3 h2',
-            );
-            commitSummary = textWithoutAcktopusDecorations(titleEl);
+            commitSummary = textWithoutAcktopusDecorations(document.querySelector(COMMIT_TITLE_SELECTOR));
         }
 
         const meta = pr ? [`* PR: ${prUrl}`] : [`* Repository: https://github.com/${ctx.owner}/${ctx.repo}`];
@@ -19984,7 +19983,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (mode !== ANALYSIS_MODES.commits && mode !== ANALYSIS_MODES.commit) return;
         const commits = mode === ANALYSIS_MODES.commits ? parseCommitsFromPage() : [];
         if (mode === ANALYSIS_MODES.commit) {
-            const header = document.querySelector('.commit-title, [data-testid="commit-title"], .bgColor-inset h2, .tmp-p-3 h2');
+            const header = document.querySelector(COMMIT_TITLE_SELECTOR);
             const sha = pathCommitSha();
             if (header && sha) {
                 commits.push({ sha, msg: textWithoutAcktopusDecorations(header), el: header });
@@ -21230,10 +21229,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     function jevCommitMessageView(root = document) {
         if (getAnalysisMode() !== ANALYSIS_MODES.commit) return null;
-        const header = root.querySelector?.(
-            '.commit-title, [data-testid="commit-title"], .bgColor-inset h2, .tmp-p-3 h2',
-        ) || (root.matches?.('.commit-title, [data-testid="commit-title"], .bgColor-inset h2, .tmp-p-3 h2')
-            ? root : null);
+        const header = root.querySelector?.(COMMIT_TITLE_SELECTOR) ||
+            (root.matches?.(COMMIT_TITLE_SELECTOR) ? root : null);
         if (!header) return null;
         const content = header.closest('.commit-desc') || header.parentElement;
         if (!content) return null;
@@ -22545,9 +22542,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const shortSha = fullSha.slice(0, 7);
         const url = `https://github.com/${owner}/${repo}/pull/${pr}/${route}/${fullSha}`;
         // Extract first line of commit message from page header
-        const header = document.querySelector(
-            '.commit-title, [data-testid="commit-title"], .bgColor-inset h2, .tmp-p-3 h2',
-        );
+        const header = document.querySelector(COMMIT_TITLE_SELECTOR);
         // Read only GitHub's title. Jev badges and every other ACKtopus control
         // are descendants of this heading and must not become comment text.
         const msg = textWithoutAcktopusDecorations(header).split('\n')[0]?.trim() || '';
@@ -29781,9 +29776,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
 
     function addSingleCommitExplainButton(root = document) {
         // React UI: h2 inside bgColor-inset header; Classic: .commit-title
-        const commitHeader = root.querySelector(
-            '.commit-title, [data-testid="commit-title"], ' + '.bgColor-inset h2, .tmp-p-3 h2',
-        );
+        const commitHeader = root.querySelector(COMMIT_TITLE_SELECTOR);
         if (!commitHeader) return;
 
         const container =
@@ -45904,7 +45897,10 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             source.indexOf('function buildCommitPrefix'),
             source.indexOf('function prefillCommitHash'),
         );
-        ackAssert(fn.includes('.commit-title'), 'looks for commit title header');
+        ackAssert(
+            fn.includes('COMMIT_TITLE_SELECTOR') && COMMIT_TITLE_SELECTOR.includes('.commit-title'),
+            'looks for commit title header',
+        );
         ackAssert(fn.includes('_${msg}_:'), 'wraps message in italic underscores with trailing colon');
         ackAssert(fn.includes(' _$'), 'prefixes message with markdown italic underscore');
         // The shared cleanup strips every ACKtopus-owned control, including
