@@ -19978,7 +19978,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     const jevCommitRecords = new WeakMap();
-    const jevCommitObserved = new WeakMap();
     const jevCommitObserver = new IntersectionObserver((entries) => {
         for (const entry of entries) {
             if (!entry.isIntersecting) continue;
@@ -20003,9 +20002,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         let newlyObserved = 0;
         for (const commit of commits) {
             if (!commit.el) continue;
-            const id = `${commit.sha}:${commit.msg}`;
-            if (jevCommitObserved.get(commit.el) === id && jevCommitBadgeTarget(commit)?.querySelector(':scope > .ack-jev-badges')) continue;
-            jevCommitObserved.set(commit.el, id);
+            const known = jevCommitRecords.get(commit.el);
+            if (known?.sha === commit.sha && known.msg === commit.msg &&
+                jevCommitBadgeTarget(commit)?.querySelector(':scope > .ack-jev-badges')) continue;
             jevCommitRecords.set(commit.el, commit);
             jevCommitObserver.observe(commit.el);
             newlyObserved++;
