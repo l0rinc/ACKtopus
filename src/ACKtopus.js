@@ -7457,7 +7457,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             provider === 'gemini'
                 ? JSON.stringify({
                       provider: 'gemini',
-                      endpoint: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_IMAGE_MODEL)}:generateContent`,
+                      endpoint: providerRequestUrl(PROVIDER_API.gemini, GEMINI_IMAGE_MODEL),
                       credentialScope: hashPrompt(String(llmCfg.gemini?.key || '')),
                       model: GEMINI_IMAGE_MODEL,
                       prompt: exactPrompt,
