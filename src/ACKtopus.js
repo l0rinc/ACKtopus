@@ -2891,16 +2891,11 @@
         const items = getReviewThreadToggleItems().filter(({ control, isOpen }) =>
             control.matches(OVERVIEW_THREAD_TOGGLE_SELECTOR) && !isOpen() &&
             reviewThreadHasLabel(control.parentElement, 'resolved'),
-        ).map(({ scope, isOpen, setOpen }) => ({ el: scope, click: () => setOpen(true), isDone: isOpen }));
+        ).map(({ scope, setOpen }) => ({ el: scope, click: () => setOpen(true) }));
         // Conversation page: <details data-resolved="true">
         document.querySelectorAll('details[data-resolved="true"]:not([open])').forEach((d) => {
             const summary = d.querySelector('summary');
-            if (summary)
-                items.push({
-                    el: d,
-                    click: () => summary.click(),
-                    isDone: () => d.hasAttribute('open'),
-                });
+            if (summary) items.push({ el: d, click: () => summary.click() });
         });
         // /changes page: collapsed review threads with "Resolved" label
         document.querySelectorAll('button[data-is-first-collapse-button="true"]').forEach((b) => {
@@ -2912,11 +2907,7 @@
             if (!label) return;
             // Only if collapsed (chevron-right, not chevron-down)
             if (!b.querySelector('.octicon-chevron-right')) return;
-            items.push({
-                el: b.closest('[data-marker-id]') || container,
-                click: () => b.click(),
-                isDone: () => !!b.querySelector('.octicon-chevron-down'),
-            });
+            items.push({ el: b.closest('[data-marker-id]') || container, click: () => b.click() });
         });
         // Conversation page React UI: <review-thread-collapsible data-resolved="true">
         document.querySelectorAll('[data-resolved="true"]').forEach((container) => {
@@ -2929,16 +2920,7 @@
             if (!isCollapsed) return;
             const toggleBtn = primaryToggle || container.querySelector('.review-thread-show-text');
             if (!toggleBtn) return;
-            items.push({
-                el: container,
-                click: () => toggleBtn.click(),
-                isDone: () => {
-                    const expanded = toggleBtn.getAttribute('aria-expanded');
-                    if (expanded === 'true') return true;
-                    if (body && !body.hasAttribute('hidden')) return true;
-                    return false;
-                },
-            });
+            items.push({ el: container, click: () => toggleBtn.click() });
         });
         return items;
     }
