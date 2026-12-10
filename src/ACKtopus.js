@@ -60485,65 +60485,34 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(!usagePattern.test(source), needle + ' not found in any GitHub HTML sample');
     });
 
-    ackDomTest('DOM: COMMENT_CONTAINER_SELECTOR individual parts each valid CSS', () => {
-        const parts = COMMENT_CONTAINER_SELECTOR.split(',').map((s) => s.trim());
-        for (const sel of parts) {
+    function ackAssertSelectorParts(name, selector) {
+        for (const sel of selector.split(',').map((s) => s.trim())) {
             try {
                 document.querySelector(sel);
             } catch (e) {
-                ackAssert(false, `invalid CSS selector in COMMENT_CONTAINER_SELECTOR: "${sel}" — ${e.message}`);
+                ackAssert(false, `invalid CSS selector in ${name}: "${sel}" — ${e.message}`);
             }
         }
-    });
+    }
 
-    ackDomTest('DOM: MARKDOWN_BODY_SELECTOR individual parts each valid CSS', () => {
-        const parts = MARKDOWN_BODY_SELECTOR.split(',').map((s) => s.trim());
-        for (const sel of parts) {
-            try {
-                document.querySelector(sel);
-            } catch (e) {
-                ackAssert(false, `invalid CSS selector in MARKDOWN_BODY_SELECTOR: "${sel}" — ${e.message}`);
-            }
-        }
-    });
-
-    ackDomTest('DOM: COMMENT_THREAD_SELECTOR individual parts each valid CSS', () => {
-        const parts = COMMENT_THREAD_SELECTOR.split(',').map((s) => s.trim());
-        for (const sel of parts) {
-            try {
-                document.querySelector(sel);
-            } catch (e) {
-                ackAssert(false, `invalid CSS selector in COMMENT_THREAD_SELECTOR: "${sel}" — ${e.message}`);
-            }
-        }
-    });
-
-    ackDomTest('DOM: COMMENT_MENU_ROOT_SELECTOR individual parts each valid CSS', () => {
-        const parts = COMMENT_MENU_ROOT_SELECTOR.split(',').map((s) => s.trim());
-        for (const sel of parts) {
-            try {
-                document.querySelector(sel);
-            } catch (e) {
-                ackAssert(false, `invalid CSS selector in COMMENT_MENU_ROOT_SELECTOR: "${sel}" — ${e.message}`);
-            }
-        }
-    });
+    for (const [name, selector] of Object.entries({
+        COMMENT_CONTAINER_SELECTOR,
+        MARKDOWN_BODY_SELECTOR,
+        COMMENT_THREAD_SELECTOR,
+        COMMENT_MENU_ROOT_SELECTOR,
+    })) {
+        ackDomTest(`DOM: ${name} individual parts each valid CSS`, () => ackAssertSelectorParts(name, selector));
+    }
 
     ackDomTest('DOM: gatherCommentElements postedContainerSelector parts each valid CSS', () => {
         // Mirror the local selector from gatherCommentElements
-        const postedContainerSelector =
+        ackAssertSelectorParts(
+            'postedContainerSelector',
             '.timeline-comment, .review-comment, ' +
-            '[data-testid="issue-body"], [data-testid^="issue-comment"], ' +
-            'div[id^="issuecomment-"], article[id^="issuecomment-"], div[id^="discussion_r"], ' +
-            'div[id^="pullrequestreview-"], article[id^="pullrequestreview-"], div[id^="r"][class*="ReviewThreadContainer"]';
-        const parts = postedContainerSelector.split(',').map((s) => s.trim());
-        for (const sel of parts) {
-            try {
-                document.querySelector(sel);
-            } catch (e) {
-                ackAssert(false, `invalid CSS selector in postedContainerSelector: "${sel}" — ${e.message}`);
-            }
-        }
+                '[data-testid="issue-body"], [data-testid^="issue-comment"], ' +
+                'div[id^="issuecomment-"], article[id^="issuecomment-"], div[id^="discussion_r"], ' +
+                'div[id^="pullrequestreview-"], article[id^="pullrequestreview-"], div[id^="r"][class*="ReviewThreadContainer"]',
+        );
     });
 
     // =========================================================================
