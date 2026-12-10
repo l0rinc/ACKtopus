@@ -1894,26 +1894,6 @@
         focusElement(el);
     }
 
-    // Retry-resilient DOM query: polls for an element up to `ms` milliseconds.
-    // Returns the element or null. Used to handle React re-renders that may
-    // temporarily remove elements between user actions.
-    function waitForEl(container, selector, ms = 2000) {
-        const el = container.querySelector(selector);
-        if (el) return Promise.resolve(el);
-        return new Promise((resolve) => {
-            let elapsed = 0;
-            const iv = setInterval(() => {
-                const found = container.querySelector(selector);
-                elapsed += 50;
-                if (found || elapsed >= ms) {
-                    clearInterval(iv);
-                    if (!found && !_ackTesting) console.warn(`ACKtopus: waitForEl timed out after ${ms}ms:`, selector);
-                    resolve(found);
-                }
-            }, 50);
-        });
-    }
-
     // Click a button found by selector, retrying a few times if the DOM changed.
     // Logs failures for debugging race conditions with React re-renders.
     // Safety: refuses to click links that would navigate away from the page.
@@ -51984,22 +51964,6 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
 
     // --- Robustness & reliability improvements ---
 
-    ackTest('waitForEl helper exists and is exported', () => {
-        ackEq(typeof waitForEl, 'function', 'waitForEl exported');
-    });
-
-    ackTest('waitForEl resolves immediately when element exists', async () => {
-        const container = { querySelector: () => ({ id: 'found' }) };
-        const el = await waitForEl(container, 'anything');
-        ackEq(el.id, 'found');
-    });
-
-    ackTest('waitForEl resolves null after timeout when element never appears', async () => {
-        const container = { querySelector: () => null };
-        const el = await waitForEl(container, 'missing', 100);
-        ackEq(el, null, 'returns null on timeout');
-    });
-
     ackTest('clickWithRetry helper exists and is exported', () => {
         ackEq(typeof clickWithRetry, 'function', 'clickWithRetry exported');
     });
@@ -54353,12 +54317,6 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         const evilImg = '![hack](javascript:alert(1))';
         const result = renderMarkdown(evilImg);
         ackAssert(!result.includes('javascript:'), 'javascript URI removed from image src');
-    });
-
-    ackTest('waitForEl is not used in proofread code paths', () => {
-        const source = _ackSource;
-        const proofread = source.slice(source.indexOf('EDIT MODE: proofread'), source.indexOf('// --- Start a review'));
-        ackAssert(!proofread.includes('waitForEl('), 'proofread does not use waitForEl');
     });
 
     ackTest('hasUnsavedCommentText skips hidden textareas', () => {
@@ -60960,7 +60918,6 @@ ${error}`);
         scheduleReviewCommentHashNavigation,
         compactMutationRoots,
         isAckOwnedMutationRoot,
-        waitForEl,
         clickWithRetry,
         waitForElement,
         setTextareaValueRobust,
