@@ -389,22 +389,21 @@
         return commitShaMatches(commits.at(-1).sha, expectedHead) ? commits : null;
     }
 
-    function readBaseBranchFromSSR() {
+    function readBranchFromSSR(field) {
         const data = readPRSSRData();
         return (
-            readPRChangesRoute(data)?.pullRequest?.baseBranch ||
-            data?.payload?.pullRequestsLayoutRoute?.pullRequest?.baseBranch ||
+            readPRChangesRoute(data)?.pullRequest?.[field] ||
+            data?.payload?.pullRequestsLayoutRoute?.pullRequest?.[field] ||
             ''
         );
     }
 
+    function readBaseBranchFromSSR() {
+        return readBranchFromSSR('baseBranch');
+    }
+
     function readHeadBranchFromSSR() {
-        const data = readPRSSRData();
-        return (
-            readPRChangesRoute(data)?.pullRequest?.headBranch ||
-            data?.payload?.pullRequestsLayoutRoute?.pullRequest?.headBranch ||
-            ''
-        );
+        return readBranchFromSSR('headBranch');
     }
 
     function readHeadShaFromSSR() {
