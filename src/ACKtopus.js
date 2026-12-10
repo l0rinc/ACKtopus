@@ -22200,16 +22200,17 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     let fastEditorAffordanceTimer = null;
     const pendingFastEditorRoots = new Set();
 
-    function rootMayNeedFastEditorAffordances(root) {
-        if (!root || root.nodeType !== 1) return false;
+    // True when `root` itself or something inside it matches `selector`.
+    function matchesOrContains(root, selector) {
         try {
-            return (
-                root.matches?.(FAST_EDITOR_AFFORDANCE_SELECTOR) ||
-                !!root.querySelector?.(FAST_EDITOR_AFFORDANCE_SELECTOR)
-            );
+            return !!(root?.matches?.(selector) || root?.querySelector?.(selector));
         } catch (_) {
             return false;
         }
+    }
+
+    function rootMayNeedFastEditorAffordances(root) {
+        return root?.nodeType === 1 && matchesOrContains(root, FAST_EDITOR_AFFORDANCE_SELECTOR);
     }
 
     function runFastEditorAffordances(root, ctx = currentInjectContext()) {
@@ -22363,25 +22364,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     function mutationRootMayAffectPendingReview(root) {
-        try {
-            return (
-                root?.matches?.(PENDING_REVIEW_MUTATION_SELECTOR) ||
-                !!root?.querySelector?.(PENDING_REVIEW_MUTATION_SELECTOR)
-            );
-        } catch (_) {
-            return false;
-        }
+        return matchesOrContains(root, PENDING_REVIEW_MUTATION_SELECTOR);
     }
 
     function mutationRootMayNeedDocInjectors(root) {
-        try {
-            return (
-                root?.matches?.(DOC_INJECTOR_MUTATION_SELECTOR) ||
-                !!root?.querySelector?.(DOC_INJECTOR_MUTATION_SELECTOR)
-            );
-        } catch (_) {
-            return false;
-        }
+        return matchesOrContains(root, DOC_INJECTOR_MUTATION_SELECTOR);
     }
 
     function collectDomMutationBatch(mutations) {
