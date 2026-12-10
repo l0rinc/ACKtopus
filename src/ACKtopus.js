@@ -7442,7 +7442,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return `${prInfographicCachePrefix(pr)}${scopeKey}_${version}_${sha}_${hashPrompt(request)}`;
     }
 
-    function robotChatHistoryKeyForPage(ctx = parsePageContext() || currentCommitRepoContext?.() || null) {
+    function robotChatHistoryKeyForPage(ctx = parsePageContext() || currentCommitRepoContext() || null) {
         let pageKey = location.pathname;
         if (ctx?.owner && ctx?.repo) {
             if (ctx.pr) {
@@ -7534,7 +7534,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     function promptCachePageIdentity() {
         const page = parsePageContext();
         if (page) return { kind: pageKind() || 'pull', owner: page.owner, repo: page.repo, id: page.pr };
-        const commitRepo = currentCommitRepoContext?.();
+        const commitRepo = currentCommitRepoContext();
         const sha = pathCommitSha();
         if (commitRepo && sha) {
             return { kind: 'commit', owner: commitRepo.owner, repo: commitRepo.repo, id: sha.slice(0, 12) };
@@ -10188,7 +10188,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
 
     function gatherChatContext(pageIndex) {
         const pr = parsePageContext();
-        const commitRepo = !pr ? currentCommitRepoContext?.() : null;
+        const commitRepo = !pr ? currentCommitRepoContext() : null;
         const commitSha = !pr ? pathCommitSha() : '';
         if (!pr && !(commitRepo && commitSha)) return '';
         const parts = [];
@@ -12969,7 +12969,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         const ctx = await fetchPRContext(pr);
                         rawDiff = ctx?.diff || '';
                     } else {
-                        const commitRepo = currentCommitRepoContext?.();
+                        const commitRepo = currentCommitRepoContext();
                         const sha = pathCommitSha();
                         if (!commitRepo || !sha) return result;
                         rawDiff = await fetchCommitPatch(commitRepo, sha);
@@ -23110,7 +23110,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const content = document.createElement('div');
             content.innerHTML = renderMarkdown(result.trim());
             // Add diff symbol tooltips to code elements
-            const symIdx = typeof buildDiffSymbolIndex === 'function' ? buildDiffSymbolIndex() : null;
+            const symIdx = buildDiffSymbolIndex();
             if (symIdx) linkifyCodeElements(content, symIdx);
             explainPanel.appendChild(content);
 
