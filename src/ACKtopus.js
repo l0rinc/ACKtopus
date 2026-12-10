@@ -7670,9 +7670,6 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         clearCommitPatchCache();
         commitListCache.clear();
         invalidatePRContext();
-        _prReplyRowsKey = '';
-        _prReplyRowsTs = 0;
-        _prReplyRowsPromise = null;
         _verifiedFetchMetaCache.clear();
         resetJevCommentCaches();
     }
