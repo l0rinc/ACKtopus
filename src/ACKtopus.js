@@ -1837,6 +1837,14 @@
         minWidth: 'max-content',
         padding: '4px 0',
     };
+    // Each menu row adds its own background.
+    const TOOLBAR_MENU_ITEM_STYLE = {
+        padding: '6px 12px',
+        fontSize: '12px',
+        color: '#c9d1d9',
+        cursor: 'pointer',
+        whiteSpace: 'nowrap',
+    };
 
     async function fetchSHA() {
         const immediate = getImmediatePRHeadSHA();
@@ -2264,12 +2272,7 @@
                 item.dataset.ackCond = f.cond;
                 item.style.display = prFileCategories?.[f.cond]?.length ? '' : 'none';
             }
-            Object.assign(item.style, {
-                padding: '6px 12px',
-                fontSize: '12px',
-                color: '#c9d1d9',
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
+            Object.assign(item.style, TOOLBAR_MENU_ITEM_STYLE, {
                 background: f.key === selectedFormat ? '#30363d' : 'transparent',
             });
             item.addEventListener('mouseenter', () => (item.style.background = '#30363d'));
@@ -30792,12 +30795,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         for (const action of actions) {
             const item = document.createElement('div');
             item.title = action.tip;
-            Object.assign(item.style, {
-                padding: '6px 12px',
-                fontSize: '12px',
-                color: '#c9d1d9',
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
+            Object.assign(item.style, TOOLBAR_MENU_ITEM_STYLE, {
                 background: action.key === selectedAction ? '#30363d' : 'transparent',
             });
             item.addEventListener('mouseenter', () => (item.style.background = '#30363d'));
@@ -30833,14 +30831,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
 
         const revealItem = document.createElement('div');
         revealItem.dataset.ackRevealAll = 'true';
-        Object.assign(revealItem.style, {
-            padding: '6px 12px',
-            fontSize: '12px',
-            color: '#c9d1d9',
-            cursor: 'pointer',
-            whiteSpace: 'nowrap',
-            background: 'transparent',
-        });
+        Object.assign(revealItem.style, TOOLBAR_MENU_ITEM_STYLE, { background: 'transparent' });
         const renderRevealItem = () => {
             const closing = ackAlternateMode;
             const count = closing
@@ -30870,14 +30861,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
 
         const revealMineItem = document.createElement('div');
         revealMineItem.dataset.ackRevealMine = 'true';
-        Object.assign(revealMineItem.style, {
-            padding: '6px 12px',
-            fontSize: '12px',
-            color: '#c9d1d9',
-            cursor: 'pointer',
-            whiteSpace: 'nowrap',
-            background: 'transparent',
-        });
+        Object.assign(revealMineItem.style, TOOLBAR_MENU_ITEM_STYLE, { background: 'transparent' });
         const renderRevealMineItem = () => {
             const closing = ackAlternateMode;
             const count = closing
@@ -30972,12 +30956,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         for (const action of actions) {
             const item = document.createElement('div');
             item.title = robotAlternateTitle(action);
-            Object.assign(item.style, {
-                padding: '6px 12px',
-                fontSize: '12px',
-                color: '#c9d1d9',
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
+            Object.assign(item.style, TOOLBAR_MENU_ITEM_STYLE, {
                 background: action.key === selectedAction ? '#30363d' : 'transparent',
             });
             item.addEventListener('mouseenter', () => (item.style.background = '#30363d'));
