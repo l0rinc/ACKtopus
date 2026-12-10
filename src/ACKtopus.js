@@ -18670,6 +18670,15 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     let jevDescriptionRecords = new WeakMap();
 
+    // The record of the sentences wrapped under root, if it was made for sourceKey
+    // and every wrapper is still in the page.
+    function jevCurrentDescriptionRecord(root, sourceKey) {
+        const record = jevDescriptionRecords.get(root);
+        const current = record?.sourceKey === sourceKey &&
+            record.sentences.every((sentence) => sentence.spans.every((span) => span.isConnected));
+        return current ? record : null;
+    }
+
     function clearJevDescriptionAnnotations(root = document) {
         dismissJevReadingHover();
         qsa(root, '.ack-jev-description-priority').forEach((marker) => marker.remove());
@@ -21095,9 +21104,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             commentState.pr_description_complete === false ? 'description-partial' : 'description-complete',
             parentText,
         ].join('\0'));
-        const previous = jevDescriptionRecords.get(body);
-        if (previous?.sourceKey === sourceKey && previous.sentences.every((sentence) =>
-            sentence.spans.every((span) => span.isConnected))) return;
+        if (jevCurrentDescriptionRecord(body, sourceKey)) return;
 
         clearJevDescriptionAnnotations(body);
         const sentences = jevWrapDescriptionSentences(body);
@@ -21179,11 +21186,10 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const parentText = jevDescriptionText(body);
         const sourceKey = hashPrompt(`${head}\0${parentText}`);
         jevLastPRDescriptionContextKey = `${location.pathname}:${sourceKey}`;
-        const previous = jevDescriptionRecords.get(body);
-        if (previous?.sourceKey === sourceKey && previous.sentences.every((sentence) =>
-            sentence.spans.every((span) => span.isConnected))) {
+        const current = jevCurrentDescriptionRecord(body, sourceKey);
+        if (current) {
             jevDiagnostic('description already current', {
-                sentences: previous.sentences.length,
+                sentences: current.sentences.length,
                 sourceKey,
             }, { key: sourceKey, intervalMs: 3000 });
             return;
@@ -21194,9 +21200,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const currentText = jevDescriptionText(body);
             const currentHead = getImmediatePRHeadSHA();
             const currentSourceKey = hashPrompt(`${currentHead}\0${currentText}`);
-            const existing = jevDescriptionRecords.get(body);
-            if (existing?.sourceKey === currentSourceKey && existing.sentences.every((sentence) =>
-                sentence.spans.every((span) => span.isConnected))) return;
+            if (jevCurrentDescriptionRecord(body, currentSourceKey)) return;
             clearJevDescriptionAnnotations(body);
             const sentences = jevWrapDescriptionSentences(body);
             if (!sentences.length) {
@@ -21298,9 +21302,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 commitContext.descriptionHash,
                 renderedText,
             ].join('\0'));
-            const previous = jevDescriptionRecords.get(view.root);
-            if (previous?.sourceKey === sourceKey && previous.sentences.every((sentence) =>
-                sentence.spans.every((span) => span.isConnected))) return;
+            if (jevCurrentDescriptionRecord(view.root, sourceKey)) return;
             clearJevDescriptionAnnotations(view.root);
             const sentences = jevWrapDescriptionSentences(view.root, view.blocks);
             if (!sentences.length) return;
