@@ -156,6 +156,12 @@
     const LLM_HIGH_CONTEXT_TIMEOUT_MS = 600000;
     const GITHUB_GET_TIMEOUT_MS = 30000;
 
+    function resetForcePushState() {
+        lastForcePush = null;
+        lastForcePushRange = null;
+        lastForcePushSignature = '';
+    }
+
     function shellQuote(arg) {
         return `'${String(arg).replace(/'/g, `'\"'\"'`)}'`;
     }
@@ -32573,9 +32579,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 userAckSha = null;
                 prFileCategories = null;
                 if (prChanged) {
-                    lastForcePush = null;
-                    lastForcePushRange = null;
-                    lastForcePushSignature = '';
+                    resetForcePushState();
                     commitListCache.clear();
                     clearCommitPatchCache();
                     invalidatePRContext();
@@ -32611,9 +32615,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             document
                 .querySelectorAll('.ack-grid-wrapper, .ack-grid-left')
                 .forEach((el) => el.classList.remove('ack-grid-wrapper', 'ack-grid-left'));
-            lastForcePush = null;
-            lastForcePushRange = null;
-            lastForcePushSignature = '';
+            resetForcePushState();
             clearCommitPatchCache();
             resetReviewCommentHashNavigation();
             lastInjectedPR = null;
@@ -32704,9 +32706,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             delete el.dataset.ackOrigLabel;
         });
         _ackPendingReviewActive = false;
-        lastForcePush = null;
-        lastForcePushRange = null;
-        lastForcePushSignature = '';
+        resetForcePushState();
         userAckSha = null;
         prFileCategories = null;
         lastInjectedPR = null;
@@ -60500,9 +60500,7 @@ ${error}`);
             if (entry.dom) continue;
             test.resetStorage();
             ackAlternateMode = false;
-            lastForcePush = null;
-            lastForcePushRange = null;
-            lastForcePushSignature = '';
+            resetForcePushState();
             userAckSha = null;
             prFileCategories = null;
             selectedFormat = 'ack';
