@@ -8659,6 +8659,13 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         if (!panel.isConnected) document.body.appendChild(panel);
     }
 
+    // Reports whether `provider` has a key, opening the settings when it has none.
+    function ensureProviderOrOpenConfig(provider) {
+        if (isProviderAvailable(provider)) return true;
+        document.body.appendChild(buildConfigPanel());
+        return false;
+    }
+
     // --- LLM API Callers ---
 
     function addUsage(provider, inputTokens, outputTokens, model = '', imageOutputTokens = 0) {
@@ -13710,10 +13717,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             title.textContent = `🤖 ${getRobotRecipeTitle(recipe)}`;
             const text = recipeCfg ? recipeCfg.userText : input.value.trim();
             if (!recipeCfg && !text) return;
-            if (!copyPromptOnly && !isProviderAvailable(provider)) {
-                document.body.appendChild(buildConfigPanel());
-                return;
-            }
+            if (!copyPromptOnly && !ensureProviderOrOpenConfig(provider)) return;
             if (!recipeCfg) {
                 input.value = '';
                 input.style.height = 'auto';
@@ -14450,10 +14454,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             return;
         }
         const promptOnly = !!opts.promptOnly && isCopyableRecipe(recipe);
-        if (!promptOnly && !isProviderAvailable(getActiveProvider())) {
-            document.body.appendChild(buildConfigPanel());
-            return;
-        }
+        if (!promptOnly && !ensureProviderOrOpenConfig(getActiveProvider())) return;
         const old = document.getElementById('acktopus-analysis');
         if (old) old.remove();
         const panel = buildChatPanel({ initialRecipe: recipe, promptOnly });
@@ -15253,10 +15254,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             return;
         }
         const active = getActiveProvider();
-        if (!isProviderAvailable(active)) {
-            document.body.appendChild(buildConfigPanel());
-            return;
-        }
+        if (!ensureProviderOrOpenConfig(active)) return;
 
         const provider = active;
         const config = getLLMConfig();
@@ -15940,10 +15938,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     async function runReadOnlyPRDescriptionProofread(container, btn) {
         const provider = getActiveProvider();
-        if (!isProviderAvailable(provider)) {
-            document.body.appendChild(buildConfigPanel());
-            return;
-        }
+        if (!ensureProviderOrOpenConfig(provider)) return;
         if (btn?.dataset.ackReadOnlyProofreadBusy === '1') return;
         if (btn) btn.dataset.ackReadOnlyProofreadBusy = '1';
         const origText = btn?.textContent || '';
@@ -16009,10 +16004,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     async function runReadOnlyCommitMessagesProofread(btn) {
         const provider = getActiveProvider();
-        if (!isProviderAvailable(provider)) {
-            document.body.appendChild(buildConfigPanel());
-            return;
-        }
+        if (!ensureProviderOrOpenConfig(provider)) return;
         if (!isPRPage()) return;
         if (btn?.dataset.ackReadOnlyProofreadBusy === '1') return;
         if (btn) btn.dataset.ackReadOnlyProofreadBusy = '1';
@@ -24127,10 +24119,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     async function runProofreadOnPRTitle(btn) {
         const active = getActiveProvider();
-        if (!isProviderAvailable(active)) {
-            document.body.appendChild(buildConfigPanel());
-            return;
-        }
+        if (!ensureProviderOrOpenConfig(active)) return;
         if (!isPRPage()) return;
         // A second press would start another request and diff dialog.
         if (btn.dataset.ackProofreadBusy === '1') return;
@@ -26769,10 +26758,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
     async function runExpectedReplyForComment(container, commentEl) {
         if (commentEl.dataset.ackLlmBusy === '1') return;
         const provider = getActiveProvider();
-        if (!isProviderAvailable(provider)) {
-            document.body.appendChild(buildConfigPanel());
-            return;
-        }
+        if (!ensureProviderOrOpenConfig(provider)) return;
 
         const bodyEl = container.querySelector(MARKDOWN_BODY_SELECTOR);
         const commentText = String(bodyEl?.innerText || bodyEl?.textContent || '').trim();
@@ -27235,10 +27221,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
     async function suggestDraftReplyForTextarea(ta, commentEl, selectedContainer = null) {
         if (!ta || !commentEl || commentEl.dataset.ackSuggestReplyBusy === '1') return;
         const provider = getActiveProvider();
-        if (!isProviderAvailable(provider)) {
-            document.body.appendChild(buildConfigPanel());
-            return;
-        }
+        if (!ensureProviderOrOpenConfig(provider)) return;
         const pr = parsePR();
         if (!pr || !isSuggestedReplyTextarea(ta)) return;
 
@@ -29483,10 +29466,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const ctx = _diffSelectionCtx;
         if (!ctx) return;
         const { provider } = getTooltipLLMTarget();
-        if (!isProviderAvailable(provider)) {
-            document.body.appendChild(buildConfigPanel());
-            return;
-        }
+        if (!ensureProviderOrOpenConfig(provider)) return;
 
         const reqId = ++_diffSelectionActionReqId;
         // Render into the selection popup's bottom text area (not a separate tooltip).
@@ -30075,10 +30055,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             if (!pr) return;
             const sha = pathCommitSha();
             if (!sha) return;
-            if (!isProviderAvailable(provider)) {
-                document.body.appendChild(buildConfigPanel());
-                return;
-            }
+            if (!ensureProviderOrOpenConfig(provider)) return;
 
             const origText = btn.textContent;
             btn.dataset.ackLlmBusy = '1';
