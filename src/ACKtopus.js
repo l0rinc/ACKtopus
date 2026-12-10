@@ -6293,12 +6293,7 @@
 
         // Only the Jev line filter reads the final diff, so collapsing does not
         // wait for it. The filter becomes ready when the download settles.
-        const finalLineCountsRequest = fetchGithubDiffOrPatchText(
-            `https://github.com/${owner}/${repo}/pull/${prNum}.diff`,
-            `https://api.github.com/repos/${owner}/${repo}/pulls/${prNum}`,
-            'diff',
-            { freshForMs: 0 },
-        ).then((finalDiff) => {
+        const finalLineCountsRequest = fetchPRDiffText({ owner, repo, pr: prNum }).then((finalDiff) => {
             const finalLineCounts = compareFinalDiffLineCounts(finalDiff);
             compareDiagnostics.finalDiffFiles = finalLineCounts.size;
             compareDiagnostics.finalDiffLines = [...finalLineCounts.values()]
@@ -9619,16 +9614,19 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return [...paths];
     }
 
+    // The aggregate diff of the whole pull request, revalidated on every read.
+    function fetchPRDiffText(pr) {
+        return fetchGithubDiffOrPatchText(
+            `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.pr}.diff`,
+            `https://api.github.com/repos/${pr.owner}/${pr.repo}/pulls/${pr.pr}`,
+            'diff',
+            { freshForMs: 0 },
+        );
+    }
+
     async function fetchPRPatchFilePaths(pr) {
         // Only the aggregate diff identifies files still changed in the final PR
-        return extractPatchFilePaths(
-            await fetchGithubDiffOrPatchText(
-                `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.pr}.diff`,
-                `https://api.github.com/repos/${pr.owner}/${pr.repo}/pulls/${pr.pr}`,
-                'diff',
-                { freshForMs: 0 },
-            ),
-        );
+        return extractPatchFilePaths(await fetchPRDiffText(pr));
     }
 
     function comparePatchUrl(path = location.pathname) {
