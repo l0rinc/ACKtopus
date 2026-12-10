@@ -5358,7 +5358,8 @@
     }
 
     function isGitHubRepoPage(path = location.pathname, root = document) {
-        return !!currentGitHubRepo(root, path);
+        // A repository path settles it without reading the page.
+        return !!parseGitHubRepoPath(path) || !!currentGitHubRepo(root, path);
     }
 
     function isPullRequestListPage(path = location.pathname) {
