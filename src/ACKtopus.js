@@ -22065,6 +22065,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     // --- DOM Injection Pipeline ---
     // Keep DOM mutations in a single ordered pipeline so both the initial inject
     // pass and the mutation observers stay consistent and idempotent.
+    // Pages with posted comments, and pages with a comment or description editor.
+    const onCommentPage = (ctx) => ctx.onToolbar && !ctx.onCompare;
+    const onEditorPage = (ctx) => onCommentPage(ctx) || ctx.onCompose;
     const ROOT_INJECTORS = [
         { name: 'jevDescriptionUpdates', when: (ctx) => ctx.onPR && jevConfigured, fn: queueJevDescriptionUpdates },
         { name: 'jevCommentUpdates', when: (ctx) => ctx.onPR && jevConfigured, fn: queueJevCommentUpdates },
@@ -22073,44 +22076,24 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         { name: 'localRepoCompareLinks', when: (ctx) => ctx.onRepositoryPage, fn: rewriteLocalRepoCompareLinks },
         { name: 'pullRequestListPage', when: (ctx) => ctx.onRepositoryPage, fn: enhancePullRequestListPage },
         { name: 'enhanceForcePushLinks', when: (ctx) => ctx.onPR, fn: enhanceForcePushLinks },
-        {
-            name: 'timelineFilter',
-            when: (ctx) => ctx.onToolbar && !ctx.onCompare,
-            fn: applyTimelineFilter,
-        },
-        { name: 'queueLazyComments', when: (ctx) => ctx.onToolbar && !ctx.onCompare, fn: queueLazyComments },
+        { name: 'timelineFilter', when: onCommentPage, fn: applyTimelineFilter },
+        { name: 'queueLazyComments', when: onCommentPage, fn: queueLazyComments },
         { name: 'startReviewButtons', when: (ctx) => ctx.onPR, fn: addStartReviewButtons },
-        {
-            name: 'detailsButtons',
-            when: (ctx) => (ctx.onToolbar && !ctx.onCompare) || ctx.onCompose,
-            fn: addDetailsButtons,
-        },
-        {
-            name: 'trackEditForms',
-            when: (ctx) => (ctx.onToolbar && !ctx.onCompare) || ctx.onCompose,
-            fn: trackEditForms,
-        },
-        {
-            name: 'editorErgonomics',
-            when: (ctx) => (ctx.onToolbar && !ctx.onCompare) || ctx.onCompose,
-            fn: installEditorErgonomics,
-        },
+        { name: 'detailsButtons', when: onEditorPage, fn: addDetailsButtons },
+        { name: 'trackEditForms', when: onEditorPage, fn: trackEditForms },
+        { name: 'editorErgonomics', when: onEditorPage, fn: installEditorErgonomics },
         { name: 'prTitleProofread', when: (ctx) => ctx.onPR, fn: addPRTitleProofreadButton },
-        {
-            name: 'stickyEditToolbar',
-            when: (ctx) => (ctx.onToolbar && !ctx.onCompare) || ctx.onCompose,
-            fn: makeStickyEditToolbar,
-        },
+        { name: 'stickyEditToolbar', when: onEditorPage, fn: makeStickyEditToolbar },
         {
             name: 'quickActions',
-            when: (ctx) => ctx.onToolbar && !ctx.onCompare,
+            when: onCommentPage,
             fn: (root) => {
                 if (root !== document) addQuickCommentActions(root);
             },
         },
         {
             name: 'reactionHover',
-            when: (ctx) => ctx.onToolbar && !ctx.onCompare,
+            when: onCommentPage,
             fn: (root) => {
                 if (root !== document) autoOpenReactionPopup(root);
             },
@@ -22194,7 +22177,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     function runFastEditorAffordances(root, ctx = currentInjectContext()) {
         if (!root || root.nodeType !== 1 || !root.isConnected) return;
-        if (!((ctx.onToolbar && !ctx.onCompare) || ctx.onCompose)) return;
+        if (!onEditorPage(ctx)) return;
         if (!rootMayNeedFastEditorAffordances(root)) return;
         runRootInjectorsForNames(root, FAST_EDITOR_INJECTORS, ctx);
     }
