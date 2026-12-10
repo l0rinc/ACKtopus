@@ -17749,7 +17749,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     function findGithubReviewOptionsAnchor(root = document) {
         return qsa(root, 'button, summary, [role="button"]').find((el) => {
-            if (isUnrelatedGithubGear(el)) return false;
             const hasGear = !!el.querySelector?.('.octicon-gear, svg[class*="octicon-gear"]');
             const label = reviewOptionLabelText(el);
             if (/reviewers|assignees|labels|milestone|projects|development/i.test(label)) return false;
@@ -17757,6 +17756,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 label,
             );
             if (!hasGear && !reviewSettingsLabel) return false;
+            // Walk the ancestors only for the few controls that pass the cheap checks above.
+            if (isUnrelatedGithubGear(el)) return false;
             if (!reviewSettingsLabel && !el.closest?.('#files, #files_bucket, .file-navigation, .diffbar, [data-testid*="diff" i], [class*="Diff"]')) return false;
             return isVisible(el);
         }) || null;
