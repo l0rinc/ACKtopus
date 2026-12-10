@@ -12320,43 +12320,25 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return sections.filter((section) => section.text);
     }
 
-    function splitEntriesByHeading(sectionText) {
-        const text = String(sectionText || '').trim();
-        const header = text.match(/^## [^\n]*(?:\n|$)/)?.[0]?.trimEnd() || '';
-        const body = header ? text.slice(header.length).trim() : text;
-        const entries = body.split(/\n(?=### )/).map((entry) => entry.trim()).filter(Boolean);
-        return { header, entries };
-    }
+    // How the entries of a protected section are separated, and the least each one keeps.
+    const RECIPE_COMMIT_ENTRIES = { splitRe: /\n(?=### )/, joiner: '\n\n', overhead: 2, minEntryChars: 120 };
+    const RECIPE_COMMENT_ENTRIES = { splitRe: /\n\n---\n\n/, joiner: '\n\n---\n\n', overhead: 6, minEntryChars: 180 };
 
-    function compressRecipeEntrySection(sectionText, budget, minEntryChars) {
+    // Gives every entry of an oversized section an equal share of the budget.
+    function compressRecipeEntries(sectionText, budget, { splitRe, joiner, overhead, minEntryChars }) {
         const text = String(sectionText || '');
         if (text.length <= budget) return text;
-        const { header, entries } = splitEntriesByHeading(text);
+        const header = text.match(/^## [^\n]*(?:\n|$)/)?.[0]?.trimEnd() || '';
+        const body = header ? text.slice(header.length).trim() : text;
+        const entries = body.split(splitRe).map((entry) => entry.trim()).filter(Boolean);
         if (entries.length < 2) return truncateMiddle(text, budget);
         const perEntryBudget = Math.max(
             minEntryChars,
-            Math.floor((budget - header.length - entries.length * 2) / entries.length),
+            Math.floor((budget - header.length - entries.length * overhead) / entries.length),
         );
         const out = [header, ...entries.map((entry) => truncateEnd(entry, perEntryBudget))]
             .filter(Boolean)
-            .join('\n\n');
-        return out.length <= budget ? out : truncateMiddle(out, budget);
-    }
-
-    function compressRecipeCommentSection(sectionText, budget) {
-        const text = String(sectionText || '');
-        if (text.length <= budget) return text;
-        const header = text.match(/^## [^\n]*(?:\n|$)/)?.[0]?.trimEnd() || '';
-        const body = header ? text.slice(header.length).trim() : text;
-        const entries = body.split(/\n\n---\n\n/).map((entry) => entry.trim()).filter(Boolean);
-        if (entries.length < 2) return truncateMiddle(text, budget);
-        const perEntryBudget = Math.max(
-            180,
-            Math.floor((budget - header.length - entries.length * 6) / entries.length),
-        );
-        const out = [header, ...entries.map((entry) => truncateEnd(entry, perEntryBudget))]
-            .filter(Boolean)
-            .join('\n\n---\n\n');
+            .join(joiner);
         return out.length <= budget ? out : truncateMiddle(out, budget);
     }
 
@@ -12377,13 +12359,13 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     function compressProtectedRecipeSection(section, budget, opts) {
         const heading = String(section.heading || '').toLowerCase();
         if (opts.preserveCommits && heading.startsWith('commits')) {
-            return compressRecipeEntrySection(section.text, budget, 120);
+            return compressRecipeEntries(section.text, budget, RECIPE_COMMIT_ENTRIES);
         }
         if (
             opts.preserveComments &&
             (heading.startsWith('comments') || heading.startsWith('visible comments'))
         ) {
-            return compressRecipeCommentSection(section.text, budget);
+            return compressRecipeEntries(section.text, budget, RECIPE_COMMENT_ENTRIES);
         }
         return truncateMiddle(section.text, budget);
     }
