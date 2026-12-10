@@ -9471,6 +9471,9 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
 
     // --- Diff Fetching ---
 
+    // Stands in for the body of a deleted file in every patch the script reads.
+    const DELETED_FILE_BODY_MARKER = '@@ deleted file contents omitted @@';
+
     function stripDeletedFileBodiesFromPatch(patchText) {
         const input = String(patchText || '').replace(/\r\n/g, '\n');
         if (!input) return '';
@@ -9504,7 +9507,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                 (line.startsWith('@@ ') || line === 'GIT binary patch' || line.startsWith('Binary files '))
             ) {
                 if (!insertedPlaceholder) {
-                    out.push('@@ deleted file contents omitted @@');
+                    out.push(DELETED_FILE_BODY_MARKER);
                     insertedPlaceholder = true;
                 }
                 skippingDeletedBody = true;
@@ -19238,7 +19241,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (selectedLength > maxChars) return { text: selected.join('\n').slice(0, maxChars), complete: false, found };
         }
         const text = selected.join('\n');
-        return { text, complete: found && !text.includes('@@ deleted file contents omitted @@'), found };
+        return { text, complete: found && !text.includes(DELETED_FILE_BODY_MARKER), found };
     }
 
     function jevCommentPatchHead(patch) {
@@ -19622,7 +19625,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const file = state.anchor?.path;
         const selection = file ? jevCommentPatchForFile(current.patch, file) : {
             text: current.patch.slice(0, 12000),
-            complete: current.patch.length <= 12000 && !current.patch.includes('@@ deleted file contents omitted @@'),
+            complete: current.patch.length <= 12000 && !current.patch.includes(DELETED_FILE_BODY_MARKER),
             found: false,
         };
         state.code_evidence = selection.text;
@@ -20043,7 +20046,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const diffStart = patch.search(/^diff --git /m);
         const diff = diffStart < 0 ? patch : patch.slice(diffStart);
         if (diff.length <= maxChars) {
-            return { text: diff, clipped: diff.includes('@@ deleted file contents omitted @@') };
+            return { text: diff, clipped: diff.includes(DELETED_FILE_BODY_MARKER) };
         }
 
         const files = diff.split(/(?=^diff --git )/m).filter(Boolean);
