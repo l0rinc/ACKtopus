@@ -938,6 +938,8 @@
     const NO_CHANGES_MSG = 'No changes needed; text is already correct';
 
     const OVERVIEW_DESCRIPTION_SELECTOR = 'section[aria-label="Description"]';
+    // The description of a PR or issue, in either of GitHub's two layouts for it.
+    const PR_BODY_SELECTOR = `[data-testid="issue-body"], ${OVERVIEW_DESCRIPTION_SELECTOR}`;
     const OVERVIEW_DESCRIPTION_EDIT_SELECTOR =
         'button[data-dd-action-name="pull_requests.description.edit"], ' +
         'button[data-telemetry-action="pull_requests.description.edit"], button[aria-label="Edit description" i]';
@@ -961,7 +963,7 @@
         const find = (selector) => root.matches?.(selector) ? root : root.querySelector?.(selector);
         const descriptionRoot = find(PR_DESCRIPTION_ROOT_SELECTOR);
         const headerRoot = find(PR_HEADER_ROOT_SELECTOR);
-        const reactOverview = !!find('section[aria-label="Description"], article[id^="issuecomment-"], article[id^="pullrequestreview-"]');
+        const reactOverview = !!find(`${OVERVIEW_DESCRIPTION_SELECTOR}, article[id^="issuecomment-"], article[id^="pullrequestreview-"]`);
         const react = !!find('[data-testid="comment-header"], [data-testid="diff-file"], [data-testid="commit-row-item"], [data-testid="diff-content"]');
         const classic = !!find('#partial-discussion-header, .timeline-comment, .js-file, .js-issue-row');
         const app = find('react-app[app-name="repo"], react-app[app-name="pull-requests"], react-app[app-name="issues-react"]');
@@ -1505,24 +1507,23 @@
         const push = (el) => {
             if (el && el.nodeType === 1) containers.add(el);
         };
-        const descriptionSelector = `[data-testid="issue-body"], ${OVERVIEW_DESCRIPTION_SELECTOR}`;
-        push(root.closest?.(descriptionSelector));
+        push(root.closest?.(PR_BODY_SELECTOR));
         push(root.closest?.(COMMENT_CONTAINER_SELECTOR));
         push(root.closest?.(WIDE_COMMENT_CONTAINER_SELECTOR));
-        qsa(root, descriptionSelector).forEach(push);
+        qsa(root, PR_BODY_SELECTOR).forEach(push);
         qsa(root, COMMENT_CONTAINER_SELECTOR).forEach(push);
         qsa(root, WIDE_COMMENT_CONTAINER_SELECTOR).forEach(push);
 
         for (const container of containers) {
             if (!isVisible(container)) continue;
             const header =
-                (container.matches?.(descriptionSelector) ? container : null) ||
+                (container.matches?.(PR_BODY_SELECTOR) ? container : null) ||
                 container.querySelector?.(COMMENT_HEADER_SELECTOR) ||
                 container;
             const editTrigger = container.querySelector(OVERVIEW_DESCRIPTION_EDIT_SELECTOR) ||
                 findCommentMenuTrigger(header, container);
             const isPRBody =
-                container.matches?.(descriptionSelector) ||
+                container.matches?.(PR_BODY_SELECTOR) ||
                 !!header.querySelector?.('[data-testid="issue-body-header-link"][href*="#issue-"], a[href*="#issue-"]');
             if (isVisible(editTrigger)) return { container, header, isPRBody };
         }
@@ -1536,7 +1537,7 @@
         }
         const visibleRoots = [
             ...new Set([
-                ...qsa(document, `[data-testid="issue-body"], ${OVERVIEW_DESCRIPTION_SELECTOR}`),
+                ...qsa(document, PR_BODY_SELECTOR),
                 ...qsa(document, COMMENT_CONTAINER_SELECTOR),
                 ...qsa(document, WIDE_COMMENT_CONTAINER_SELECTOR),
             ]),
@@ -15227,7 +15228,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const isPRBody =
                 isPRPage() &&
                 (!!commentContainer?.matches?.(PR_DESCRIPTION_ROOT_SELECTOR) ||
-                    !!commentContainer?.closest?.('section[aria-label="Description"], [data-testid="issue-body"]') ||
+                    !!commentContainer?.closest?.(PR_BODY_SELECTOR) ||
                     permalink?.getAttribute('href')?.startsWith('#issue-') ||
                     false);
             proofreadDiagnostics.isPRBody = isPRBody;
@@ -22264,7 +22265,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         PR_BRANCH_SUMMARY_SELECTOR,
         '[data-testid="commit-row-item"]',
         '[data-testid="timeline-commit-row"]',
-        'section[aria-label="Description"]',
+        OVERVIEW_DESCRIPTION_SELECTOR,
         '[class*="prc-PageHeader-PageHeader-"]',
         '[data-listview-item-title-container]',
         '[class*="trailingBadgesContainer"]',
@@ -24175,7 +24176,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const visibleContainers = new Map();
         for (const header of headers) {
             const container =
-                (header.matches?.('[data-testid="issue-body"], section[aria-label="Description"]') ? header : null) ||
+                (header.matches?.(PR_BODY_SELECTOR) ? header : null) ||
                 header.closest(COMMENT_CONTAINER_SELECTOR) ||
                 header.closest('[data-testid="issue-body"]') ||
                 header.parentElement ||
@@ -24211,7 +24212,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 const m = alt.match(/^@([^\s]+)$/);
                 if (m) author = m[1];
             }
-            if (!author && header.matches('section[aria-label="Description"]')) {
+            if (!author && header.matches(OVERVIEW_DESCRIPTION_SELECTOR)) {
                 const prAuthor = readPRSSRData()?.payload?.pullRequestsLayoutRoute?.pullRequest?.author;
                 author = typeof prAuthor === 'string' ? prAuthor : prAuthor?.login || '';
             }
@@ -24339,7 +24340,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const editState = getEditState(headerContainer);
             const author = extractAuthorLogin(header);
             const permalink = getCommentPermalinkEl(header) || header.querySelector('[data-testid="issue-body-header-link"]');
-            const isPRBody = header.matches('[data-testid="issue-body"], section[aria-label="Description"]') || isPRBodyFromPermalink(permalink);
+            const isPRBody = header.matches(PR_BODY_SELECTOR) || isPRBodyFromPermalink(permalink);
             const container = headerContainer;
             const onIssue = isIssuePage(path);
             const canEdit =
@@ -25839,7 +25840,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const review = id.match(/^(?:discussion_r|r)(\d+)$/);
             if (review && node.matches(ANCHORED_COMMENT_SELECTOR)) return { type: 'review', id: review[1] };
             if (/^issue-\d+/.test(id)) return { type: 'pr_body' };
-            if (node.matches?.('section[aria-label="Description"], [data-testid="issue-body"]')) {
+            if (node.matches?.(PR_BODY_SELECTOR)) {
                 return { type: 'pr_body' };
             }
             node = node.parentElement;
