@@ -10750,6 +10750,12 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         }
     }
 
+    // When a comment was posted: the timestamp of its time element, else that element's tooltip or text.
+    function getCommentDate(container) {
+        const timeEl = container.querySelector('relative-time, time');
+        return timeEl?.getAttribute('datetime') || timeEl?.getAttribute('title') || timeEl?.textContent?.trim() || '';
+    }
+
     function getCommentThreadRoot(container) {
         return container?.closest?.(COMMENT_THREAD_SELECTOR) || null;
     }
@@ -11593,14 +11599,13 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                 if (diagnostics) diagnostics.placeholdersSkipped = (diagnostics.placeholdersSkipped || 0) + 1;
                 continue;
             }
-            const timeEl = container.querySelector('relative-time, time, a.timestamp relative-time');
             const loc = getCommentLocationInfo(container, threadRoot);
             const { file, line, commitSha } = loc;
             const threadContext = gatherCommentContext(container);
             const comment = {
                 source: 'visible DOM',
                 author: getCommentAuthor(body) || getCurrentGitHubLogin() || '?',
-                date: timeEl?.getAttribute('datetime') || timeEl?.getAttribute?.('title') || timeEl?.textContent?.trim() || '',
+                date: getCommentDate(container),
                 markdown,
                 permalink: getCommentPermalink(container),
                 threadId: getCommentThreadId(container, threadRoot),
@@ -17867,9 +17872,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const permalinkHref = permalinkEl?.getAttribute?.('href') || '';
         const permalink = permalinkHref ? new URL(permalinkHref, location.href).href : location.href;
         const author = getCommentAuthor(body) || '?';
-        const timeEl = root.querySelector('relative-time, time, a.timestamp relative-time');
-        const date =
-            timeEl?.getAttribute('datetime') || timeEl?.getAttribute?.('title') || timeEl?.textContent?.trim() || '';
+        const date = getCommentDate(root);
         const { file, line, commitSha } = getCommentLocationInfo(root, threadRoot);
         const threadId = threadRoot?.id || threadRoot?.getAttribute?.('data-marker-id') || '';
         const isResolved = !!root.closest('details[data-resolved="true"]');
@@ -17887,15 +17890,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const commentPermalinkEl = getCommentPermalinkEl(commentContainer);
             const commentHref = commentPermalinkEl?.getAttribute?.('href') || '';
             const commentPermalink = commentHref ? new URL(commentHref, location.href).href : '';
-            const commentTimeEl = commentContainer.querySelector('relative-time, time, a.timestamp relative-time');
-            const commentDate =
-                commentTimeEl?.getAttribute('datetime') ||
-                commentTimeEl?.getAttribute?.('title') ||
-                commentTimeEl?.textContent?.trim() ||
-                '';
             threadComments.push({
                 author: getCommentAuthor(bodyEl) || '?',
-                date: commentDate,
+                date: getCommentDate(commentContainer),
                 permalink: commentPermalink,
                 markdown: text,
                 selected:
@@ -26795,18 +26792,13 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             const body = renderBodyMarkdown(bodyEl).trim();
             if (!body || /^nothing to preview$/i.test(body)) continue;
             seen.add(identity);
-            const timeEl = container.querySelector('relative-time, time');
             const threadRoot = getCommentThreadRoot(container);
             const { file, line, commitSha } = getCommentLocationInfo(container, threadRoot);
             entries.push({
                 id: permalink.match(/discussion_r(\d+)/i)?.[1] || '',
                 inReplyTo: '',
                 author: getCommentAuthor(bodyEl) || '?',
-                date:
-                    timeEl?.getAttribute?.('datetime') ||
-                    timeEl?.getAttribute?.('title') ||
-                    timeEl?.textContent?.trim() ||
-                    '',
+                date: getCommentDate(container),
                 body,
                 permalink,
                 source: threadRoot ? 'visible inline comment' : 'visible conversation comment',
