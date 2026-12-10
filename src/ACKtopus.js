@@ -17730,21 +17730,21 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             .join(' ');
     }
 
+    const UNRELATED_GITHUB_GEAR_SELECTOR = [
+        `#${BUTTON_CONTAINER_ID}`,
+        '#acktopus-analysis',
+        '.ack-config-overlay',
+        'header[role="banner"]',
+        '.GlobalNav',
+        '[data-testid^="top-nav"]',
+        '#partial-discussion-sidebar',
+        '#pr-conversation-sidebar',
+        '.discussion-sidebar-item',
+        'nav[aria-label="Repository"]',
+    ].join(', ');
+
     function isUnrelatedGithubGear(el) {
-        return !!el?.closest?.(
-            [
-                `#${BUTTON_CONTAINER_ID}`,
-                '#acktopus-analysis',
-                '.ack-config-overlay',
-                'header[role="banner"]',
-                '.GlobalNav',
-                '[data-testid^="top-nav"]',
-                '#partial-discussion-sidebar',
-                '#pr-conversation-sidebar',
-                '.discussion-sidebar-item',
-                'nav[aria-label="Repository"]',
-            ].join(', '),
-        );
+        return !!el?.closest?.(UNRELATED_GITHUB_GEAR_SELECTOR);
     }
 
     function findGithubReviewOptionsAnchor(root = document) {
