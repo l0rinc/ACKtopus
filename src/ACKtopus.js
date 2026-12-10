@@ -16533,7 +16533,12 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 if (diagnostics) diagnostics.cached = true;
                 return viewerPendingReviewSsrCache.get(scriptEl);
             }
-            const data = JSON.parse(scriptEl.textContent);
+            // readPRSSRData caches the parse of this same element; the payload is often megabytes.
+            const data = readPRSSRData();
+            if (data === null) {
+                if (diagnostics) diagnostics.error = 'embedded data is null or not valid JSON';
+                return null;
+            }
             if (diagnostics) diagnostics.parsed = true;
             const stack = [data];
             const seen = new Set();
