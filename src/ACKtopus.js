@@ -5744,7 +5744,7 @@
         const href = opts.href || location.href;
         if (!isPullRequestListPage(path)) return;
         addPullRequestListSizes(root, opts);
-        queueJevPullRequestList(root, opts);
+        queueJevPullRequestList(opts);
         const login = getCurrentGitHubLogin(root);
         if (!login) return;
         const doc = root?.ownerDocument || document;
@@ -18961,7 +18961,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     function jevRequeueEmptyAnnotations(root = document) {
         if (isPullRequestListPage() && jevEnabled()) {
             jevPullListRecords.clear();
-            queueJevPullRequestList(root);
+            queueJevPullRequestList();
             return;
         }
         if (!jevEnabled() || !jevReviewPageContext()) return;
@@ -21922,7 +21922,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             `${meaning}\nGitHub snapshot: ${new Date(record.at).toISOString()}`);
     }
 
-    function queueJevPullRequestList(root = document, opts = {}) {
+    function queueJevPullRequestList(opts = {}) {
         if ((_ackTesting && !opts.testRun) || !isPullRequestListPage(opts.path || location.pathname)) return;
         const scanRoot = opts.scanRoot || document;
         if (!opts.testRun) jevPullListControls();
@@ -47074,12 +47074,12 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 return { model: 'jev-latest', answers: { target_1: { choice: 'essence_state', probability: .9 } } };
             };
             const options = { path: '/bitcoin/bitcoin/pulls', scanRoot: host, testRun: true };
-            queueJevPullRequestList(document, options);
+            queueJevPullRequestList(options);
             for (let n = 0; n < 15 && jevPullListRunning; n++) await new Promise((resolve) => setTimeout(resolve, 0));
             ackEq(fetches, 1, 'one metadata batch');
             ackEq(calls, 1, 'one paid batch');
             ackAssert(host.querySelector('.ack-jev-pr-list-badges'), 'GraphQL data envelope produces badges');
-            queueJevPullRequestList(document, options);
+            queueJevPullRequestList(options);
             ackEq(fetches, 1, 'fresh metadata is reused');
             ackEq(calls, 1, 'fresh subject result is reused');
             ackEq(unrelated.querySelector('.ack-jev-pr-list-badges'), null, 'page rows outside the fixture are untouched');
@@ -47115,7 +47115,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             jevReadCache = () => null;
             patGraphQL = () => new Promise((resolve) => { release = resolve; });
             jevEvaluate = async () => { paid++; return null; };
-            queueJevPullRequestList(document, { path: '/bitcoin/bitcoin/pulls', scanRoot: host, testRun: true });
+            queueJevPullRequestList({ path: '/bitcoin/bitcoin/pulls', scanRoot: host, testRun: true });
             host.querySelector('a').textContent = 'edited title';
             release({ data: { repository: { p0: { title: 'original title', author: { login: 'author' }, headRefOid: 'a'.repeat(40) } } } });
             for (let n = 0; n < 15 && jevPullListRunning; n++) await new Promise((resolve) => setTimeout(resolve, 0));
