@@ -905,6 +905,7 @@
     const MARKDOWN_BODY_SELECTOR = '.markdown-body, .comment-body, .js-comment-body, [data-testid="markdown-body"]';
     const PENDING_REVIEW_MARKER_SELECTOR =
         '.js-pending-review-comment, .Label--warning, [title*="Pending" i], [aria-label*="Pending" i], [data-testid*="pending" i]';
+    const MINIMIZED_COMMENT_SELECTOR = '.minimized-comment, .Details-content--hidden-not-important';
     const COMMENT_THREAD_SELECTOR =
         '.js-line-comments, [data-testid="review-thread"], .review-thread-component, .inline-comments, details[data-resolved], .js-resolvable-timeline-thread-container';
     const COMMENT_MENU_TRIGGER_SELECTOR =
@@ -2755,7 +2756,7 @@
         );
         const seenControls = new Set(targets.map((item) => item.control));
         for (const comment of getCurrentUserCommentContainers(root, login)) {
-            const minimized = comment.closest?.('.minimized-comment, .Details-content--hidden-not-important');
+            const minimized = comment.closest?.(MINIMIZED_COMMENT_SELECTOR);
             const control = minimized?.querySelector?.('.timeline-comment-header, summary');
             if (!control || seenControls.has(control)) continue;
             seenControls.add(control);
@@ -2764,7 +2765,7 @@
                 control,
                 isOpen: () =>
                     !minimized.isConnected ||
-                    !minimized.matches('.minimized-comment, .Details-content--hidden-not-important'),
+                    !minimized.matches(MINIMIZED_COMMENT_SELECTOR),
                 setOpen: () => control.click(),
             });
         }
@@ -2903,8 +2904,8 @@
             const details = marker.closest?.('details:not([open])');
             if (isSafePendingDetails(details)) push([...details.children].find((child) => child.tagName === 'SUMMARY') || details);
             const minimized =
-                scope.closest?.('.minimized-comment, .Details-content--hidden-not-important') ||
-                scope.querySelector?.('.minimized-comment, .Details-content--hidden-not-important');
+                scope.closest?.(MINIMIZED_COMMENT_SELECTOR) ||
+                scope.querySelector?.(MINIMIZED_COMMENT_SELECTOR);
             if (minimized) push(minimized.querySelector('.timeline-comment-header') || minimized);
         }
         return targets;
