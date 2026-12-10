@@ -14498,10 +14498,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const suggested = String(suggestedText || '');
         const latest = String(latestText || '');
         const suggestionEdits = diffTextEdits(base, suggested);
-        if (!suggestionEdits.length) return { text: latest, applied: 0, conflicts: 0 };
-        if (latest === base) {
-            return { text: suggested, applied: suggestionEdits.length, conflicts: 0 };
-        }
+        if (!suggestionEdits.length) return { text: latest, conflicts: 0 };
+        if (latest === base) return { text: suggested, conflicts: 0 };
 
         const latestEdits = diffTextEdits(base, latest);
         const applicable = suggestionEdits.filter(
@@ -14516,11 +14514,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         for (const edit of mapped.sort((a, b) => b.start - a.start || b.end - a.end)) {
             text = text.slice(0, edit.start) + edit.text + text.slice(edit.end);
         }
-        return {
-            text,
-            applied: applicable.length,
-            conflicts: suggestionEdits.length - applicable.length,
-        };
+        return { text, conflicts: suggestionEdits.length - applicable.length };
     }
 
     function countDiffLines(oldText, newText) {
