@@ -2624,6 +2624,11 @@
             .includes(needle);
     }
 
+    // A details element's own summary, not one nested deeper.
+    function directSummary(details) {
+        return [...(details.children || [])].find((child) => child.tagName === 'SUMMARY');
+    }
+
     function isSafeReviewThreadDetails(details) {
         if (!details || details.closest?.(MARKDOWN_BODY_SELECTOR)) return false;
         if (details.classList?.contains('details-overlay')) return false;
@@ -2631,7 +2636,7 @@
         if (details.classList?.contains('new-reactions-dropdown')) return false;
         if (details.classList?.contains('js-comment-header-reaction-button')) return false;
         if (details.getAttribute?.('data-target') === 'action-menu.overlay') return false;
-        const summary = [...(details.children || [])].find((child) => child.tagName === 'SUMMARY');
+        const summary = directSummary(details);
         if (!summary || summary.classList?.contains('timeline-comment-action')) return false;
         if (hasAttrContaining(summary, 'aria-haspopup', 'menu')) return false;
         if (hasAttrContaining(summary, 'aria-label', 'reaction') || hasAttrContaining(summary, 'aria-label', 'react'))
@@ -2713,7 +2718,7 @@
             'details[data-resolved], details.js-resolvable-timeline-thread-container, .outdated-comment details',
         )) {
             if (!isSafeReviewThreadDetails(details)) continue;
-            const summary = [...(details.children || [])].find((child) => child.tagName === 'SUMMARY');
+            const summary = directSummary(details);
             push({
                 scope: details,
                 control: summary,
@@ -2904,7 +2909,7 @@
             const scope =
                 marker.closest?.(`${COMMENT_CONTAINER_SELECTOR}, ${COMMENT_THREAD_SELECTOR}`) || marker;
             const details = marker.closest?.('details:not([open])');
-            if (isSafePendingDetails(details)) push([...details.children].find((child) => child.tagName === 'SUMMARY') || details);
+            if (isSafePendingDetails(details)) push(directSummary(details) || details);
             const minimized =
                 scope.closest?.(MINIMIZED_COMMENT_SELECTOR) ||
                 scope.querySelector?.(MINIMIZED_COMMENT_SELECTOR);
@@ -3975,7 +3980,7 @@
     function visibleReviewCommentHashTarget(target) {
         const closedDetails = target?.closest?.('details:not([open])');
         if (closedDetails && isSafeReviewThreadDetails(closedDetails)) {
-            return [...closedDetails.children].find((child) => child.tagName === 'SUMMARY') || closedDetails;
+            return directSummary(closedDetails) || closedDetails;
         }
         const hiddenBody = target?.closest?.('[data-target="review-thread-collapsible.body"][hidden]');
         return hiddenBody?.closest?.(REVIEW_THREAD_SCOPE_SELECTOR) || target;
