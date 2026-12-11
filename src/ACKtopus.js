@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.312
+// @version      1.313
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -7931,7 +7931,9 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         panel.appendChild(ghTitle);
         const ghDesc = document.createElement('div');
         ghDesc.textContent =
-            'Personal Access Token for authenticated API reads (5000/hr vs 60/hr). For a private repository, grant this token access to that repository with Pull requests, Issues, and Contents read permissions. ACKtopus uses your GitHub page session for edits, replies, and reviews, so the token does not need write access.';
+            'Authenticates GitHub API reads (5,000 REST requests per hour with a token, 60 anonymously). ' +
+            'For private repositories, choose the resource owner and select the repositories in GitHub’s token form. ' +
+            'Edits, replies, and reviews use your GitHub session.';
         Object.assign(ghDesc.style, { fontSize: '11px', color: '#8b949e', marginBottom: '6px' });
         panel.appendChild(ghDesc);
         const ghRow = document.createElement('div');
@@ -7960,7 +7962,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         ghRow.appendChild(ghStatus);
         panel.appendChild(ghRow);
         const ghHelp = document.createElement('a');
-        ghHelp.href = 'https://github.com/settings/tokens?type=beta';
+        ghHelp.href =
+            'https://github.com/settings/personal-access-tokens/new?pull_requests=read&issues=read&contents=read';
         ghHelp.target = '_blank';
         ghHelp.textContent = 'Create fine-grained read token \u2192';
         Object.assign(ghHelp.style, {
@@ -49015,7 +49018,6 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(configFn.includes('updateGithubPatStatus(ghInput, ghStatus)'), 'renders known PAT validity state');
         ackAssert(configFn.includes("ghInput.addEventListener('input'"), 'updates PAT state as a replacement is typed');
         ackAssert(configFn.includes("GM_deleteValue('github_pat')"), 'clears stored PAT when field is empty');
-        ackAssert(configFn.includes('settings/tokens'), 'links to GitHub token page');
     });
 
     ackTest('config panel exposes robot recipe instructions and getLLMConfig loads them', () => {
@@ -58651,9 +58653,16 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         }
     });
 
-    ackTest('config panel documents read-only GitHub PAT use', () => {
-        ackAssert(_ackSource.includes('authenticated API reads'), 'limits the PAT to API reads');
-        ackAssert(_ackSource.includes('does not need write access'), 'does not request write access');
+    ackTest('config panel links to a read-only GitHub PAT template', () => {
+        const panel = buildConfigPanel();
+        const link = panel.querySelector('a[href^="https://github.com/settings/"]');
+        ackAssert(link, 'links to GitHub token setup');
+        const url = new URL(link.href);
+        ackEq(url.pathname, '/settings/personal-access-tokens/new', 'opens the token creation form directly');
+        ackDeepEq(Object.fromEntries(url.searchParams), { pull_requests: 'read', issues: 'read', contents: 'read' },
+            'prefills only the read permissions and leaves token details up to the user');
+        ackAssert(panel.textContent.includes('Edits, replies, and reviews use your GitHub session.'),
+            'tells users which authentication is used for writes');
     });
 
     ackTest('design principle: DOM-first for writes documented at all key sites', () => {
