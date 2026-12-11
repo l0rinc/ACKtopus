@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.315
+// @version      1.316
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -996,15 +996,11 @@
         };
     }
 
-    function postedPRDescriptionBody(candidate) {
-        if (!candidate || candidate.matches('textarea, form, [contenteditable="true"]')) return null;
-        const draftEditor = `${EDIT_FORM_SELECTOR}, [data-testid="markdown-editor"], [class*="commentBoxContainer__"]`;
-        return qsa(candidate, MARKDOWN_BODY_SELECTOR).find(body => !body.closest(draftEditor)) || null;
-    }
-
     function findPostedPRDescriptionBody(root) {
+        const draftEditor = `${EDIT_FORM_SELECTOR}, [data-testid="markdown-editor"], [class*="commentBoxContainer__"]`;
         for (const candidate of qsa(root, PR_DESCRIPTION_ROOT_SELECTOR)) {
-            const body = postedPRDescriptionBody(candidate);
+            if (candidate.matches('textarea, form, [contenteditable="true"]')) continue;
+            const body = qsa(candidate, MARKDOWN_BODY_SELECTOR).find(el => !el.closest(draftEditor));
             if (body) return body;
         }
         return null;
@@ -20823,13 +20819,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         });
     }
 
-    function jevPRDescriptionBody(root = document) {
-        if (!isPRConversationPage()) return null;
-        return postedPRDescriptionBody(root.closest?.(PR_DESCRIPTION_ROOT_SELECTOR)) ||
-            findPostedPRDescriptionBody(root) ||
-            (root === document ? null : findPostedPRDescriptionBody(document));
-    }
-
     function jevDescriptionText(body) {
         return textWithoutAcktopusDecorations(body).replace(/\r\n/g, '\n');
     }
@@ -21172,7 +21161,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             return;
         }
         const pr = jevReviewPageContext();
-        const body = jevPRDescriptionBody();
+        const body = findPostedPRDescriptionBody(document);
         if (!pr || !body || !body.isConnected) {
             jevDiagnostic('description waiting for DOM', () => ({
                 pathname: location.pathname,
@@ -21438,7 +21427,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     function jevInvalidateChangedDescription(mutations) {
         if (_ackTesting || !jevDescriptionReadingEnabled() || !isPRConversationPage()) return;
-        const body = jevPRDescriptionBody();
+        const body = findPostedPRDescriptionBody(document);
         if (!body) return;
         const isJevOnlyNode = (node) =>
             node?.nodeType === 1 &&
@@ -33535,50 +33524,38 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         }
     });
 
-    ackTest('PR description lookup recognizes the issue permalink without confusing a nearby reply', () => {
-        const originalConversationPage = isPRConversationPage;
+    ackTest('PR description lookup recognizes the issue permalink or named partial after a reply', () => {
         const root = document.createElement('div');
-        root.innerHTML = '<article id="issuecomment-982348"><div class="markdown-body">A reply comes first.</div></article>' +
-            '<div id="issue-5876460237"><header><a id="issue-5876460237-permalink" href="#issue-5876460237">Posted</a></header>' +
-            '<div class="comment-body">The description.</div></div>';
-        try {
-            isPRConversationPage = () => true;
-            const description = root.querySelector('.comment-body');
-            ackEq(findPRDescriptionBody(root), description, 'uses GitHub’s description permalink');
-            ackEq(jevPRDescriptionBody(root), description, 'shares the description lookup with Jev');
-            root.querySelector('[id$="-permalink"]').remove();
-            ackEq(findPostedPRDescriptionBody(root), null, 'an ordinary Markdown body alone is insufficient');
-        } finally { isPRConversationPage = originalConversationPage; }
+        root.innerHTML = `<article id="issuecomment-982348"><div class="markdown-body">A reply comes first.</div></article>
+            <rails-partial>
+                <div id="issue-5876460237">
+                    <header><a id="issue-5876460237-permalink" href="#issue-5876460237">Posted</a></header>
+                    <div class="comment-body">The description.</div>
+                </div>
+            </rails-partial>`;
+        const description = root.querySelector('.comment-body');
+        ackEq(findPRDescriptionBody(root), description, 'uses GitHub’s description permalink');
+        root.querySelector('[id$="-permalink"]').remove();
+        ackEq(findPostedPRDescriptionBody(root), null, 'an ordinary Markdown body alone is insufficient');
+        root.querySelector('rails-partial').dataset.partialName = 'pullRequestsConversationsRoute.Body';
+        ackEq(findPostedPRDescriptionBody(root), description, 'the named partial identifies the posted body');
     });
 
-    ackTest('PR description lookup uses native body partials and the overview reaction region', () => {
-        const root = document.createElement('div');
-        root.innerHTML = `<section>
-            <article id="issuecomment-982348"><div class="markdown-body">A reply comes first.</div></article>
-            <rails-partial data-partial-name="pullRequestsConversationsRoute.Body">
-                <div class="markdown-body">Posted description.</div>
-            </rails-partial>
-        </section>`;
-        const partial = root.querySelector('rails-partial');
-        const description = partial.querySelector('.markdown-body');
-        ackEq(findPRDescriptionBody(root), description, 'the named partial identifies the posted body');
-        ackEq(jevPRDescriptionBody(root), description, 'Jev uses the same posted body');
-        partial.remove();
-
-        const overview = document.createElement('section');
-        overview.innerHTML = `<div>
+    ackTest('PR description lookup uses the innermost overview reaction region and skips previews', () => {
+        const outer = document.createElement('section');
+        outer.innerHTML = `<section><div>
             <div class="commentBoxContainer__fixture"><div class="markdown-body">Draft preview.</div></div>
             <div class="markdown-body">Posted description.</div>
             <div><div aria-label="Reactions for the description">
                 <button data-dd-action-name="pull_requests.description.open_reactions"></button>
             </div></div>
-        </div>`;
-        root.firstElementChild.append(overview);
-        const postedBody = overview.querySelectorAll('.markdown-body')[1];
-        ackEq(detectGitHubLayout(root).descriptionRoot, overview, 'the outer section does not own the reaction region');
-        ackEq(jevPRDescriptionBody(overview), postedBody, 'finds the authored description after the editor preview');
+        </div></section>`;
+        const overview = outer.firstElementChild;
+        const postedBody = overview.querySelector(':scope > div > .markdown-body');
+        ackEq(detectGitHubLayout(outer).descriptionRoot, overview, 'the outer section does not own the reaction region');
+        ackEq(findPostedPRDescriptionBody(overview), postedBody, 'finds the authored description after the editor preview');
         postedBody.remove();
-        ackEq(findPRDescriptionBody(root), null, 'never uses the editor preview as the posted description');
+        ackEq(findPRDescriptionBody(outer), null, 'never uses the editor preview as the posted description');
     });
 
     ackTest('Jev skips GitHub’s empty description placeholder', () => {
@@ -36323,7 +36300,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const install = sourceSection(_ackSource, 'function installDiffSelectionActions', 'function hideDiffSelectionToolbar');
         ackAssert(install.includes("t?.closest?.('.ack-jev-line-priority, .ack-jev-description-priority')"),
             'the document pointer guard treats reading-guide emojis as selection UI');
-        const bind = sourceSection(_ackSource, 'function bindJevReadingHover', 'function jevPRDescriptionBody');
+        const bind = sourceSection(_ackSource, 'function bindJevReadingHover', 'function jevDescriptionText');
         ackAssert(bind.includes("event.key === 'Enter' || event.key === ' '"),
             'keyboard activation opens the same explanation');
         const summary = sourceSection(_ackSource, 'function queueDiffSelectionOneLiner', 'function installDiffSelectionActions');
@@ -36552,7 +36529,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
     ackTest('Jev finds the PR description in the current GitHub Conversation DOM', () => {
         // Reduced from a saved React Conversation page. GitHub does not add an
         // issue-body id or data-testid to this server-rendered PR body.
-        const oldConversation = isPRConversationPage;
         const host = document.createElement('div');
         host.innerHTML = `<form class="js-issue-update">
             <section aria-label="Description"><div class="markdown-body">Draft preview.</div></section>
@@ -36569,13 +36545,13 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
           </div>`;
         document.body.appendChild(host);
         try {
-            isPRConversationPage = () => true;
             const description = host.querySelector('[id^="pullrequest-"] .markdown-body');
             ackEq(findPRDescriptionBody(host), description, 'general review tools skip the draft preview');
-            ackEq(jevPRDescriptionBody(host), description, 'Jev skips the draft preview and finds the posted body');
-            ackEq(jevPRDescriptionBody(description), description, 'a mutation inside the description resolves the same body');
+            ackEq(findPostedPRDescriptionBody(document), description, 'Jev skips the draft preview and finds the posted body');
+            const replacement = description.cloneNode(true);
+            description.replaceWith(replacement);
+            ackEq(findPostedPRDescriptionBody(document), replacement, 'a rerender replaces the posted body');
         } finally {
-            isPRConversationPage = oldConversation;
             host.remove();
         }
     });
