@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.313
+// @version      1.314
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -8434,7 +8434,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             color: '#8b949e',
         });
         const testCounter = document.createElement('span');
-        testCounter.textContent = '0/' + _ackTests.length;
+        testCounter.textContent = `0/${_ackTests.length} run`;
         const testStatus = document.createElement('span');
         testStatus.textContent = 'Ready';
         testStatus.style.color = '#8b949e';
@@ -8493,34 +8493,38 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             if (runTestsBtn.dataset.ackRunning === '1') return;
             runTestsBtn.dataset.ackRunning = '1';
             runTestsBtn.disabled = true;
-            testCounter.textContent = '0/' + _ackTests.length;
+            testCounter.textContent = `0/${_ackTests.length} run`;
             testStatus.textContent = '▸ running…';
             testStatus.style.color = '#8b949e';
             testFill.style.width = '0%';
             testFill.style.background = '#238636';
             testDetails.textContent = '';
             testDetails.style.display = 'none';
+            const addDetail = (message, color) => {
+                testDetails.style.display = '';
+                const line = document.createElement('div');
+                line.style.color = color;
+                line.textContent = message;
+                testDetails.appendChild(line);
+            };
             runACKtopusTests((passed, failed, total, name, ok, skipped = 0, error = '') => {
-                const done = passed + failed + skipped;
-                testCounter.textContent = `${done}/${total}`;
-                testFill.style.width = `${((done / total) * 100).toFixed(1)}%`;
-                if (failed > 0) testFill.style.background = '#f85149';
-                if (!ok) {
-                    testDetails.style.display = '';
-                    const line = document.createElement('div');
-                    line.style.color = '#f85149';
-                    line.textContent = error ? `❌ ${name}: ${error}` : `❌ ${name}`;
-                    testDetails.appendChild(line);
-                }
+                const run = passed + failed;
+                testCounter.textContent = `${run}/${total} run`;
+                testFill.style.width = `${(((run + skipped) / total) * 100).toFixed(1)}%`;
+                if (failed) testFill.style.background = '#f85149';
+                if (!ok) addDetail(error ? `❌ ${name}: ${error}` : `❌ ${name}`, '#f85149');
             })
-                .then(({ passed, failed, skipped }) => {
-                    if (failed === 0) {
-                        testStatus.textContent = `✅ ${passed} passed${skipped ? ` (${skipped} skipped)` : ''}`;
-                        testStatus.style.color = '#3fb950';
-                    } else {
-                        testStatus.textContent = `❌ ${failed} failed`;
-                        testStatus.style.color = '#f85149';
+                .then(({ passed, failed, skipped, skippedTests, busy }) => {
+                    if (busy) {
+                        testStatus.textContent = 'Another self-test run is active';
+                        return;
                     }
+                    const color = failed ? '#f85149' : skipped ? '#d29922' : '#3fb950';
+                    const counts = [`${passed} passed`, failed && `${failed} failed`, skipped && `${skipped} skipped`];
+                    testStatus.textContent = counts.filter(Boolean).join(' · ');
+                    testStatus.style.color = color;
+                    testFill.style.background = color;
+                    for (const { name, reason } of skippedTests) addDetail(`Skipped ${name} — ${reason}`, '#d29922');
                 })
                 .catch((error) => {
                     testStatus.textContent = '❌ Could not run tests';
@@ -48084,6 +48088,8 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         ackEq(resolved.get('Second Person|second@example.com')?.login, 'unrelated-login-two');
     });
 
+    const testAvatarDataUrl = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+
     ackTest('addCoAuthorAvatars recognizes classic GitHub avatar markup', () => {
         const root = document.createElement('div');
         root.innerHTML = `<div class="commit">
@@ -48097,7 +48103,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             ${['l0rinc', 'optout21', 'sedited', 'w0xlt', 'achow101', 'pablomartin4btc']
                 .map(
                     (login) =>
-                        `<a href="/${login}"><img data-test-selector="commits-avatar-stack-avatar-image" alt="@${login}" src="https://github.com/${login}.png"></a>`,
+                        `<a href="/${login}"><img data-test-selector="commits-avatar-stack-avatar-image" alt="@${login}" src="${testAvatarDataUrl}"></a>`,
                 )
                 .join('')}
         </div>`;
@@ -48130,7 +48136,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         for (const login of ['l0rinc', 'achow101']) {
             commit.insertAdjacentHTML(
                 'beforeend',
-                `<a href="/${login}"><img data-test-selector="commits-avatar-stack-avatar-image" alt="@${login}" src="https://github.com/${login}.png"></a>`,
+                `<a href="/${login}"><img data-test-selector="commits-avatar-stack-avatar-image" alt="@${login}" src="${testAvatarDataUrl}"></a>`,
             );
         }
         addCoAuthorAvatars(root);
@@ -48919,7 +48925,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
 
     ackTest('private-repository API readers share one PAT access probe and stop after denial', async () => {
         const repoKey = currentGithubRepoKey();
-        if (!repoKey) return;
+        ackAssert(repoKey, 'the fixture URL identifies a repository');
         const originalRequest = GM_xmlhttpRequest;
         const originalPat = GM_getValue('github_pat', null);
         let calls = 0;
@@ -58313,7 +58319,8 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             ta.value = 'New draft comment';
             ta.dispatchEvent(new Event('input', { bubbles: true }));
             ackEq(shouldConfirmEditSave(form), false, 'new comment never requires edit diff confirmation');
-            const ok = saveBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+            // Exercise the click handlers without triggering form submission.
+            const ok = saveBtn.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
             ackEq(ok, true, 'new comment click is not intercepted by edit diff confirmation');
             ackEq(clickEvents, 1, 'new comment button click reaches the native handler');
             ackEq(document.querySelector('.ack-diff-dialog-overlay'), null, 'new comment click does not open diff dialog');
@@ -59735,7 +59742,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
     ackDomTest('DOM: user-login meta exists', () => {
         const meta = document.querySelector('meta[name="user-login"]');
         const loggedOut = !meta?.content?.trim() && !!document.querySelector('a[href^="/login"]');
-        if (loggedOut) return; // logged-out page, skip cleanly
+        if (loggedOut) return 'GitHub is signed out.';
         ackAssert(meta, 'meta[name="user-login"] not found — logged in?');
         ackAssert(meta.content.trim().length > 0, 'user-login is empty');
     });
@@ -59758,26 +59765,26 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
     });
 
     ackDomTest('DOM: parsePR matches current URL (if on PR page)', () => {
-        const pr = parsePR(location.pathname);
-        if (!pr) return; // not on a PR page, skip
-        ackAssert(pr.owner && pr.repo && pr.pr, 'parsePR returned incomplete result');
+        if (!isPRPage()) return 'Requires a pull request page.';
+        const pr = parsePR();
+        ackAssert(pr?.owner && pr.repo && pr.pr, 'parsePR returned an incomplete result');
     });
 
     ackDomTest('DOM: ACKtopus toolbar injected', () => {
-        if (!isToolbarPage()) return;
+        if (!isToolbarPage()) return 'Requires a page with the ACKtopus toolbar.';
         const wrapper = document.getElementById('acktopus-buttons');
         ackAssert(wrapper, 'toolbar wrapper (#acktopus-buttons) not found — inject may have failed');
     });
 
     ackDomTest('DOM: toolbar has settings button with logo', () => {
         const wrapper = document.getElementById('acktopus-buttons');
-        if (!wrapper) return;
-        const svg = wrapper.querySelector('svg');
+        if (!wrapper) return 'The ACKtopus toolbar is absent.';
+        const svg = wrapper.querySelector('button[title="ACKtopus settings"] svg');
         ackAssert(svg, 'no SVG logo in toolbar');
     });
 
     ackDomTest('DOM: COMMENT_CONTAINER_SELECTOR matches on PR conversation pages', () => {
-        if (!isPRConversationPage(location.pathname)) return;
+        if (!isPRConversationPage()) return 'Requires the pull request Conversation tab.';
         const containerOrDescSel = `${COMMENT_CONTAINER_SELECTOR}, ${PR_DESCRIPTION_ROOT_SELECTOR}`;
         const containers = document.querySelectorAll(containerOrDescSel);
         // A PR page should have at least the PR description or a comment container
@@ -59788,15 +59795,15 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
     });
 
     ackDomTest('DOM: MARKDOWN_BODY_SELECTOR matches on PR conversation pages', () => {
-        if (!isPRConversationPage(location.pathname)) return;
+        if (!isPRConversationPage()) return 'Requires the pull request Conversation tab.';
         const bodies = document.querySelectorAll(MARKDOWN_BODY_SELECTOR);
         ackAssert(bodies.length > 0, `MARKDOWN_BODY_SELECTOR ("${MARKDOWN_BODY_SELECTOR}") matched 0 elements`);
     });
 
     ackDomTest('DOM: comment headers findable inside containers', () => {
-        if (!isPRConversationPage(location.pathname)) return;
+        if (!isPRConversationPage()) return 'Requires the pull request Conversation tab.';
         const containers = document.querySelectorAll(COMMENT_CONTAINER_SELECTOR);
-        if (containers.length === 0) return;
+        if (containers.length === 0) return 'No comment containers are present.';
         const headerSel = `${COMMENT_HEADER_SELECTOR}, [data-morpheus-enabled], [class*="__activityHeader"], [class*="activityHeader__"]`;
         let found = 0;
         for (const c of containers) {
@@ -59809,16 +59816,17 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
     });
 
     ackDomTest('DOM: quick-action icons injected on comments', () => {
-        if (!isPRConversationPage(location.pathname)) return;
+        if (!isPRConversationPage()) return 'Requires the pull request Conversation tab.';
         const actions = document.querySelectorAll('.ack-quick-actions');
         // After inject, there should be action icons on comments
         if (actions.length > 0) return;
         const myComment = document.querySelector('.timeline-comment.current-user, .review-comment.current-user');
-        ackAssert(!myComment, '.ack-quick-actions not found — addQuickCommentActions may have failed');
+        if (!myComment) return 'No loaded comment with expected quick actions was identified.';
+        ackAssert(false, '.ack-quick-actions not found — addQuickCommentActions may have failed');
     });
 
     ackDomTest('DOM: reaction smiley triggers findable', () => {
-        if (!isPRPage(location.pathname)) return;
+        if (!isPRPage()) return 'Requires a pull request page.';
         // autoOpenReactionPopup marks add-reaction triggers (details or button) with
         // data-ack-reaction-hover. Existing reaction buttons may also contain smiley
         // icons and are intentionally ignored.
@@ -59866,7 +59874,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         const addReactionTriggers = [...triggerSet].filter(
             (el) => !isExistingReactionButton(el) && !isOwnReactionTrigger(el),
         );
-        if (addReactionTriggers.length === 0) return; // no add-reaction trigger on this page state, skip
+        if (addReactionTriggers.length === 0) return 'No add-reaction controls are present.';
         const processed = addReactionTriggers.filter((el) => el.dataset.ackReactionHover);
         ackAssert(
             processed.length > 0,
@@ -59875,7 +59883,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
     });
 
     ackDomTest('DOM: no duplicate diff selection helper UI nodes', () => {
-        if (!isPRPage(location.pathname)) return;
+        if (!isPRPage()) return 'Requires a pull request page.';
         ackAssert(
             document.querySelectorAll(`#${DIFF_SELECTION_TOOLBAR_ID}`).length <= 1,
             'duplicate diff selection toolbar nodes found',
@@ -59884,11 +59892,11 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
 
     ackDomTest('DOM: PR files toolbar contains no comment-editor buttons', () => {
         // Regression guard: our toolbar button injector must not match the PR files toolbar.
-        if (!/\/pull\/\d+\/(files|changes)/.test(location.pathname)) return;
+        if (!/\/pull\/\d+\/(files|changes)/.test(location.pathname)) return 'Requires the Files changed tab.';
         const toolbars = document.querySelectorAll(
             'section[class*="PullRequestFilesToolbar-module__toolbar"], [data-testid="pr-files-toolbar"]',
         );
-        if (toolbars.length === 0) return; // older UI / not hydrated yet
+        if (toolbars.length === 0) return 'No files toolbar is present in this layout.';
         for (const tb of toolbars) {
             const bad = tb.querySelectorAll(
                 '.ack-details-btn, .ack-toolbar-proofread, .ack-toolbar-suggest-reply',
@@ -59898,10 +59906,9 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
     });
 
     ackDomTest('DOM: kebab menu buttons exist in comment containers', () => {
-        if (!isPRConversationPage(location.pathname)) return;
-        if (/\/pull\/\d+\/(?:files|changes)(?:\/|$)/.test(location.pathname)) return;
+        if (!isPRConversationPage()) return 'Requires the pull request Conversation tab.';
         const containers = document.querySelectorAll(COMMENT_CONTAINER_SELECTOR);
-        if (containers.length === 0) return;
+        if (containers.length === 0) return 'No comment containers are present.';
         let found = 0;
         let broadCandidates = 0;
         const broadSel =
@@ -59919,51 +59926,50 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         // Some pages only contain system/bot comments with no action menu at all.
         // Only fail when broader menu-like controls exist but our shared selector
         // fails to match any of them.
-        if (broadCandidates > 0) {
-            ackAssert(
-                found > 0,
-                `0/${containers.length} containers matched COMMENT_MENU_TRIGGER_SELECTOR despite ${broadCandidates} broad menu candidates`,
-            );
-        }
+        if (!broadCandidates) return 'No comment action menus are present.';
+        ackAssert(
+            found > 0,
+            `0/${containers.length} containers matched COMMENT_MENU_TRIGGER_SELECTOR despite ${broadCandidates} broad menu candidates`,
+        );
     });
 
     ackDomTest('DOM: diff file headers findable on /files or /changes page', () => {
-        if (!/\/pull\/\d+\/(?:files|changes)/.test(location.pathname)) return;
+        if (!/\/pull\/\d+\/(?:files|changes)/.test(location.pathname)) return 'Requires the Files changed tab.';
         const fileHeaders = document.querySelectorAll(DIFF_FILE_HEADER_SELECTOR);
         ackAssert(fileHeaders.length > 0, 'no diff file headers found on /files or /changes page');
     });
 
     ackDomTest('DOM: diff code cells exist on /files or /changes pages', () => {
-        if (!/\/pull\/\d+\/(files|changes)/.test(location.pathname)) return;
+        if (!/\/pull\/\d+\/(files|changes)/.test(location.pathname)) return 'Requires the Files changed tab.';
         const cells = document.querySelectorAll(
             `${DIFF_CODE_CELL_SELECTOR}, .blob-code-inner, .diff-text-cell, code.diff-text, ` +
                 '[data-testid="diff-line"], [data-testid="diff-line-content"], ' +
                 '[class*="DiffLine"], [class*="blobCode"]',
         );
         if (cells.length === 0 && document.querySelectorAll('table').length === 0 && document.querySelector(DIFF_FILE_HEADER_SELECTOR)) {
-            return; // all files on this diff view are currently collapsed / unrendered
+            return 'No expanded file diff is rendered.';
         }
         ackAssert(cells.length > 0, 'no diff code cells found (diff not loaded / selector stale)');
     });
 
     ackDomTest('DOM: reaction buttons present when reaction containers exist', () => {
-        if (!isPRPage(location.pathname)) return;
+        if (!isPRPage()) return 'Requires a pull request page.';
         const btns = document.querySelectorAll(`button[data-reaction-content], ${REACT_REACTION_CHIP_SELECTOR}`);
         // Only check if there are any reactions on the page at all
         const anyReaction = document.querySelector('.comment-reactions, .js-comment-reactions-options');
-        if (!anyReaction) return;
+        if (!anyReaction) return 'No reaction containers are present.';
         ackAssert(btns.length > 0, 'reaction containers exist but no reaction chip button found');
     });
 
     ackDomTest('DOM: PR title element findable', () => {
-        if (!isPRPage(location.pathname)) return;
+        if (!isPRPage()) return 'Requires a pull request page.';
         const { titleHost, titleTextEl } = findPRTitleDom();
         const title = titleTextEl || titleHost;
         ackAssert(title, 'PR title element not found — GitHub may have changed DOM');
     });
 
     ackDomTest('DOM: PR title proofread button injected into header actions', () => {
-        if (!isPRPage(location.pathname)) return;
+        if (!isPRPage()) return 'Requires a pull request page.';
         const btns = document.querySelectorAll('.ack-pr-title-proofread');
         ackEq(btns.length, 1, `expected 1 .ack-pr-title-proofread, found ${btns.length}`);
         const actions = document.querySelector('[data-component="PH_Actions"]');
@@ -59971,20 +59977,20 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
     });
 
     ackDomTest('DOM: PR header contains no comment quick-actions', () => {
-        if (!isPRPage(location.pathname)) return;
+        if (!isPRPage()) return 'Requires a pull request page.';
         const headerRoot =
             document.getElementById('partial-discussion-header') ||
             document.querySelector('[data-component="PH_Actions"]')?.closest('header') ||
             null;
-        if (!headerRoot) return;
+        if (!headerRoot) return 'No recognized PR header is present.';
         const bad = headerRoot.querySelectorAll('.ack-quick-actions');
         ackEq(bad.length, 0, `expected 0 .ack-quick-actions inside PR header, found ${bad.length}`);
     });
 
     ackDomTest('DOM: ACK panel element exists (if toolbar injected)', () => {
-        if (!isPRPage(location.pathname)) return;
+        if (!isPRPage()) return 'Requires a pull request page.';
         const wrapper = document.getElementById('acktopus-buttons');
-        if (!wrapper) return; // toolbar not injected, skip
+        if (!wrapper) return 'The ACKtopus toolbar is absent.';
         const panel = document.getElementById(ACK_PANEL_ID);
         ackAssert(panel, `ACK panel (#${ACK_PANEL_ID}) not found inside toolbar wrapper`);
     });
@@ -59997,6 +60003,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
     ackDomTest('DOM: data-ack-quick-processed markers consistent', () => {
         // Every element with the marker should have a .ack-quick-actions child
         const marked = document.querySelectorAll('[data-ack-quick-processed]');
+        if (!marked.length) return 'No processed comment headers are present.';
         let orphans = 0;
         for (const el of marked) {
             if (!el.querySelector('.ack-quick-actions')) orphans++;
@@ -60014,7 +60021,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         const commentTas = [...allTas].filter(
             (ta) => ta.classList.contains('js-comment-field') || ta.name === 'comment[body]',
         );
-        if (commentTas.length === 0) return;
+        if (commentTas.length === 0) return 'No inline comment textareas are present.';
         ackAssert(
             tas.length >= commentTas.length,
             `COMMENT_TA_SELECTOR found ${tas.length} but manual check found ${commentTas.length} — selector may be incomplete`,
@@ -60277,9 +60284,10 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             env = buildSelfTestEnvironment(frame, isGitHub ? pageUrl : 'https://github.com/');
             const suite = ACKtopusMain(null, env);
             return await suite.runIsolatedTests(_ackTests.map(({ name }) => name), onProgress, () => {
-                if (!isGitHub || location.href !== pageUrl) return false;
+                if (!isGitHub) return 'Requires a GitHub page snapshot.';
+                if (location.href !== pageUrl) return 'The page URL changed during the test run.';
                 copySelfTestPage(env.document, document);
-                return true;
+                return '';
             });
         } finally {
             env?.dispose();
@@ -60291,24 +60299,42 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
     async function runIsolatedTests(names, onProgress, loadGitHubSnapshot) {
         ensureSelfSource();
         const failures = [];
+        const skippedTests = [];
         const tests = new Map(_ackTests.map((entry) => [entry.name, entry]));
+        if (tests.size !== _ackTests.length) throw new Error('Self-tests must have unique names.');
         let passed = 0;
-        let skipped = 0;
         const fixtureUrl = 'https://github.com/bitcoin/bitcoin/pull/1';
         const snapshotUrl = location.href;
 
-        async function run({ name, fn }) {
+        function report(name, error = '') {
+            onProgress?.(passed, failures.length, names.length, name, !error, skippedTests.length, error);
+        }
+
+        function skip(name, reason) {
+            skippedTests.push({ name, reason });
+            report(name);
+        }
+
+        async function run({ name, fn, dom }) {
+            let reason;
             let error = '';
             try {
-                await fn();
-                passed++;
+                reason = await fn();
             } catch (e) {
-                error = e?.message || String(e);
+                error = e?.message || String(e) || 'Test threw without an error message';
                 failures.push({ name, error });
                 console.error(`ACKtopus TEST FAIL: ${name}
 ${error}`);
+                report(name, error);
+                return;
             }
-            onProgress?.(passed, failures.length, names.length, name, !error, skipped, error);
+            // A DOM check can report that its fixture or page state is absent.
+            if (dom && typeof reason === 'string') {
+                skip(name, reason);
+                return;
+            }
+            passed++;
+            report(name);
         }
 
         // Exercise unit tests on a blank document and a fixed route. Load the
@@ -60335,17 +60361,19 @@ ${error}`);
             await run(entry);
         }
 
-        const inspectSnapshot = names.some((name) => tests.get(name).dom) && loadGitHubSnapshot();
+        const snapshotSkipReason = names.some((name) => tests.get(name).dom) ? loadGitHubSnapshot() : '';
         location.href = snapshotUrl;
         for (const name of names) {
             const entry = tests.get(name);
             if (!entry.dom) continue;
-            if (inspectSnapshot) await run(entry);
-            else onProgress?.(passed, failures.length, names.length, name, true, ++skipped, '');
+            if (snapshotSkipReason) skip(name, snapshotSkipReason);
+            else await run(entry);
         }
 
-        if (!failures.length) console.log(`ACKtopus: ${passed} tests passed, ${skipped} skipped`);
-        return { passed, failed: failures.length, total: names.length, failures, skipped };
+        const failed = failures.length;
+        const skipped = skippedTests.length;
+        console.info(`ACKtopus self-tests: ${passed} passed, ${failed} failed, ${skipped} skipped`, { failures, skippedTests });
+        return { passed, failed, total: names.length, failures, skipped, skippedTests };
     }
 
     ackTest('Self-tests isolate drafts, settings, and network access', async () => {
@@ -60358,6 +60386,19 @@ ${error}`);
         ackEq(GM_getValue('github_pat'), undefined, 'storage is an empty test-local map');
         const blocked = await window.fetch('data:,network-probe').then(() => false, () => true);
         ackAssert(blocked, 'the native request path rejects unmocked fetch calls');
+        const form = document.createElement('form');
+        const link = document.createElement('a');
+        link.href = '/fixture';
+        form.appendChild(link);
+        document.body.appendChild(form);
+        try {
+            ackEq(form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })), false,
+                'fixture form submissions are canceled');
+            ackEq(link.dispatchEvent(new Event('click', { bubbles: true, cancelable: true })), false,
+                'fixture link navigation is canceled');
+        } finally {
+            form.remove();
+        }
     });
 
     function hasTestExportQueryFlag(search = '') {
