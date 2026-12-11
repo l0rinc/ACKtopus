@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.316
+// @version      1.317
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -59836,11 +59836,8 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
 
     ackDomTest('DOM: COMMENT_CONTAINER_SELECTOR matches on PR conversation pages', () => {
         if (!isPRConversationPage()) return 'Requires the pull request Conversation tab.';
-        const containerOrDescSel = `${COMMENT_CONTAINER_SELECTOR}, ${PR_DESCRIPTION_ROOT_SELECTOR}`;
-        const containers = document.querySelectorAll(containerOrDescSel);
-        // A PR page should have at least the PR description or a comment container
-        ackAssert(
-            containers.length > 0,
+        if (document.querySelector(`${COMMENT_CONTAINER_SELECTOR}, ${PR_DESCRIPTION_ROOT_SELECTOR}`)) return;
+        throw new Error(
             `No recognized PR description or comment containers at ${location.pathname} ` +
                 `(${detectGitHubLayout().kind} layout, ${document.querySelectorAll(MARKDOWN_BODY_SELECTOR).length} Markdown bodies)`,
         );
@@ -59848,33 +59845,28 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
 
     ackDomTest('DOM: MARKDOWN_BODY_SELECTOR matches on PR conversation pages', () => {
         if (!isPRConversationPage()) return 'Requires the pull request Conversation tab.';
-        const bodies = document.querySelectorAll(MARKDOWN_BODY_SELECTOR);
-        ackAssert(bodies.length > 0, `MARKDOWN_BODY_SELECTOR ("${MARKDOWN_BODY_SELECTOR}") matched 0 elements`);
+        ackAssert(document.querySelector(MARKDOWN_BODY_SELECTOR), `MARKDOWN_BODY_SELECTOR ("${MARKDOWN_BODY_SELECTOR}") matched 0 elements`);
     });
+
+    const TEST_COMMENT_HEADER_SELECTOR =
+        `${COMMENT_HEADER_SELECTOR}, [data-morpheus-enabled], [class*="__activityHeader"], [class*="activityHeader__"]`;
 
     ackDomTest('DOM: comment headers findable inside containers', () => {
         if (!isPRConversationPage()) return 'Requires the pull request Conversation tab.';
         const containers = document.querySelectorAll(COMMENT_CONTAINER_SELECTOR);
         if (containers.length === 0) return 'No comment containers are present.';
-        const headerSel = `${COMMENT_HEADER_SELECTOR}, [data-morpheus-enabled], [class*="__activityHeader"], [class*="activityHeader__"]`;
-        let found = 0;
         for (const c of containers) {
-            if (c.querySelector(headerSel)) found++;
+            if (c.querySelector(TEST_COMMENT_HEADER_SELECTOR)) return;
         }
-        ackAssert(
-            found > 0,
-            `0/${containers.length} comment containers have findable headers (${headerSel})`,
-        );
+        throw new Error(`0/${containers.length} comment containers have findable headers (${TEST_COMMENT_HEADER_SELECTOR})`);
     });
 
     ackDomTest('DOM: quick-action icons injected on comments', () => {
         if (!isPRConversationPage()) return 'Requires the pull request Conversation tab.';
-        const actions = document.querySelectorAll('.ack-quick-actions');
-        // After inject, there should be action icons on comments
-        if (actions.length > 0) return;
+        if (document.querySelector('.ack-quick-actions')) return;
         const myComment = document.querySelector('.timeline-comment.current-user, .review-comment.current-user');
         if (!myComment) return 'No loaded comment with expected quick actions was identified.';
-        ackAssert(false, '.ack-quick-actions not found — addQuickCommentActions may have failed');
+        throw new Error('.ack-quick-actions not found — addQuickCommentActions may have failed');
     });
 
     ackDomTest('DOM: reaction smiley triggers findable', () => {
@@ -59961,58 +59953,55 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         if (!isPRConversationPage()) return 'Requires the pull request Conversation tab.';
         const containers = document.querySelectorAll(COMMENT_CONTAINER_SELECTOR);
         if (containers.length === 0) return 'No comment containers are present.';
-        let found = 0;
+        let found = false;
         let broadCandidates = 0;
         const broadSel =
             '[data-testid*="hamburger" i], [data-testid*="kebab" i], ' +
             'button[aria-haspopup="menu"], button[aria-expanded][data-component="IconButton"], ' +
             'summary.timeline-comment-action, .timeline-comment-actions details.details-overlay summary';
         for (const c of containers) {
-            const header =
-                c.querySelector(
-                    `${COMMENT_HEADER_SELECTOR}, [data-morpheus-enabled], [class*="__activityHeader"], [class*="activityHeader__"]`,
-                ) || c;
-            if (header.querySelector(COMMENT_MENU_TRIGGER_SELECTOR)) found++;
+            const header = c.querySelector(TEST_COMMENT_HEADER_SELECTOR) || c;
+            if (header.querySelector(COMMENT_MENU_TRIGGER_SELECTOR)) found = true;
             if (header.querySelector(broadSel)) broadCandidates++;
+            if (found && broadCandidates) return;
         }
         // Some pages only contain system/bot comments with no action menu at all.
         // Only fail when broader menu-like controls exist but our shared selector
         // fails to match any of them.
         if (!broadCandidates) return 'No comment action menus are present.';
-        ackAssert(
-            found > 0,
+        throw new Error(
             `0/${containers.length} containers matched COMMENT_MENU_TRIGGER_SELECTOR despite ${broadCandidates} broad menu candidates`,
         );
     });
 
     ackDomTest('DOM: diff file headers findable on /files or /changes page', () => {
         if (!/\/pull\/\d+\/(?:files|changes)/.test(location.pathname)) return 'Requires the Files changed tab.';
-        const fileHeaders = document.querySelectorAll(DIFF_FILE_HEADER_SELECTOR);
-        ackAssert(fileHeaders.length > 0, 'no diff file headers found on /files or /changes page');
+        ackAssert(document.querySelector(DIFF_FILE_HEADER_SELECTOR), 'no diff file headers found on /files or /changes page');
     });
 
     ackDomTest('DOM: diff code cells exist on /files or /changes pages', () => {
         if (!/\/pull\/\d+\/(files|changes)/.test(location.pathname)) return 'Requires the Files changed tab.';
-        const cells = document.querySelectorAll(
+        const cell = document.querySelector(
             `${DIFF_CODE_CELL_SELECTOR}, .blob-code-inner, .diff-text-cell, code.diff-text, ` +
                 '[data-testid="diff-line"], [data-testid="diff-line-content"], ' +
                 '[class*="DiffLine"], [class*="blobCode"]',
         );
-        if (cells.length === 0 && document.querySelectorAll('table').length === 0 && document.querySelector(DIFF_FILE_HEADER_SELECTOR)) {
+        if (cell) return;
+        if (!document.querySelector('table') && document.querySelector(DIFF_FILE_HEADER_SELECTOR)) {
             return 'No expanded file diff is rendered.';
         }
-        ackAssert(cells.length > 0, 'no diff code cells found (diff not loaded / selector stale)');
+        throw new Error('no diff code cells found (diff not loaded / selector stale)');
     });
 
     ackDomTest('DOM: reaction buttons present when posted reactions exist', () => {
         if (!isPRPage()) return 'Requires a pull request page.';
-        const chip = document.querySelector(`button[data-reaction-content], ${REACT_REACTION_CHIP_SELECTOR}`);
+        if (document.querySelector(`button[data-reaction-content], ${REACT_REACTION_CHIP_SELECTOR}`)) return;
         const summary = document.querySelector(
             '.js-comment-reactions-options .js-all-reactions-popover:not([hidden]), ' +
             '[aria-label^="Reactions for "] button:is([aria-label$=" reaction"], [aria-label$=" reactions"])',
         );
-        if (!chip && !summary) return 'No posted reactions are rendered.';
-        ackAssert(chip, 'posted reactions are indicated but no reaction chip button was recognized');
+        if (!summary) return 'No posted reactions are rendered.';
+        throw new Error('posted reactions are indicated but no reaction chip button was recognized');
     });
 
     ackDomTest('DOM: PR title element findable', () => {
@@ -60371,11 +60360,10 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
 
         async function run({ name, fn, dom }) {
             let reason;
-            let error = '';
             try {
                 reason = await fn();
             } catch (e) {
-                error = e?.message || String(e) || 'Test threw without an error message';
+                const error = e?.message || String(e) || 'Test threw without an error message';
                 failures.push({ name, error });
                 console.error(`ACKtopus TEST FAIL: ${name}
 ${error}`);
@@ -60393,11 +60381,15 @@ ${error}`);
 
         // Exercise unit tests on a blank document and a fixed route. Load the
         // inert snapshot only after fixtures have completed.
+        const domTests = [];
         location.href = fixtureUrl;
         for (const name of names) {
             const entry = tests.get(name);
             if (!entry) throw new Error(`Missing isolated self-test: ${name}`);
-            if (entry.dom) continue;
+            if (entry.dom) {
+                domTests.push(entry);
+                continue;
+            }
             test.resetStorage();
             ackAlternateMode = false;
             resetForcePushState();
@@ -60415,12 +60407,10 @@ ${error}`);
             await run(entry);
         }
 
-        const snapshotSkipReason = names.some((name) => tests.get(name).dom) ? loadGitHubSnapshot() : '';
+        const snapshotSkipReason = domTests.length ? loadGitHubSnapshot() : '';
         location.href = snapshotUrl;
-        for (const name of names) {
-            const entry = tests.get(name);
-            if (!entry.dom) continue;
-            if (snapshotSkipReason) skip(name, snapshotSkipReason);
+        for (const entry of domTests) {
+            if (snapshotSkipReason) skip(entry.name, snapshotSkipReason);
             else await run(entry);
         }
 
