@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.311
+// @version      1.312
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -330,21 +330,27 @@
         return document.querySelector(PR_SSR_SCRIPT_SELECTOR);
     }
 
-    let _prSSRDataCache = { element: null, text: '', data: null };
+    let _prSSRDataCache = null;
 
     // Hot paths read the embedded PR payload (often megabytes) many times per
     // page, so parse it once per script element and exact content.
-    function readPRSSRData() {
-        const scriptEl = prSSRScriptElement();
-        const text = scriptEl?.textContent || '';
+    function readPRSSRDataRecord() {
+        const element = prSSRScriptElement();
+        const text = element?.textContent || '';
         if (!text) return null;
-        if (_prSSRDataCache.element === scriptEl && _prSSRDataCache.text === text) return _prSSRDataCache.data;
-        let data = null;
+        if (_prSSRDataCache?.element === element && _prSSRDataCache.text === text) return _prSSRDataCache;
+        const record = { element, text, data: null, error: '', pendingReview: undefined };
         try {
-            data = JSON.parse(text);
-        } catch (_) {}
-        _prSSRDataCache = { element: scriptEl, text, data };
-        return data;
+            record.data = JSON.parse(text);
+        } catch (error) {
+            record.error = error?.message || String(error);
+        }
+        _prSSRDataCache = record;
+        return record;
+    }
+
+    function readPRSSRData() {
+        return readPRSSRDataRecord()?.data ?? null;
     }
 
     function readPRChangesRoute(data = readPRSSRData()) {
@@ -10780,7 +10786,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         try {
             return new URL(href, location.href).href;
         } catch (_) {
-            return href;
+            return '';
         }
     }
 
@@ -16511,29 +16517,25 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     let _ackPendingReviewActive = false;
     let _ackPendingReviewSubmittedPath = '';
 
-    const viewerPendingReviewSsrCache = new WeakMap();
-
     function readViewerPendingReviewFromSSR(diagnostics = null) {
         if (_ackPendingReviewSubmittedPath && _ackPendingReviewSubmittedPath === location.pathname) {
             if (diagnostics) diagnostics.suppressedAfterSubmit = true;
             return null;
         }
         try {
-            const scriptEl = prSSRScriptElement();
-            if (diagnostics) diagnostics.scriptFound = !!scriptEl?.textContent;
-            if (!scriptEl?.textContent) return null;
-            if (viewerPendingReviewSsrCache.has(scriptEl)) {
-                if (diagnostics) diagnostics.cached = true;
-                return viewerPendingReviewSsrCache.get(scriptEl);
-            }
-            // readPRSSRData caches the parse of this same element; the payload is often megabytes.
-            const data = readPRSSRData();
-            if (data === null) {
-                if (diagnostics) diagnostics.error = 'embedded data is null or not valid JSON';
+            const record = readPRSSRDataRecord();
+            if (diagnostics) diagnostics.scriptFound = !!record;
+            if (!record) return null;
+            if (record.error) {
+                if (diagnostics) diagnostics.error = record.error;
                 return null;
             }
+            if (record.pendingReview !== undefined) {
+                if (diagnostics) diagnostics.cached = true;
+                return record.pendingReview;
+            }
             if (diagnostics) diagnostics.parsed = true;
-            const stack = [data];
+            const stack = [record.data];
             const seen = new Set();
             while (stack.length) {
                 const cur = stack.pop();
@@ -16541,7 +16543,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 seen.add(cur);
                 if (cur.viewerPendingReview && typeof cur.viewerPendingReview === 'object') {
                     if (diagnostics) diagnostics.field = 'viewerPendingReview';
-                    viewerPendingReviewSsrCache.set(scriptEl, cur.viewerPendingReview);
+                    record.pendingReview = cur.viewerPendingReview;
                     return cur.viewerPendingReview;
                 }
                 if (
@@ -16550,14 +16552,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     String(cur.viewerLatestReview.state || '').toUpperCase() === 'PENDING'
                 ) {
                     if (diagnostics) diagnostics.field = 'viewerLatestReview';
-                    viewerPendingReviewSsrCache.set(scriptEl, cur.viewerLatestReview);
+                    record.pendingReview = cur.viewerLatestReview;
                     return cur.viewerLatestReview;
                 }
                 for (const v of Object.values(cur)) {
                     if (v && typeof v === 'object') stack.push(v);
                 }
             }
-            viewerPendingReviewSsrCache.set(scriptEl, null);
+            record.pendingReview = null;
         } catch (e) {
             if (diagnostics) diagnostics.error = e?.message || String(e);
         }
@@ -40772,25 +40774,22 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
 
     ackTest('hash-only URL changes do not reinject the page', () => {
         const source = _ackSource;
-        const watcher = source.slice(
-            source.indexOf('const checkUrlChange = () =>'),
-            source.indexOf('let pending = false', source.indexOf('const checkUrlChange = () =>')),
-        );
+        const watcher = sourceSection(source, 'const checkUrlChange = () =>', "navWindow.addEventListener('popstate'");
         ackAssert(watcher.includes('previousUrl.pathname === nextUrl.pathname'), 'compares the page path');
         ackAssert(watcher.includes('previousUrl.search === nextUrl.search'), 'compares the page query');
-        const hashBranch = watcher.slice(
-            watcher.indexOf('previousUrl.origin === nextUrl.origin'),
-            watcher.indexOf('tryInject()'),
+        const hashBranch = sourceSection(
+            watcher,
+            'previousUrl.origin === nextUrl.origin',
+            "refreshAfterNavigation('url change')",
         );
         ackAssert(hashBranch.includes("scheduleReviewCommentHashNavigation('hash url change')"), 'still reveals the hash');
         ackAssert(hashBranch.includes('return;'), 'returns before page reinjection');
+        ackAssert(!hashBranch.includes('tryInject()') && !hashBranch.includes('refreshAfterNavigation('),
+            'the hash branch does not reinject the page');
         ackAssert(watcher.includes('lastUrl = location.href'), 'records hash changes immediately');
         ackAssert(!watcher.includes('autoOpenReactionPopup(document)'), 'route changes do not rescan every comment');
         ackAssert(!watcher.includes('prefillCommitHash(document)'), 'route changes do not duplicate root injectors');
-        const observer = source.slice(
-            source.indexOf('let pending = false', source.indexOf('const checkUrlChange = () =>')),
-            source.indexOf('let liveRefreshPending = false'),
-        );
+        const observer = sourceSection(source, 'let pending = false;', 'let liveRefreshPending = false;');
         ackAssert(observer.includes('checkUrlChange()'), 'URL observer delegates to the route checker');
         ackAssert(!observer.includes('tryInject()'), 'URL observer does not reinject a second time');
     });
@@ -47666,10 +47665,8 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
 
     ackTest('same-URL force-push live updates trigger toolbar refresh', () => {
         const source = _ackSource;
-        const helper = source.slice(
-            source.indexOf('function maybeRefreshToolbarForForcePushLiveUpdate'),
-            source.indexOf('function tryInject'),
-        );
+        const helper = sourceSection(source, 'function maybeRefreshToolbarForForcePushLiveUpdate',
+            'function mutationBatchMightContainForcePush');
         ackAssert(helper.includes('parseForcePushesFromPage()'), 'rechecks force-push timeline items from live DOM');
         ackAssert(helper.includes('lastForcePushSignature'), 'tracks last seen force-push signature');
         ackAssert(
@@ -47677,9 +47674,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             'refreshes toolbar when force-push signature changes',
         );
 
-        const observerStart = source.lastIndexOf('let liveRefreshPending = false');
-        const observerEnd = source.indexOf('})();', observerStart);
-        const observer = source.slice(observerStart, observerEnd);
+        const observer = sourceSection(source, 'let liveRefreshPending = false', 'if (test) return { runIsolatedTests };');
         ackAssert(observer.includes('location.href !== lastUrl'), 'same-URL observer ignores actual navigations');
         ackAssert(
             observer.includes('mutationBatchMightContainForcePush(mutations)'),
@@ -52670,6 +52665,30 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         }
     });
 
+    ackTest('gatherCommentContext ignores malformed permalinks when selecting a reply', () => {
+        const host = document.createElement('div');
+        host.innerHTML = `<div data-testid="review-thread">
+            <article id="discussion_r1" class="review-comment">
+                <a class="timestamp" href="https://">Original timestamp</a>
+                <div class="markdown-body"><p>Original review comment</p></div>
+            </article>
+            <article id="discussion_r2" class="review-comment">
+                <a class="timestamp" href="https://">Reply timestamp</a>
+                <div class="markdown-body"><p>Selected reply</p></div>
+            </article>
+        </div>`;
+        document.body.appendChild(host);
+        try {
+            const ctx = gatherCommentContext(host.querySelector('#discussion_r2'));
+            ackAssert(ctx.startsWith(`# Comment context: ${location.href}\n`), 'uses the page URL as a fallback');
+            ackAssert(ctx.includes('## Prior thread context (1 comment)'), 'identifies the reply by its container');
+            ackAssert(ctx.includes('Original review comment'), 'includes the original review comment');
+            ackAssert(!ctx.includes('* Permalink: https://\n'), 'omits invalid comment URLs');
+        } finally {
+            host.remove();
+        }
+    });
+
     ackTest('gatherCommentContext preserves rendered markdown formatting', () => {
         const host = document.createElement('div');
         host.style.position = 'absolute';
@@ -53407,15 +53426,36 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(graphQL.includes('diffHunk'), 'requests target diff hunk context');
     });
 
-    ackTest('pending review detection caches embedded data and keeps scoped mutation checks local', () => {
-        const reader = sourceSection(
-            _ackSource,
-            'const viewerPendingReviewSsrCache',
-            'function findSubmitReviewButton',
-        );
-        ackAssert(reader.includes('new WeakMap()'), 'caches by the embedded script element');
-        ackAssert(reader.includes('viewerPendingReviewSsrCache.has(scriptEl)'), 'checks the cache before JSON parsing');
-        ackAssert(reader.includes('viewerPendingReviewSsrCache.set(scriptEl, null)'), 'also caches a missing review');
+    ackTest('pending review detection follows changed JSON in the same script', () => {
+        const host = document.createElement('react-app');
+        host.setAttribute('app-name', 'pull-requests');
+        const script = document.createElement('script');
+        script.type = 'application/json';
+        script.dataset.target = 'react-app.embeddedData';
+        script.textContent = 'null';
+        host.append(script);
+        document.body.prepend(host);
+        try {
+            const diagnostics = {};
+            ackEq(readViewerPendingReviewFromSSR(diagnostics), null);
+            ackEq(diagnostics.parsed, true, 'a literal null is valid JSON');
+            const cached = {};
+            readViewerPendingReviewFromSSR(cached);
+            ackEq(cached.cached, true, 'caches the absence of a review');
+            script.textContent = '{"payload":{"viewerPendingReview":{"id":42}}}';
+            ackEq(readViewerPendingReviewFromSSR()?.id, 42, 'finds a review added to the same script');
+            script.textContent = '{invalid';
+            const invalid = {};
+            ackEq(readViewerPendingReviewFromSSR(invalid), null, 'discards the stale review after malformed JSON');
+            let parseError;
+            try { JSON.parse(script.textContent); } catch (error) { parseError = error.message; }
+            ackEq(invalid.error, parseError, 'keeps the original parser diagnostic');
+        } finally {
+            host.remove();
+        }
+    });
+
+    ackTest('scoped pending review mutation checks stay local', () => {
         const startReview = sourceSection(_ackSource, 'function addStartReviewButtons', '// Detect review submission');
         ackAssert(
             startReview.includes('includeDocument: root === document'),
@@ -57520,15 +57560,11 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
     });
 
     ackTest('same-PR route changes keep the commit navigation cache', () => {
-        const source = _ackSource;
-        const fn = source.slice(
-            source.indexOf('function tryInject'),
-            source.indexOf('\n    tryInject();'),
-        );
+        const fn = sourceSection(_ackSource, 'function tryInject() {', '// Shared route-change work:');
         ackAssert(fn.includes('const prChanged = prKey !== lastInjectedPR'), 'distinguishes PR changes from route changes');
-        const clearIdx = fn.indexOf('commitListCache.clear()');
-        const prChangedBlockIdx = fn.lastIndexOf('if (prChanged)', clearIdx);
-        ackAssert(clearIdx >= 0 && prChangedBlockIdx >= 0, 'clears commit list cache only in the PR-changed block');
+        const prChangedBlock = sourceSection(fn, 'if (prChanged) {', '}\n                resetCommentNav();');
+        ackAssert(prChangedBlock.includes('commitListCache.clear()'), 'clears the cache when the PR changes');
+        ackAssert(!fn.replace(prChangedBlock, '').includes('commitListCache.clear()'), 'preserves the cache on same-PR navigation');
     });
 
     ackTest('floating commit nav has no disabled/null button state', () => {
