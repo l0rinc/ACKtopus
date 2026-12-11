@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.314
+// @version      1.315
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -953,7 +953,12 @@
     const ACK_OVERLAY_SELECTOR = '#acktopus-analysis, #acktopus-queue, .ack-config-overlay, .ack-diff-dialog-overlay';
     const NO_CHANGES_MSG = 'No changes needed; text is already correct';
 
-    const OVERVIEW_DESCRIPTION_SELECTOR = 'section[aria-label="Description"]';
+    // The native description reactions can identify the section when its label is missing.
+    const OVERVIEW_DESCRIPTION_REACTIONS_SELECTOR =
+        'button:is([data-dd-action-name="pull_requests.description.open_reactions"], ' +
+        '[data-telemetry-action="pull_requests.description.open_reactions"])';
+    const OVERVIEW_DESCRIPTION_SELECTOR = 'section[aria-label="Description"], ' +
+        `section:has(> div > div > div > ${OVERVIEW_DESCRIPTION_REACTIONS_SELECTOR})`;
     // The description of a PR or issue, in either of GitHub's two layouts for it.
     const PR_BODY_SELECTOR = `[data-testid="issue-body"], ${OVERVIEW_DESCRIPTION_SELECTOR}`;
     const OVERVIEW_DESCRIPTION_EDIT_SELECTOR =
@@ -962,6 +967,7 @@
     const EDITED_POST_CONTAINER_SELECTOR = `${COMMENT_CONTAINER_SELECTOR}, ${OVERVIEW_DESCRIPTION_SELECTOR}`;
     const PR_DESCRIPTION_ROOT_SELECTOR =
         '[data-testid="issue-body"], #issue-body, #issue-body-viewer, [data-testid="issue-body-viewer"], ' +
+        'rails-partial[data-partial-name="pullRequestsConversationsRoute.Body"], ' +
         ':is(div, article, section)[id^="issue-"]:has(a[id^="issue-"][id$="-permalink"]), ' +
         `.js-command-palette-pull-body, [id^="pullrequest-"], ${OVERVIEW_DESCRIPTION_SELECTOR}`;
     const PR_HEADER_ROOT_SELECTOR =
@@ -992,8 +998,8 @@
 
     function postedPRDescriptionBody(candidate) {
         if (!candidate || candidate.matches('textarea, form, [contenteditable="true"]')) return null;
-        const body = candidate.matches(MARKDOWN_BODY_SELECTOR) ? candidate : candidate.querySelector(MARKDOWN_BODY_SELECTOR);
-        return body && !body.closest(EDIT_FORM_SELECTOR) ? body : null;
+        const draftEditor = `${EDIT_FORM_SELECTOR}, [data-testid="markdown-editor"], [class*="commentBoxContainer__"]`;
+        return qsa(candidate, MARKDOWN_BODY_SELECTOR).find(body => !body.closest(draftEditor)) || null;
     }
 
     function findPostedPRDescriptionBody(root) {
@@ -3685,14 +3691,7 @@
                                     }
                                 } else {
                                     rememberGithubRateLimit(r2, fallbackHeaders);
-                                    if (githubResponseProvesRepoAccessDenied(url, r2.status)) {
-                                        rememberGithubPatRepoAccess(url, baseHeaders, 'denied');
-                                    }
-                                    const error = githubHttpError(r2, url);
-                                    if (r2.status === 404 && githubPatRepoAccessState(repoKey) === 'denied') {
-                                        error.githubRepoAccessDenied = true;
-                                    }
-                                    reject(error);
+                                    reject(githubHttpError(r2, url));
                                 }
                             },
                             ...githubGetTransportHandlers(url, reject),
@@ -21176,12 +21175,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const body = jevPRDescriptionBody();
         if (!pr || !body || !body.isConnected) {
             jevDiagnostic('description waiting for DOM', () => ({
+                pathname: location.pathname,
+                layout: detectGitHubLayout().kind,
                 pullRequestParsed: !!pr,
                 descriptionFound: !!body,
                 descriptionConnected: !!body?.isConnected,
                 pullBodyRootsInDOM: document.querySelectorAll(PR_DESCRIPTION_ROOT_SELECTOR).length,
                 markdownBodiesInDOM: document.querySelectorAll(MARKDOWN_BODY_SELECTOR).length,
-            }), { key: 'description-dom', intervalMs: 3000, level: 'warn' });
+            }), { key: 'description-dom', intervalMs: 3000 });
             scheduleJevDescriptionDomRetry();
             return;
         }
@@ -21191,10 +21192,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
         jevDescriptionDomRetryPath = location.pathname;
         jevDescriptionDomRetryAttempts = 0;
-        const head = getImmediatePRHeadSHA();
         const parentText = jevDescriptionText(body);
+        const head = getImmediatePRHeadSHA();
         const sourceKey = hashPrompt(`${head}\0${parentText}`);
         jevLastPRDescriptionContextKey = `${location.pathname}:${sourceKey}`;
+        if (isEmptyPRDescription(body, parentText)) {
+            jevDiagnostic('description skipped', { reason: 'the PR has an empty description' }, { key: location.pathname });
+            return;
+        }
         const current = jevCurrentDescriptionRecord(body, sourceKey);
         if (current) {
             jevDiagnostic('description already current', {
@@ -21209,7 +21214,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const currentText = jevDescriptionText(body);
             const currentHead = getImmediatePRHeadSHA();
             const currentSourceKey = hashPrompt(`${currentHead}\0${currentText}`);
-            if (jevCurrentDescriptionRecord(body, currentSourceKey)) return;
+            if (jevCurrentDescriptionRecord(body, currentSourceKey) || isEmptyPRDescription(body, currentText)) return;
             clearJevDescriptionAnnotations(body);
             const sentences = jevWrapDescriptionSentences(body);
             if (!sentences.length) {
@@ -21247,6 +21252,12 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 }, { key: currentSourceKey, intervalMs: 0, repeatMs: 60000 });
             });
         });
+    }
+
+    function isEmptyPRDescription(body, text) {
+        const trimmed = text.trim();
+        return !trimmed || (trimmed === 'No description provided.' &&
+            !!body.querySelector(':scope > p.color-fg-muted:only-child > em:only-child'));
     }
 
     function jevCommitMessageView(root = document) {
@@ -21379,6 +21390,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (jevDescriptionDomRetryTimer !== null) return;
         if (jevDescriptionDomRetryAttempts >= JEV_DESCRIPTION_DOM_RETRY_DELAYS_MS.length) {
             jevDiagnostic('description DOM retry exhausted', {
+                pathname: path,
                 attempts: jevDescriptionDomRetryAttempts,
                 state: 'PR description still absent after hydration retries',
             }, { key: 'description-dom-retry-exhausted', intervalMs: 0, repeatMs: 60000, level: 'warn' });
@@ -33537,6 +33549,46 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             root.querySelector('[id$="-permalink"]').remove();
             ackEq(findPostedPRDescriptionBody(root), null, 'an ordinary Markdown body alone is insufficient');
         } finally { isPRConversationPage = originalConversationPage; }
+    });
+
+    ackTest('PR description lookup uses native body partials and the overview reaction region', () => {
+        const root = document.createElement('div');
+        root.innerHTML = `<section>
+            <article id="issuecomment-982348"><div class="markdown-body">A reply comes first.</div></article>
+            <rails-partial data-partial-name="pullRequestsConversationsRoute.Body">
+                <div class="markdown-body">Posted description.</div>
+            </rails-partial>
+        </section>`;
+        const partial = root.querySelector('rails-partial');
+        const description = partial.querySelector('.markdown-body');
+        ackEq(findPRDescriptionBody(root), description, 'the named partial identifies the posted body');
+        ackEq(jevPRDescriptionBody(root), description, 'Jev uses the same posted body');
+        partial.remove();
+
+        const overview = document.createElement('section');
+        overview.innerHTML = `<div>
+            <div class="commentBoxContainer__fixture"><div class="markdown-body">Draft preview.</div></div>
+            <div class="markdown-body">Posted description.</div>
+            <div><div aria-label="Reactions for the description">
+                <button data-dd-action-name="pull_requests.description.open_reactions"></button>
+            </div></div>
+        </div>`;
+        root.firstElementChild.append(overview);
+        const postedBody = overview.querySelectorAll('.markdown-body')[1];
+        ackEq(detectGitHubLayout(root).descriptionRoot, overview, 'the outer section does not own the reaction region');
+        ackEq(jevPRDescriptionBody(overview), postedBody, 'finds the authored description after the editor preview');
+        postedBody.remove();
+        ackEq(findPRDescriptionBody(root), null, 'never uses the editor preview as the posted description');
+    });
+
+    ackTest('Jev skips GitHub’s empty description placeholder', () => {
+        const body = document.createElement('div');
+        body.innerHTML = '<p class="color-fg-muted"><em>No description provided.</em></p>';
+        ackEq(isEmptyPRDescription(body, jevDescriptionText(body)), true, 'recognizes the native placeholder');
+        body.firstElementChild.removeAttribute('class');
+        ackEq(isEmptyPRDescription(body, jevDescriptionText(body)), false, 'the same text can be authored by the user');
+        body.replaceChildren();
+        ackEq(isEmptyPRDescription(body, jevDescriptionText(body)), true, 'skips a blank body as well');
     });
 
     ackTest('Missing PR description backs off and stops polling', () => {
@@ -48971,6 +49023,29 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         }
     });
 
+    ackTest('an unauthenticated repository 404 does not record a PAT permissions denial', async () => {
+        const repoKey = currentGithubRepoKey();
+        const originalRequest = GM_xmlhttpRequest;
+        const token = 'rejected-private-repo-test-token';
+        const authenticated = [];
+        GM_setValue('github_pat', token);
+        GM_xmlhttpRequest = (options) => {
+            const hasToken = !!options.headers.Authorization;
+            authenticated.push(hasToken);
+            options.onload({ status: hasToken ? 401 : 404, responseText: '', responseHeaders: '' });
+        };
+        try {
+            const failure = await ensureGithubPatRepoAccess(repoKey, { force: true }).catch(error => error);
+            ackDeepEq(authenticated, [true, false], 'tries the public read after the token is rejected');
+            ackEq(_githubBadPat, token, 'records the authentication failure');
+            ackEq(failure?.status, 404, 'the unauthenticated read could not see the repository');
+            ackEq(githubPatRepoAccessState(repoKey), '', 'an unauthenticated response says nothing about the token grants');
+        } finally {
+            GM_xmlhttpRequest = originalRequest;
+            GM_deleteValue('github_pat');
+        }
+    });
+
     ackTest('optional GitHub API callers stay quiet after shared rate-limit warning', () => {
         const source = _ackSource;
         const helper = sourceSection(source, 'function shouldWarnOptionalGitHubApiError', 'function githubAuthBucket');
@@ -59790,7 +59865,8 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         // A PR page should have at least the PR description or a comment container
         ackAssert(
             containers.length > 0,
-            `COMMENT_CONTAINER_SELECTOR / PR_DESCRIPTION_ROOT_SELECTOR matched 0 elements`,
+            `No recognized PR description or comment containers at ${location.pathname} ` +
+                `(${detectGitHubLayout().kind} layout, ${document.querySelectorAll(MARKDOWN_BODY_SELECTOR).length} Markdown bodies)`,
         );
     });
 
@@ -59952,13 +60028,15 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(cells.length > 0, 'no diff code cells found (diff not loaded / selector stale)');
     });
 
-    ackDomTest('DOM: reaction buttons present when reaction containers exist', () => {
+    ackDomTest('DOM: reaction buttons present when posted reactions exist', () => {
         if (!isPRPage()) return 'Requires a pull request page.';
-        const btns = document.querySelectorAll(`button[data-reaction-content], ${REACT_REACTION_CHIP_SELECTOR}`);
-        // Only check if there are any reactions on the page at all
-        const anyReaction = document.querySelector('.comment-reactions, .js-comment-reactions-options');
-        if (!anyReaction) return 'No reaction containers are present.';
-        ackAssert(btns.length > 0, 'reaction containers exist but no reaction chip button found');
+        const chip = document.querySelector(`button[data-reaction-content], ${REACT_REACTION_CHIP_SELECTOR}`);
+        const summary = document.querySelector(
+            '.js-comment-reactions-options .js-all-reactions-popover:not([hidden]), ' +
+            '[aria-label^="Reactions for "] button:is([aria-label$=" reaction"], [aria-label$=" reactions"])',
+        );
+        if (!chip && !summary) return 'No posted reactions are rendered.';
+        ackAssert(chip, 'posted reactions are indicated but no reaction chip button was recognized');
     });
 
     ackDomTest('DOM: PR title element findable', () => {
