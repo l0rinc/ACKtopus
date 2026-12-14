@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.323
+// @version      1.324
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -95,6 +95,8 @@
         '@media (max-width: 850px) { .ack-grid-wrapper { grid-template-columns: minmax(0, 1fr) !important; } .ack-grid-right { grid-column: 1 !important; grid-row: auto !important; } }',
         // Lightbulb panel: inline term tooltips
         '.ack-tip { text-decoration: underline dotted #58a6ff; text-underline-offset: 2px; cursor: help; }',
+        '.ack-description-actions > button{min-width:28px;min-height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px}',
+        '.ack-description-actions > button:hover{background-color:var(--button-invisible-bgColor-hover,#818b981f)!important}',
         // Compact markdown ActionBar (GitHub toolbar buttons are too wide for our extra tools)
         'markdown-toolbar.ack-compact-md-toolbar .ActionBar{justify-content:flex-start!important;column-gap:0!important}',
         'markdown-toolbar.ack-compact-md-toolbar .ActionBar-item-container{gap:0!important}',
@@ -969,6 +971,7 @@
         'button[data-telemetry-action="pull_requests.description.edit"], button[aria-label="Edit description" i]';
     // GitHub swaps the description tools for a Save footer while editing.
     // Only the innermost section owns them, regardless of wrapper depth.
+    const OVERVIEW_DESCRIPTION_PENCIL = `section > [class*="card__"] > [class*="header__"] :is(${OVERVIEW_DESCRIPTION_EDIT_SELECTOR})`;
     const OVERVIEW_DESCRIPTION_TOOLS = `:is(${OVERVIEW_DESCRIPTION_EDIT_SELECTOR}, [aria-label="Reactions for the description"], ` +
         'button[data-dd-action-name="pull_requests.description.open_reactions"], ' +
         'button[data-telemetry-action="pull_requests.description.open_reactions"], ' +
@@ -1599,7 +1602,14 @@
 
     function triggerFocusedOrVisibleEditPostShortcut() {
         addQuickCommentActions(document);
-        if (pressAckButton(findFocusedOrVisibleShortcutButton('.ack-edit-post-btn'))) return true;
+        const edit = findFocusedOrVisibleShortcutButton(`.ack-edit-post-btn, ${OVERVIEW_DESCRIPTION_PENCIL}`);
+        if (edit?.matches(OVERVIEW_DESCRIPTION_PENCIL)) {
+            const description = edit.closest(OVERVIEW_DESCRIPTION_SELECTOR);
+            if (description) {
+                triggerMenuEdit(description, description, { isPRBody: true });
+                return true;
+            }
+        } else if (pressAckButton(edit)) return true;
         const target = findFocusedOrVisiblePostEditTarget();
         if (!target) return false;
         triggerMenuEdit(target.container, target.header, { isPRBody: !!target.isPRBody });
@@ -23901,7 +23911,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         let best = null;
         let bestLen = 0;
         for (const el of candidates) {
-            if (el.closest?.('.ack-pr-title-proofread, .ack-github-review-options')) continue;
+            if (el.closest?.('.ack-pr-title-proofread, .ack-github-review-options, .sr-only, [aria-hidden="true"]')) continue;
             const t = textWithoutAcktopusDecorations(el);
             if (!t) continue;
             if (/^#\d+$/.test(t)) continue; // PR or issue number
@@ -24036,6 +24046,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 ? [...actions.querySelectorAll('button')].find((b) => /^edit$/i.test(b.textContent.trim()))
                 : null;
             const editBtn =
+                scope.querySelector('button[data-telemetry-action="pull_requests.title.edit"], button[data-dd-action-name="pull_requests.title.edit"]') ||
                 actionEditBtn ||
                 host.querySelector(editBtnSel) ||
                 scope.querySelector(editBtnSel) ||
@@ -24046,14 +24057,15 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             editBtn.click();
             input = await waitForElement(scope, inputFinder, 'PR title input', 20, 200);
         }
-        if (!input) return false;
+        if (!isVisible(input)) return false;
 
         focusElement(input);
         setTextareaValue(input, newTitle);
 
         if (submit) {
-            const form = input.closest('form') || scope.querySelector('form');
+            const form = input.form;
             const saveBtn =
+                scope.querySelector('button[data-telemetry-action="pull_requests.title.save"], button[data-dd-action-name="pull_requests.title.save"]') ||
                 form?.querySelector(
                     'button[type="submit"], button.btn-primary, button[data-testid*="save" i], button[data-testid*="update" i]',
                 ) ||
@@ -24194,6 +24206,27 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
     }
 
+    // The card can name the last editor and mention other users in Markdown.
+    // The PR header owns the author identity.
+    function overviewDescriptionAuthor() {
+        const author = readPRSSRData()?.payload?.pullRequestsLayoutRoute?.pullRequest?.author;
+        const login = typeof author === 'string' ? author : author?.login;
+        if (login) return login;
+        const link = document.querySelector('[class*="prc-PageHeader-"] [class*="attribution__"] > a[class*="withAvatar__"]');
+        return link?.pathname.match(/^\/([\w-]+)\/?$/)?.[1] || '';
+    }
+
+    // Overview uses the section for ownership, but draws the border around
+    // an inner card. Earlier versions have a body without a card header.
+    function descriptionActionSlot(section) {
+        const card = section.querySelector(':scope > [class*="card__"]');
+        const header = card?.querySelector(':scope > [class*="header__"]');
+        const pencil = header?.querySelector(OVERVIEW_DESCRIPTION_PENCIL);
+        if (isVisible(pencil)) return { host: pencil.parentElement, pencil };
+        const host = header || card || section.querySelector(':scope > [class*="body__"]') || section;
+        return { host, pencil: null };
+    }
+
     function addQuickCommentActions(root = document, path = location.pathname) {
         const currentUser = getCurrentGitHubLogin();
 
@@ -24282,6 +24315,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         };
 
         const extractAuthorLogin = (header) => {
+            if (header.matches(OVERVIEW_DESCRIPTION_SELECTOR)) return overviewDescriptionAuthor();
             // Prefer explicit React author anchors, then .author (Classic).
             // Fall back to parsing the login from href/img alt if text is missing (React variants).
             const authorEl =
@@ -24297,10 +24331,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 const alt = header.querySelector('img[alt^="@"]')?.getAttribute('alt') || '';
                 const m = alt.match(/^@([^\s]+)$/);
                 if (m) author = m[1];
-            }
-            if (!author && header.matches(OVERVIEW_DESCRIPTION_SELECTOR)) {
-                const prAuthor = readPRSSRData()?.payload?.pullRequestsLayoutRoute?.pullRequest?.author;
-                author = typeof prAuthor === 'string' ? prAuthor : prAuthor?.login || '';
             }
             if (!author) author = getCommentAuthor(header) || '';
             return author;
@@ -24432,6 +24462,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const isPRBody = header.matches(PR_BODY_SELECTOR) || isPRBodyFromPermalink(permalink);
             const container = headerContainer;
             const onIssue = isIssuePage(path);
+            const slot = header.matches(OVERVIEW_DESCRIPTION_SELECTOR) ? descriptionActionSlot(header) : null;
             const canEdit =
                 (!!currentUser && !!author && author.toLowerCase() === currentUser.toLowerCase()) ||
                 container?.classList?.contains('current-user') ||
@@ -24452,7 +24483,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 const actions = staleActions[0];
                 if (!actions.isConnected) {
                     delete header.dataset.ackQuickProcessed;
-                } else if (!header.contains(actions)) {
+                } else if (!header.contains(actions) || (slot && actions.parentElement !== slot.host)) {
                     // Icons belong to a different header variant inside the same container.
                     delete header.dataset.ackQuickProcessed;
                 } else {
@@ -24460,7 +24491,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         editState === 'e'
                             ? actions.querySelector('button[title*="Cancel"]')
                             : canEdit
-                              ? actions.querySelector('.ack-edit-post-btn')
+                              ? slot?.pencil || actions.querySelector('.ack-edit-post-btn')
                               : author && !isPRBody && isPRPage(path)
                                 ? actions.querySelector('.ack-suggest-reply-btn')
                                 : actions.querySelector('button');
@@ -24533,20 +24564,22 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                             }),
                         );
                     }
-                    const editTitle = isPRBody
-                        ? onIssue
-                            ? 'Edit issue description'
-                            : 'Edit PR description'
-                        : 'Edit comment';
-                    const editBtn = makeIconBtn('✏️', editTitle, () => {
-                        // Prefer GitHub's native edit_form fragment when present.
-                        // Fall back to the lazily-rendered kebab menu for React UI.
-                        triggerMenuEdit(container, header, { isPRBody });
-                    });
-                    editBtn.classList.add('ack-edit-post-btn');
-                    // Sets the title with the shortcut hint plus aria-keyshortcuts.
-                    applyKeyboardShortcutHint(editBtn, editTitle, EDIT_POST_SHORTCUT_KEY);
-                    actionContainer.appendChild(editBtn);
+                    if (!slot?.pencil) {
+                        const editTitle = isPRBody
+                            ? onIssue
+                                ? 'Edit issue description'
+                                : 'Edit PR description'
+                            : 'Edit comment';
+                        const editBtn = makeIconBtn('✏️', editTitle, () => {
+                            // Prefer GitHub's native edit_form fragment when present.
+                            // Fall back to the lazily-rendered kebab menu for React UI.
+                            triggerMenuEdit(container, header, { isPRBody });
+                        });
+                        editBtn.classList.add('ack-edit-post-btn');
+                        // Sets the title with the shortcut hint plus aria-keyshortcuts.
+                        applyKeyboardShortcutHint(editBtn, editTitle, EDIT_POST_SHORTCUT_KEY);
+                        actionContainer.appendChild(editBtn);
+                    }
 
                     if (!isPRBody) {
                         actionContainer.appendChild(
@@ -24593,6 +24626,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         },
                     ),
                 );
+            }
+
+            if (slot) {
+                actionContainer.classList.add('ack-description-actions');
+                if (slot.pencil) slot.pencil.before(actionContainer);
+                else slot.host.append(actionContainer);
+                continue;
             }
 
             // Insertion point: after badges (React BadgesGroupContainer) or
@@ -25566,7 +25606,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const login = getCurrentGitHubLogin();
         if (!login || !trigger) return false;
         if (closestCommentContainer(trigger)?.classList?.contains('current-user')) return true;
-        const author = getCommentAuthor(trigger);
+        const author = trigger.closest(OVERVIEW_DESCRIPTION_SELECTOR) ? overviewDescriptionAuthor() : getCommentAuthor(trigger);
         return !!author && author.toLowerCase() === login.toLowerCase();
     }
 
@@ -33701,6 +33741,48 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         }
     });
 
+    ackTest('Overview card keeps copy actions inside the header and reuses the native pencil', () => {
+        const original = { readPRSSRData, getCurrentGitHubLogin, triggerMenuEdit };
+        const section = document.createElement('section');
+        section.setAttribute('aria-labelledby', 'description-title');
+        section.innerHTML = `<div class="card__test"><h2 class="sr-only" id="description-title">Description</h2>
+            <div class="header__test"><div class="identity__test">Last edited by someone</div>
+                <div class="editMetadata__test"><button type="button">Edited</button>
+                <button type="button" data-telemetry-action="pull_requests.description.edit">Edit</button></div></div>
+            <div class="body__test"><div class="markdown-body"><a data-hovercard-type="user">@someone</a></div>
+            <div role="toolbar" aria-label="Reactions for the description"><button type="button" aria-label="React to the description"></button></div></div></div>`;
+        document.body.append(section);
+        try {
+            getCurrentGitHubLogin = () => 'viewer';
+            readPRSSRData = () => ({ payload: { pullRequestsLayoutRoute: { pullRequest: { author: { login: 'viewer' } } } } });
+            const pencil = section.querySelector('[data-telemetry-action]');
+            addQuickCommentActions(section);
+            const row = section.querySelector('.ack-quick-actions');
+            ackEq(row?.nextElementSibling, pencil, 'inside the card beside the pencil');
+            ackAssert(row.querySelector('.ack-copy-markdown-btn') && row.querySelector('.ack-copy-comment-btn'), 'both copy buttons');
+            ackEq(section.querySelector('.ack-edit-post-btn'), null, 'one edit button');
+            const trigger = section.querySelector('[aria-label="React to the description"]');
+            autoOpenReactionPopup(section);
+            ackAssert(!trigger.dataset.ackReactionHover, 'a mention and last editor do not override PR authorship');
+            let editTarget;
+            triggerMenuEdit = (target) => { editTarget = target; };
+            focusElement(pencil);
+            triggerFocusedOrVisibleEditPostShortcut();
+            ackEq(editTarget, section, 'keyboard shortcut targets the description');
+            ackAssert(row.isConnected, 'repeated scans reuse the row');
+            const metadata = pencil.parentElement;
+            const replacement = metadata.cloneNode(true);
+            replacement.querySelector('.ack-quick-actions').remove();
+            metadata.replaceWith(replacement);
+            addQuickCommentActions(replacement);
+            ackEq(section.querySelectorAll('.ack-quick-actions').length, 1, 'restored once after a header replacement');
+            ackAssert(replacement.querySelector('.ack-copy-markdown-btn'), 'replacement receives copy controls');
+        } finally {
+            ({ readPRSSRData, getCurrentGitHubLogin, triggerMenuEdit } = original);
+            section.remove();
+        }
+    });
+
     ackTest('A nested reactions section does not replace the labeled description', () => {
         const root = document.createElement('div');
         root.innerHTML = `<section aria-label="Description"><div class="markdown-body">Posted</div>
@@ -40380,6 +40462,31 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         );
         ackAssert(proofFn.includes("logProofreadOutcome('ignored empty text')"), 'empty proofread exits without drafting');
         ackAssert(!proofFn.includes('suggestDraftReplyForTextarea(ta'), 'proofread does not draft replies/comments');
+    });
+
+    ackTest('Overview title uses the native title pencil and never submits a neighboring form', async () => {
+        const host = document.createElement('div');
+        host.className = 'prc-PageHeader-PageHeader-fixture';
+        host.innerHTML = `<div class="titleWithAction__fixture">
+            <h1 class="inlineTitle__fixture"><span class="markdownTitle__fixture">Fix</span><span class="sr-only"> - #37151</span></h1>
+            <span><button type="button" data-telemetry-action="pull_requests.title.edit" aria-labelledby="edit-title"></button>
+            <span id="edit-title">Edit title</span></span></div>
+            <form><button type="button" class="btn-primary">Unrelated</button></form>`;
+        document.body.append(host);
+        try {
+            let unrelated = 0;
+            host.querySelector('form button').addEventListener('click', () => unrelated++);
+            const input = document.createElement('input');
+            input.setAttribute('aria-label', 'Pull request title');
+            host.querySelector('[data-telemetry-action]').addEventListener('click', () => host.firstElementChild.replaceChildren(input));
+            ackEq(getPRTitleText(), 'Fix', 'the screen-reader number cannot displace a short title');
+            ackEq(await applyPRTitleEdit('Fixed', false), true, 'opens the title editor without submitting');
+            ackEq(input.value, 'Fixed');
+            ackEq(await applyPRTitleEdit('Final', true), false, 'no matching title save button');
+            ackEq(unrelated, 0, 'other actions untouched');
+        } finally {
+            host.remove();
+        }
     });
 
     ackTest('PR title proofread ignores unrelated mutation roots', () => {
