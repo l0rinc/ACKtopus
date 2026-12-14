@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.320
+// @version      1.321
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -84,6 +84,8 @@
         '.ack-sticky-head{position:sticky!important;top:0;z-index:100;background:var(--bgColor-default,#0d1117);border-bottom:1px solid var(--borderColor-default,#30363d);padding-bottom:4px}',
         // Ancestors marked for overflow fix during editing
         '.ack-overflow-fix{overflow:visible!important}',
+        // Leave GitHub's count and accessibility label mounted for React and Turbo.
+        'button span:has(+ .ack-reactor-avatars){font-size:0!important}',
         // Shortcut hints on floater only visible when Ctrl is held
         '.ack-ctrl-armed .ack-shortcut-hint{display:inline!important}',
         // Commit explain panel: 2-column grid layout
@@ -1007,9 +1009,25 @@
 
     function findPostedPRDescriptionBody(root) {
         const draftEditor = `${EDIT_FORM_SELECTOR}, [data-testid="markdown-editor"], [class*="commentBoxContainer__"]`;
-        for (const candidate of qsa(root, PR_DESCRIPTION_ROOT_SELECTOR)) {
-            if (candidate.matches('textarea, form, [contenteditable="true"]')) continue;
-            const body = qsa(candidate, MARKDOWN_BODY_SELECTOR).find(el => !el.closest(draftEditor));
+        const candidates = qsa(root, PR_DESCRIPTION_ROOT_SELECTOR);
+        // Overview nests the description tools at varying depths. Keep the
+        // lookup local to their nearest section, away from the comment feed.
+        const postedBody = candidate => {
+            if (candidate.matches('textarea, form, [contenteditable="true"]')) return null;
+            return qsa(candidate, MARKDOWN_BODY_SELECTOR).find(el => {
+                if (el.closest(draftEditor)) return false;
+                const comment = el.closest(ANCHORED_COMMENT_SELECTOR);
+                return !comment || !candidate.contains(comment);
+            });
+        };
+        for (const candidate of candidates) {
+            const body = postedBody(candidate);
+            if (body) return body;
+        }
+        for (const marker of qsa(root, `${OVERVIEW_DESCRIPTION_REACTIONS_SELECTOR}, ${OVERVIEW_DESCRIPTION_EDIT_SELECTOR}, [aria-label="Reactions for the description"]`)) {
+            const section = marker.closest('section');
+            if (!section || !root.contains(section) || marker.closest(MARKDOWN_BODY_SELECTOR) || candidates.includes(section)) continue;
+            const body = postedBody(section);
             if (body) return body;
         }
         return null;
@@ -21411,6 +21429,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 pathname: path,
                 attempts: jevDescriptionDomRetryAttempts,
                 state: 'PR description still absent after hydration retries',
+                descriptionRoots: document.querySelectorAll(PR_DESCRIPTION_ROOT_SELECTOR).length,
+                descriptionTools: document.querySelectorAll(`${OVERVIEW_DESCRIPTION_REACTIONS_SELECTOR}, ${OVERVIEW_DESCRIPTION_EDIT_SELECTOR}`).length,
+                markdownBodies: document.querySelectorAll(MARKDOWN_BODY_SELECTOR).length,
             }, { key: 'description-dom-retry-exhausted', intervalMs: 0, repeatMs: 60000, level: 'warn' });
             return;
         }
@@ -24443,7 +24464,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             Object.assign(actionContainer.style, {
                 flexWrap: 'wrap',
                 justifyContent: 'flex-end',
-                maxWidth: 'calc(100% - 4px)',
+                maxWidth: 'calc(100% - 8px)',
+                marginRight: '4px',
                 display: 'inline-flex',
                 gap: '2px',
                 marginLeft: '4px',
@@ -25887,7 +25909,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const id = node.id || '';
             const issue = id.match(/^issuecomment-(\d+)$/);
             if (issue) return { type: 'issue', id: issue[1] };
-            const review = id.match(/^(?:discussion_r|r)(\d+)$/);
+            const review = id.match(/^(?:discussion_r|pullrequestreviewcomment-|r)(\d+)$/);
             if (review && node.matches(ANCHORED_COMMENT_SELECTOR)) return { type: 'review', id: review[1] };
             if (/^issue-\d+/.test(id)) return { type: 'pr_body' };
             if (node.matches?.(PR_BODY_SELECTOR)) {
@@ -25895,22 +25917,16 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             }
             node = node.parentElement;
         }
-        // Fallback: search for permalink in the comment container
-        const box = el.closest(
-            `.timeline-comment-group, .review-comment, .js-discussion, [class*="Comment"], ${COMMENT_CONTAINER_SELECTOR}`,
-        );
+        // A review summary can contain inline comments with their own reactions.
+        const box = closestCommentContainer(el) || el.closest('.timeline-comment-group, [class*="Comment"]');
         if (box) {
-            const link = box.querySelector('a[href*="#issuecomment-"], a[href*="#discussion_r"], a[href*="#r"]');
-            if (link) {
-                const href = link.getAttribute('href');
-                const m =
-                    href.match(/#issuecomment-(\d+)/) ||
-                    href.match(/#discussion_r(\d+)/) ||
-                    href.match(/#r(\d+)$/);
-                if (m) return { type: /#(?:discussion_r|r)\d+/.test(href) ? 'review' : 'issue', id: m[1] };
-            }
-            // If inside .js-discussion with no permalink match, it's the PR body
-            if (box.matches?.('.js-discussion') || box.closest('.js-discussion')) return { type: 'pr_body' };
+            const hash = commentPermalinkIdentity(getCommentPermalink(box));
+            const review = reviewCommentDiscussionHashId(hash);
+            if (review) return { type: 'review', id: review };
+            const issue = hash.match(/^#issuecomment-(\d+)$/);
+            if (issue) return { type: 'issue', id: issue[1] };
+        } else if (el.closest('.js-discussion')) {
+            return { type: 'pr_body' };
         }
         return null;
     }
@@ -25933,6 +25949,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const groupByContent = (reactions) => {
             const byContent = {};
             for (const r of reactions) {
+                if (!r.user?.login) continue;
                 if (!byContent[r.content]) byContent[r.content] = [];
                 byContent[r.content].push({ login: r.user.login, avatar: r.user.avatar_url });
             }
@@ -25987,6 +26004,17 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         return Object.keys(result).length > 0 ? result : null;
     }
 
+    function reactionCountElement(btn) {
+        const chip = btn.matches(REACT_REACTION_CHIP_SELECTOR) && readReactReactionChip(btn);
+        const countEl = btn.querySelector('.js-discussion-reaction-group-count, .social-reaction-summary-item-count, [class*="count" i]') ||
+            (chip && (btn.querySelector('[data-component="text"]') ||
+                [...btn.querySelectorAll('span')].find(el => /^\d+$/.test(el.textContent.trim()))));
+        if (!countEl) return null;
+        const count = chip?.count || Number(countEl.textContent.trim());
+        const content = btn.getAttribute('data-reaction-content') || chip?.content;
+        return content && count > 0 && count <= 9 ? { countEl, count, content } : null;
+    }
+
     async function expandReactionAvatars(root = document) {
         const reactionBtns = qsa(root, `button[data-reaction-content], ${REACT_REACTION_CHIP_SELECTOR}`);
         if (!reactionBtns.length) return;
@@ -25994,14 +26022,16 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         // Group buttons by their parent reaction container
         const containerGroups = new Map();
         for (const btn of reactionBtns) {
-            if (btn.dataset.ackAvatarProcessed) continue;
+            if (btn.dataset.ackAvatarProcessed || btn.closest('[role="menuitemcheckbox"], [role="menu"], .dropdown-menu')) continue;
+            const info = reactionCountElement(btn);
+            if (!info) continue;
             btn.dataset.ackAvatarProcessed = 'true';
             const container =
                 btn.closest(
                     '.social-reactions, [class*="reactions-container"], .js-comment-reactions-options, [aria-label^="Reactions for "]',
                 )?.parentElement || btn.parentElement;
             if (!containerGroups.has(container)) containerGroups.set(container, []);
-            containerGroups.get(container).push(btn);
+            containerGroups.get(container).push({ btn, ...info });
         }
 
         for (const [container, btns] of containerGroups) {
@@ -26016,7 +26046,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (!reactorsByAlias || needsAvatarEnrichment) {
                 const pr = parsePageContext();
                 if (pr) {
-                    const meta = getCommentReactionMeta(btns[0]);
+                    const meta = getCommentReactionMeta(btns[0].btn);
                     if (meta) {
                         const apiResult = await fetchCommentReactors(pr.owner, pr.repo, pr.pr, meta);
                         const next = reactorsByAlias ? { ...reactorsByAlias } : {};
@@ -26046,26 +26076,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             }
             if (!reactorsByAlias) continue;
 
-            for (const btn of btns) {
-                const reactChip = btn.matches?.(REACT_REACTION_CHIP_SELECTOR) ? readReactReactionChip(btn) : null;
-                const content = btn.getAttribute('data-reaction-content') || reactChip?.content || '';
-                if (!content) continue;
-                const apiAlias = DOM_TO_API_CONTENT[content] || content;
-                const users = reactorsByAlias[content] || reactorsByAlias[apiAlias];
-                if (!users?.length) continue;
-
-                const countEl =
-                    btn.querySelector(
-                        '.js-discussion-reaction-group-count, .social-reaction-summary-item-count, [class*="count" i]',
-                    ) ||
-                    (reactChip
-                        ? [...btn.querySelectorAll('span')].find((el) => /^\d+$/.test((el.textContent || '').trim()))
-                        : null);
-                if (!countEl) continue;
-                const count = parseInt(countEl.textContent.trim(), 10);
-                if (!count || count > 9) continue;
-                const visibleUsers = users.slice(0, count);
-                if (visibleUsers.some((u) => !u?.avatar)) continue;
+            for (const { btn, content, countEl, count } of btns) {
+                const users = reactorsByAlias[content] || reactorsByAlias[DOM_TO_API_CONTENT[content]];
+                if (users?.length !== count || users.some(user => !user.avatar)) continue;
+                const current = reactionCountElement(btn);
+                if (current?.countEl !== countEl || current.count !== count || current.content !== content) continue;
 
                 // Build overlapping avatar row
                 const row = document.createElement('span');
@@ -26075,11 +26090,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     alignItems: 'center',
                     marginLeft: '2px',
                 });
-                for (let i = 0; i < visibleUsers.length; i++) {
+                for (let i = 0; i < users.length; i++) {
                     const img = document.createElement('img');
-                    img.src = visibleUsers[i].avatar;
-                    img.alt = visibleUsers[i].login;
-                    img.title = visibleUsers[i].login;
+                    img.src = users[i].avatar;
+                    img.alt = users[i].login;
+                    img.title = users[i].login;
                     Object.assign(img.style, {
                         width: '14px',
                         height: '14px',
@@ -26088,11 +26103,19 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         marginLeft: i === 0 ? '0' : '-4px',
                         verticalAlign: 'middle',
                         position: 'relative',
-                        zIndex: String(visibleUsers.length - i),
+                        zIndex: String(users.length - i),
                     });
                     row.appendChild(img);
                 }
-                countEl.replaceWith(row);
+                countEl.after(row);
+                // When GitHub changes a reaction, immediately reveal its native count.
+                const observer = new MutationObserver(() => {
+                    observer.disconnect();
+                    row.remove();
+                    delete btn.dataset.ackAvatarProcessed;
+                });
+                observer.observe(btn, { childList: true, characterData: true, subtree: true,
+                    attributeFilter: ['aria-label', 'aria-checked', 'aria-pressed'] });
             }
         }
     }
@@ -33620,6 +33643,16 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         ackEq(findPostedPRDescriptionBody(overview), postedBody, 'finds the authored description after the editor preview');
         postedBody.remove();
         ackEq(findPRDescriptionBody(outer), null, 'never uses the editor preview as the posted description');
+    });
+
+    ackTest('Jev finds a description when Overview moves the reaction tools and omits the section label', () => {
+        const root = document.createElement('div');
+        root.innerHTML = `<section><article id="issuecomment-2"><div class="markdown-body">Reply</div></article>
+            <section><div class="markdown-body">Posted</div>
+            <footer><div aria-label="Reactions for the description"></div></footer></section></section>`;
+        ackEq(findPostedPRDescriptionBody(root)?.textContent, 'Posted');
+        root.querySelector('section section .markdown-body').remove();
+        ackEq(findPostedPRDescriptionBody(root), null, 'no reply substituted for an absent description');
     });
 
     ackTest('Jev skips GitHub’s empty description placeholder', () => {
@@ -42713,7 +42746,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         ackAssert(fn.includes('needsAvatarEnrichment'), 'detects DOM-parsed users lacking avatar URLs');
         ackAssert(fn.includes('avatarByLogin'), 'merges API avatar URLs back into DOM-parsed usernames');
         ackAssert(
-            sourceIncludesLoose(fn, 'if (visibleUsers.some(u => !u?.avatar)) continue;'),
+            fn.includes('users.some(user => !user.avatar)'),
             'leaves native count intact instead of rendering broken image URLs',
         );
     });
@@ -42722,17 +42755,54 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const source = _ackSource;
         const fn = source.slice(
             source.indexOf('// Build overlapping avatar row'),
-            source.indexOf('countEl.replaceWith'),
+            source.indexOf('countEl.after(row)'),
         );
         ackAssert(/marginLeft: i === 0 \? '0' : '-\d+px'/.test(fn), 'first avatar unshifted, rest overlap');
         ackAssert(fn.includes('zIndex:'), 'sets z-index for stacking order');
         ackAssert(fn.includes("borderRadius: '50%'"), 'circular avatars');
     });
 
-    ackTest('reaction avatars only shown for counts <= 9', () => {
-        const source = _ackSource;
-        ackAssert(source.includes('count > 9) continue'), 'skips counts over 9');
-        ackAssert(source.includes('const visibleUsers = users.slice(0, count)'), 'caps rendered avatars at count');
+    ackTest('Avatar overlays preserve native counts, skip menus and ignore incomplete results', async () => {
+        const original = fetchCommentReactors;
+        const root = document.createElement('div');
+        root.innerHTML = `<article id="pullrequestreview-5">
+            <div class="markdown-body"><a href="#discussion_r10">Quote</a></div>
+            <button id="summary"></button>
+            <div id="pullrequestreviewcomment-10">
+                <button class="reactionToggleButton__test" aria-label="👍 1 reaction" role="switch">
+                    <span data-component="text"><span class="sr-only">React with 👍</span>1</span>
+                </button>
+            </div></article>
+            <div id="issuecomment-11">
+                <button data-reaction-content="heart"><span class="js-discussion-reaction-group-count">2</span></button>
+            </div>
+            <div id="issuecomment-12">
+                <button data-reaction-content="heart" role="menuitemcheckbox"><span class="count">1</span></button>
+                <button data-reaction-content="heart"><span class="count">10</span></button>
+            </div>`;
+        const requests = [];
+        const user = { login: 'viewer', avatar: 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=' };
+        try {
+            fetchCommentReactors = async (owner, repo, pr, meta) => {
+                requests.push(meta);
+                return { '+1': [user], heart: [user] };
+            };
+            ackEq(getCommentReactionMeta(root.querySelector('#summary')), null, 'no child or quoted reactions on the summary');
+            const chip = root.querySelector('[role="switch"]');
+            const label = chip.firstElementChild;
+            await expandReactionAvatars(root);
+            await expandReactionAvatars(root);
+            ackDeepEq(requests, [{ type: 'review', id: '10' }, { type: 'issue', id: '11' }], 'one read per eligible comment');
+            ackEq(root.querySelectorAll('.ack-reactor-avatars').length, 1, 'no partial row');
+            ackEq(chip.querySelector('img')?.alt, 'viewer');
+            ackEq(chip.firstElementChild, label, 'native count retained');
+            chip.setAttribute('aria-label', '👍 2 reactions');
+            await Promise.resolve();
+            ackEq(chip.querySelector('img'), null, 'stale avatars removed');
+            ackEq(label.firstElementChild.textContent, 'React with 👍', 'accessible label retained');
+        } finally {
+            fetchCommentReactors = original;
+        }
     });
 
     ackTest('addDetailsButtons injects fold/proofread into markdown-toolbar ActionBar', () => {
@@ -44301,11 +44371,17 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             const row = menu.previousElementSibling;
             ackAssert(row?.querySelector('.ack-copy-markdown-btn') && row.querySelector('.ack-suggest-reply-btn'), 'actions beside the menu without a badge group');
             const bar = menu.parentElement;
-            ackAssert(menu.getBoundingClientRect().right <= bar.getBoundingClientRect().right, 'menu fits');
             const buttons = [...row.querySelectorAll('button')];
-            for (const button of buttons) {
-                ackAssert(button.getBoundingClientRect().right <= menu.getBoundingClientRect().left, 'no overlap with menu');
+            for (const zoom of ['1', '1.1', '1.25']) {
+                bar.style.zoom = zoom;
+                const bounds = menu.getBoundingClientRect();
+                ackAssert(bounds.right <= bar.getBoundingClientRect().right + 0.5, 'menu fits at zoom ' + zoom);
+                for (const button of buttons) {
+                    const gap = bounds.left - button.getBoundingClientRect().right;
+                    ackAssert(gap >= 1, 'button clearance at zoom ' + zoom + ' was ' + gap + 'px');
+                }
             }
+            bar.style.zoom = '1';
             bar.style.width = '480px';
             ackEq(new Set(buttons.map(button => button.offsetTop)).size, 1, 'one row at normal width');
         } finally {
@@ -60634,7 +60710,10 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
     }
 
     function copySelfTestPage(target, source) {
-        const body = target.importNode(source.body, true);
+        // Importing into a browsing context can start loading images even before
+        // insertion. Strip resource URLs in an inert document first.
+        const inert = target.implementation.createHTMLDocument('');
+        const body = inert.importNode(source.body, true);
         body.querySelectorAll(
             'script, link, meta, base, iframe, frame, object, embed, audio, video, source, track, template',
         ).forEach((element) => element.remove());
@@ -60645,7 +60724,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         body.querySelectorAll('.ack-config-overlay').forEach((element) => element.remove());
         const login = source.querySelector('meta[name="user-login"]');
         if (login) target.head.appendChild(target.importNode(login, false));
-        target.body.replaceWith(body);
+        target.body.replaceWith(target.adoptNode(body));
     }
 
     async function runACKtopusTests(onProgress) {
