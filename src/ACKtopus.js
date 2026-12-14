@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.328
+// @version      1.329
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -308,6 +308,23 @@
         const outputMatch = s.match(/<output>\s*([\s\S]*?)\s*<\/output>/i);
         if (outputMatch) s = outputMatch[1].trim();
         return postProcessProofreadMarkdown(s);
+    }
+
+    // Index the first complete response for each section in one pass. Models
+    // sometimes reorder tags, vary their casing or omit a closing tag.
+    function proofreadSections(response, count) {
+        const sections = new Map();
+        const starts = new Map();
+        for (const match of response.matchAll(/<(\/?)s([1-9]\d*)>/gi)) {
+            const index = Number(match[2]);
+            if (index > count || sections.has(index)) continue;
+            if (!match[1]) {
+                if (!starts.has(index)) starts.set(index, match.index + match[0].length);
+            } else if (starts.has(index)) {
+                sections.set(index, response.slice(starts.get(index), match.index));
+            }
+        }
+        return sections;
     }
 
     function unwrapProofreadXmlSectionContent(content) {
@@ -2078,39 +2095,37 @@
         return null;
     }
 
-    // Set textarea value and verify it took (React can swallow the update).
-    // Retries up to 3 times with re-query.
+    // React can reuse a textarea for a different reply without disconnecting it.
+    function textareaOwner(ta) {
+        const replyTo = ta.closest('form')?.querySelector(REVIEW_REPLY_TO_INPUT_SELECTOR)?.value;
+        if (replyTo) return 'reply:' + replyTo;
+        const thread = getCommentThreadRoot(ta);
+        const post = ta.closest(ANCHORED_COMMENT_SELECTOR);
+        if (post && (!thread || thread.contains(post))) return 'post:' + post.id;
+        if (thread) return thread.id || thread;
+        return ta.closest('form')?.getAttribute('action') || null;
+    }
+
+    // React can swallow an update or replace the editor. Only retry the original
+    // draft. A third value may be typing that arrived during verification.
     async function setTextareaValueRobust(container, taFallback, value, taSelector) {
         const lt = ensureAckLifetime('setTextareaValueRobust');
-        const selector = taSelector || `${COMMENT_TA_SELECTOR}, textarea`;
-        // Every wait below returns on abort, so the lifetime is live at each attempt.
+        const target = captureTextareaTarget(taFallback, container, taSelector);
+        const original = taFallback.value;
+        const resolve = () => resolveLiveTextareaContext(target).textarea;
         for (let attempt = 1; attempt <= 3; attempt++) {
-            const ta = container.querySelector(selector) || taFallback;
-            const valueBefore = ta?.value?.length;
+            const ta = resolve();
+            if (!ta || ta.value !== original || ta.value === value) return ta;
             focusElement(ta);
+            if (lt.signal.aborted || resolve() !== ta || ta.value !== original) return null;
             setTextareaValue(ta, value);
-            const aborted1 = await ackSleep(150, lt);
-            if (aborted1) return ta;
-            // Re-query to check if it stuck (React may have replaced the element)
-            const check = container.querySelector(selector) || ta;
-            if (check.value === value) {
-                ackLogEvent(`textarea update applied on attempt ${attempt}`, {
-                    textarea: `${check?.tagName || 'unknown'}.${check?.className || ''}`,
-                    valueBefore,
-                    valueAfter: check.value.length,
-                });
-                return check;
-            }
-            const aborted2 = await ackSleep(200, lt);
-            if (aborted2) return check;
+            if (await ackSleep(150, lt)) return null;
+            const check = resolve();
+            if (!check || check.value !== original || attempt === 3) return check;
+            ackLogEvent('textarea update reverted by editor, retrying', { attempt });
+            if (await ackSleep(200, lt)) return null;
         }
-        // Final attempt: return whatever we have
-        const ta = container.querySelector(selector) || taFallback;
-        ackLogEvent('textarea update failed after retries', {
-            expectedLength: value.length,
-            currentLength: ta.value.length,
-        }, 'warn');
-        return ta;
+        return null;
     }
 
     function textareaIdSelector(ta, fallback = 'textarea') {
@@ -2132,37 +2147,28 @@
         return document.getElementById(value);
     }
 
-    function resolveLiveTextareaContext(container, taContainer, taSelector, taFallback) {
-        const selector = taSelector || `${COMMENT_TA_SELECTOR}, textarea`;
-        const selectors = [];
-        const addSelector = (value) => {
-            if (value && !selectors.includes(value)) selectors.push(value);
-        };
-        addSelector(taSelector && taSelector !== 'textarea' ? taSelector : '');
-        addSelector(textareaIdSelector(taFallback, ''));
-        addSelector(taFallback?.name ? `textarea[name="${cssEscape(taFallback.name)}"]` : '');
-        addSelector(selector);
-        const liveContainer = container && document.body.contains(container) ? container : null;
-        const liveTaContainer = taContainer && document.body.contains(taContainer) ? taContainer : null;
-        const fallbackTa = taFallback && document.body.contains(taFallback) ? taFallback : null;
-        const query = (root, candidates = selectors) => {
-            for (const candidate of candidates) {
-                const found = root?.querySelector?.(candidate);
-                if (found) return found;
-            }
-            return null;
-        };
-        // Only query document-wide by an explicit unique ID selector so we never
-        // hijack an unrelated comment box when an edit form closes mid-flight.
-        const uniqueIdSelectors = selectors.filter((candidate) => /^textarea#/.test(candidate));
-        const textarea =
-            query(liveContainer) ||
-            query(liveTaContainer) ||
-            query(document, uniqueIdSelectors) ||
-            fallbackTa ||
-            null;
+    // An unnamed editor must be unique in its scope both before and after a
+    // remount. Otherwise closing it can make a neighboring draft look unique.
+    function captureTextareaTarget(ta, scope, selector = 'textarea') {
+        const { id, name } = ta;
+        const canReplace = !id && scope && scope !== document && scope !== document.body &&
+            ![...scope.querySelectorAll(selector)].some(el => el !== ta && el.name === name);
+        return { ta, id, name, scope, selector, canReplace, owner: textareaOwner(ta) };
+    }
+
+    function resolveLiveTextareaContext(target) {
+        const { ta, id, name, scope, selector, canReplace, owner } = target;
+        let textarea = ta.isConnected ? ta : null;
+        if (!textarea && id) {
+            const replacement = document.getElementById(id);
+            if (replacement?.tagName === 'TEXTAREA') textarea = replacement;
+        } else if (!textarea && canReplace && scope.isConnected) {
+            const matches = [...scope.querySelectorAll(selector)].filter(el => el.name === name);
+            if (matches.length === 1) textarea = matches[0];
+        }
+        if (textarea && (textarea.name !== name || textareaOwner(textarea) !== owner)) textarea = null;
         return {
-            container: textarea?.closest?.('form') || liveTaContainer || liveContainer || document,
+            container: textarea?.closest(`${COMPOSE_EDITOR_ROOT_SELECTOR}, form`) || scope,
             textarea,
         };
     }
@@ -15350,76 +15356,72 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             proofreadDiagnostics.isPRBody = isPRBody;
             ackLogEvent('proofread: started', proofreadDiagnostics);
 
-            // Fetch PR or issue context (cached) for fact-checking and enriching proofreading
-            const pr = parsePageContext();
-            const ctx = await fetchPRContext(pr);
-            proofreadDiagnostics.context = {
-                hasDescription: !!ctx?.description,
-                hasCommitMessages: !!ctx?.commitMessages,
-                hasDiff: !!ctx?.diff,
+            const buildProofreadContext = async () => {
+                // Fetch PR or issue context (cached) for fact-checking and enriching proofreading
+                const pr = parsePageContext();
+                const ctx = await fetchPRContext(pr);
+                proofreadDiagnostics.context = {
+                    hasDescription: !!ctx?.description,
+                    hasCommitMessages: !!ctx?.commitMessages,
+                    hasDiff: !!ctx?.diff,
+                };
+                // Build context string for the proofreading prompt
+                let proofreadContext = '';
+                if (isPRBody) {
+                    // PR body: full diff + commit messages for fact-checking
+                    const parts = [];
+                    if (ctx.commitMessages)
+                        parts.push(wrapPromptBlock('Commit messages', ctx.commitMessages.slice(0, 15000)));
+                    if (ctx.diff) parts.push(wrapPromptBlock('Diff', ctx.diff.slice(0, 120000)));
+                    if (parts.length) {
+                        proofreadContext =
+                            '\n\nThe following is the actual PR diff and commit messages. Use this context only to fact-check and remove redundant or outdated wording. Fix inaccurate claims in the description, such as renamed files, removed/changed variables, obsolete function names, incorrect behavior descriptions, etc.\n\n' +
+                            parts.join('\n\n');
+                    }
+                } else {
+                    // Regular comment: include PR or issue description, commit messages, and surrounding
+                    // discussion. Skip the full unified PR diff -- commit messages plus the
+                    // local code-context block below convey enough for the reply to make sense
+                    // without inflating the prompt with every commit's patch.
+                    const parts = [];
+                    if (ctx.description)
+                        parts.push(wrapPromptBlock(isIssuePage() ? 'Issue description' : 'PR description', ctx.description.slice(0, 8000)));
+                    if (ctx.commitMessages)
+                        parts.push(wrapPromptBlock('Commit messages', ctx.commitMessages.slice(0, 10000)));
+
+                    const container = commentEl.closest(EXTENDED_COMMENT_CONTAINER_SELECTOR) || commentEl.parentElement;
+                    const threadRoot = getCommentThreadRoot(commentEl);
+                    if (threadRoot) {
+                        let discussion = '';
+                        for (const body of topLevelCommentBodies(threadRoot)) {
+                            const text = textWithoutAcktopusDecorations(body);
+                            if (!text) continue;
+                            if (discussion) discussion += '\n---\n';
+                            discussion += `${getCommentAuthor(body) || '?'}: ${text}`;
+                            if (discussion.length >= 5000) break;
+                        }
+                        if (discussion) parts.push(wrapPromptBlock('Thread context', discussion.slice(0, 5000)));
+                    }
+
+                    // Inline code context: reuse layout-aware location + hunk extraction
+                    if (container) {
+                        const loc = getCommentLocationInfo(container, threadRoot);
+                        const codeContext = getCommentCodeContext(container, threadRoot, loc);
+                        if (codeContext) {
+                            parts.push(
+                                wrapPromptBlock(`Code context${loc.file ? ` (${loc.file})` : ''}`, codeContext),
+                            );
+                        }
+                    }
+
+                    if (parts.length) {
+                        proofreadContext =
+                            '\n\nContext for fact-checking and surrounding discussion (do not include in output). Use it to resolve references, remove duplicated or redundant points, and fix claims that contradict the context:\n\n' +
+                            parts.join('\n\n');
+                    }
+                }
+                return proofreadContext;
             };
-            // Build context string for the proofreading prompt
-            let proofreadContext = '';
-            if (isPRBody) {
-                // PR body: full diff + commit messages for fact-checking
-                const parts = [];
-                if (ctx.commitMessages)
-                    parts.push(wrapPromptBlock('Commit messages', ctx.commitMessages.slice(0, 15000)));
-                if (ctx.diff) parts.push(wrapPromptBlock('Diff', ctx.diff.slice(0, 120000)));
-                if (parts.length) {
-                    proofreadContext =
-                        '\n\nThe following is the actual PR diff and commit messages. Use this context only to fact-check and remove redundant or outdated wording. Fix inaccurate claims in the description, such as renamed files, removed/changed variables, obsolete function names, incorrect behavior descriptions, etc.\n\n' +
-                        parts.join('\n\n');
-                }
-            } else {
-                // Regular comment: include PR or issue description, commit messages, and surrounding
-                // discussion. Skip the full unified PR diff -- commit messages plus the
-                // local code-context block below convey enough for the reply to make sense
-                // without inflating the prompt with every commit's patch.
-                const parts = [];
-                if (ctx.description)
-                    parts.push(wrapPromptBlock(isIssuePage() ? 'Issue description' : 'PR description', ctx.description.slice(0, 8000)));
-                if (ctx.commitMessages)
-                    parts.push(wrapPromptBlock('Commit messages', ctx.commitMessages.slice(0, 10000)));
-
-                // Thread context: gather sibling comments in the same thread
-                const containerSelectors = EXTENDED_COMMENT_CONTAINER_SELECTOR;
-                const container = commentEl.closest(containerSelectors) || commentEl.parentElement;
-                const threadRoot = container?.closest(
-                    '.js-discussion, .js-line-comments, [data-testid="review-thread"], .review-thread-component, .inline-comments',
-                );
-                if (threadRoot) {
-                    const siblings = topLevelCommentBodies(threadRoot);
-                    if (siblings.length > 1) {
-                        const threadParts = [];
-                        for (const sib of siblings) {
-                            const sibAuthor = getCommentAuthor(sib) || '?';
-                            const sibText = textWithoutAcktopusDecorations(sib);
-                            if (sibText) threadParts.push(`${sibAuthor}: ${sibText}`);
-                        }
-                        if (threadParts.length) {
-                            parts.push(wrapPromptBlock('Thread context', threadParts.join('\n---\n').slice(0, 5000)));
-                        }
-                    }
-                }
-
-                // Inline code context: reuse layout-aware location + hunk extraction
-                if (container) {
-                    const loc = getCommentLocationInfo(container, threadRoot);
-                    const codeContext = getCommentCodeContext(container, threadRoot, loc);
-                    if (codeContext) {
-                        parts.push(
-                            wrapPromptBlock(`Code context${loc.file ? ` (${loc.file})` : ''}`, codeContext),
-                        );
-                    }
-                }
-
-                if (parts.length) {
-                    proofreadContext =
-                        '\n\nContext for fact-checking and surrounding discussion (do not include in output). Use it to resolve references, remove duplicated or redundant points, and fix claims that contradict the context:\n\n' +
-                        parts.join('\n\n');
-                }
-            }
 
             // Strip GitHub-generated metadata lines that aren't user content.
             // These get appended by GitHub for cross-posted comments and should
@@ -15500,37 +15502,21 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         .join('\n');
 
                 const fromXML = (response) => {
-                    // Parse each <sN>...</sN> from the response
-                    const corrected = {};
-                    for (let i = 1; i <= mutableCount; i++) {
-                        // Be permissive about whitespace/newlines and tag casing.
-                        // Some models use CRLF, add extra spacing, or vary capitalization.
-                        const re = new RegExp(`<s${i}>([\\s\\S]*?)<\\/s${i}>`, 'i');
-                        const m = response.match(re);
-                        if (m) {
-                            const original = (segments.find((s) => s.index === i)?.lines || []).join('\n');
-                            const result = unwrapProofreadXmlSectionContent(m[1]);
-                            // Reject segments that grew significantly (LLM added content).
-                            // Allow up to 30% growth or 50 chars (whichever is larger) so the
-                            // LLM has room to wrap technical identifiers in backticks and to
-                            // soften adversarial phrasing without tripping the guard.
-                            const maxLen = Math.max(original.length * 1.3, original.length + 50);
-                            if (result.length > maxLen) {
-                                console.warn(
-                                    `ACKtopus: proofread segment ${i} grew from ${original.length} to ${result.length} chars, rejecting (likely added content)`,
-                                );
-                            } else {
-                                corrected[i] = result;
-                            }
+                    const corrected = proofreadSections(response, mutableCount);
+                    return segments.map(segment => {
+                        const original = segment.lines.join('\n');
+                        if (segment.type === 'immutable' || !corrected.has(segment.index)) return original;
+                        const result = unwrapProofreadXmlSectionContent(corrected.get(segment.index));
+                        // Allow modest growth for backticks and phrasing, never whole new paragraphs.
+                        const maxLen = Math.max(original.length * 1.3, original.length + 50);
+                        if (result.length > maxLen) {
+                            console.warn(
+                                `ACKtopus: proofread segment ${segment.index} grew from ${original.length} to ${result.length} chars, rejecting (likely added content)`,
+                            );
+                            return original;
                         }
-                    }
-                    // Reassemble: immutable lines unchanged, mutable segments from LLM
-                    return segments
-                        .map((s) => {
-                            if (s.type === 'immutable') return s.lines.join('\n');
-                            return corrected[s.index] ?? s.lines.join('\n');
-                        })
-                        .join('\n');
+                        return result;
+                    }).join('\n');
                 };
 
                 return { segments, mutableCount, toXML, fromXML };
@@ -15550,7 +15536,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 );
             };
 
-            const makePrompt = (text, localContext = '') => {
+            const makePrompt = async (text, localContext = '') => {
                 const cleaned = stripGitHubMeta(text);
                 const parsed = splitSegments(cleaned);
                 const xmlInput = parsed.toXML();
@@ -15562,6 +15548,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         parsed,
                         noOp: true,
                     };
+                const proofreadContext = await buildProofreadContext();
                 const headingNormalizationRule =
                     '- Preserve meaningful Markdown headings and the existing document structure. In a short GitHub comment or PR description, compact a generic heading or standalone label to an inline bold prefix only when that clearly improves readability without flattening a meaningful section. Do not invent, remove, reorder, or rename sections merely to impose a template. When compacting a heading followed by normal prose, put the first prose block on the same line after the colon and keep later paragraphs or block content below. If a table, image, list, code fence, HTML block, or similar block follows first, keep that block below the prefix.';
                 const fenceLanguageRule =
@@ -15624,7 +15611,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const isToolbarProofreadBtn = commentEl.classList?.contains('ack-toolbar-proofread');
             let taSelector = EDIT_TA_SELECTOR;
             let ta = null;
-            let taContainer = container;
 
             if (isToolbarProofreadBtn) {
                 // Toolbar proofread uses the textarea associated with this editor
@@ -15650,7 +15636,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 // Tighten container + selector so we don't accidentally update a
                 // different textarea elsewhere on the page.
                 container = ta.closest(`${COMPOSE_EDITOR_ROOT_SELECTOR}, form`) || editorRoot || container;
-                taContainer = container;
                 taSelector = textareaIdSelector(ta);
                 if (
                     !isExistingPostEditForm(ta.closest('form')) &&
@@ -15675,10 +15660,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     }, 2000);
                     return;
                 }
-                taContainer = ta.closest('form') || container;
-                // Tighten container + selector so we don't accidentally update a
-                // different textarea elsewhere in the thread after async awaits.
-                container = taContainer;
+                container = ta.closest('form') || container;
                 // When scoped to the edit form, a plain textarea selector is safe.
                 // Otherwise, use the edit-only selector to avoid matching reply boxes.
                 taSelector = textareaIdSelector(ta, container?.tagName === 'FORM' ? 'textarea' : EDIT_TA_SELECTOR);
@@ -15688,6 +15670,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 // EDIT MODE: proofread in-place with diff preview.
                 // Capture the request input, then rebase the suggestion onto the latest
                 // textarea value before showing or applying it.
+                const lifetime = ensureAckLifetime('proofread');
+                const editor = captureTextareaTarget(ta, container, taSelector);
+                const requireEditor = (candidate) => {
+                    if (!candidate || lifetime.signal.aborted || lifetime !== ensureAckLifetime('proofread')) {
+                        throw new Error('The original editor is no longer available');
+                    }
+                    return candidate;
+                };
                 const textareaValueAtStart = ta.value;
                 const selStart = ta.selectionStart,
                     selEnd = ta.selectionEnd;
@@ -15717,7 +15707,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     const localProofreadContext = hasSelection
                         ? buildSurroundingProofreadContext(textareaValueAtStart, selStart, selEnd)
                         : '';
-                    const { system, user, parsed, noOp } = makePrompt(textForProofread, localProofreadContext);
+                    const { system, user, parsed, noOp } = await makePrompt(textForProofread, localProofreadContext);
+                    requireEditor(resolveLiveTextareaContext(editor).textarea);
                     if (noOp) {
                         proofreadDiagnostics.mode = 'URL preservation only';
                         result = postProcessProofreadMarkdown(strippedOriginal);
@@ -15766,13 +15757,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     stopSpin(linkRewriteCount ? '🔗' : '✅');
                     showLinkRewriteMarker(linkRewriteCount);
 
-                    const beforeDialogContext = resolveLiveTextareaContext(
-                        container,
-                        taContainer,
-                        taSelector,
-                        ta,
-                    );
-                    const beforeDialogTa = beforeDialogContext.textarea || ta;
+                    const beforeDialogContext = resolveLiveTextareaContext(editor);
+                    const beforeDialogTa = requireEditor(beforeDialogContext.textarea);
                     const latestTextBeforeDialog = beforeDialogTa.value;
                     let latestSelectionRange = null;
                     let dialogOriginal = latestTextBeforeDialog;
@@ -15836,13 +15822,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         : finalText;
                     // React or another page update may replace or change the textarea
                     // while the dialog is open, so merge once more before writing.
-                    const liveTextArea = resolveLiveTextareaContext(
-                        beforeDialogContext.container,
-                        taContainer,
-                        taSelector,
-                        beforeDialogTa,
-                    );
-                    const freshTa = liveTextArea.textarea || ta;
+                    const liveTextArea = resolveLiveTextareaContext(editor);
+                    const freshTa = requireEditor(liveTextArea.textarea);
                     const rebasedAfterDialog = rebaseTextChanges(
                         latestTextBeforeDialog,
                         acceptedFullText,
@@ -15852,13 +15833,16 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         freshTa.value !== latestTextBeforeDialog;
                     proofreadDiagnostics.concurrentEdits.afterDialogConflicts =
                         rebasedAfterDialog.conflicts;
-                    focusElement(freshTa);
-                    await setTextareaValueRobust(
+                    const applied = await setTextareaValueRobust(
                         liveTextArea.container,
                         freshTa,
                         rebasedAfterDialog.text,
                         taSelector,
                     );
+
+                    if (applied?.value !== rebasedAfterDialog.text) {
+                        throw new Error('The draft changed or the editor closed while applying the correction');
+                    }
 
                     // Restore button text, keep the textarea open for user to review.
                     if (linkRewriteCount) {
@@ -27066,6 +27050,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const selectedCommentId = reviewCommentDiscussionHashId(commentPermalinkIdentity(getCommentPermalink(targetContainer)));
         return {
             form,
+            editor: ta ? captureTextareaTarget(ta, ta.closest(`${COMPOSE_EDITOR_ROOT_SELECTOR}, form`)) : null,
             replyToId,
             selectedCommentId,
             threadContext: targetContainer ? gatherCommentContext(targetContainer) : '',
@@ -27088,52 +27073,49 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         return [...scope.querySelectorAll('textarea')].find(isVisible) || scope.querySelector('textarea');
     }
 
-    function findLiveSuggestedReplyTextarea(ta, form, replyToId) {
-        if (ta?.isConnected) return ta;
-        if (ta?.id) {
-            const found = document.getElementById(ta.id);
-            if (found?.tagName === 'TEXTAREA') return found;
-        }
-        if (form?.isConnected) {
-            const found = pickVisibleTextarea(form);
-            if (found) return found;
-        }
-        if (replyToId) {
-            for (const candidateForm of qsa(document, 'form')) {
-                const input = candidateForm.querySelector(REVIEW_REPLY_TO_INPUT_SELECTOR);
-                if ((input?.value || '') !== replyToId) continue;
-                const found = pickVisibleTextarea(candidateForm);
-                if (found) return found;
+    function findLiveSuggestedReplyTextarea(target) {
+        const candidate = resolveLiveTextareaContext(target.editor).textarea;
+        if (candidate || !target.replyToId || target.form?.isConnected || target.editor.ta.isConnected) return candidate;
+
+        // A replacement form may use a new textarea ID. Match the original thread.
+        let replacement = null;
+        for (const input of document.querySelectorAll(REVIEW_REPLY_TO_INPUT_SELECTOR)) {
+            if (input.value !== target.replyToId || !input.form) continue;
+            for (const el of input.form.querySelectorAll('textarea')) {
+                if (textareaOwner(el) !== target.editor.owner || !isSuggestedReplyTextarea(el)) continue;
+                if (replacement && replacement !== el) return null;
+                replacement = el;
             }
         }
-        return null;
+        return replacement;
     }
 
     function findPRConversationReplyTextarea(path = location.pathname, root = document) {
         if (!isPRConversationPage(path)) return null;
-        const candidates = [];
-        const seen = new Set();
-        const add = (ta) => {
-            if (!ta || seen.has(ta)) return;
-            seen.add(ta);
-            candidates.push(ta);
-        };
-        for (const scope of qsa(root, '#issue-comment-box, form#new_comment_form, form.js-new-comment-form')) {
-            qsa(scope, 'textarea').forEach(add);
+        const primary = '#issue-comment-box, form#new_comment_form, form.js-new-comment-form';
+        let visible = null;
+        let fallback = null;
+        for (const ta of qsa(root, 'textarea')) {
+            if (getCommentThreadRoot(ta) || isInlineThreadReplyTextarea(ta, ta.closest('form'))) continue;
+            const preferred = !!ta.closest(primary);
+            if (visible && !preferred) continue;
+            if (!isSuggestedReplyTextarea(ta, path)) continue;
+            if (isVisible(ta)) {
+                if (preferred) return ta;
+                visible = ta;
+            }
+            if (!fallback || (preferred && !fallback.closest(primary))) fallback = ta;
         }
-        qsa(root, 'textarea').forEach(add);
-        const matches = candidates.filter(
-            (ta) => isSuggestedReplyTextarea(ta, path) && !ta.closest(COMMENT_THREAD_SELECTOR),
-        );
-        return matches.find(isVisible) || matches[0] || null;
+        return visible || fallback;
     }
 
     function findSuggestedReplyTextareaForComment(container, path = location.pathname, root = document) {
         const threadRoot = getCommentThreadRoot(container);
         if (threadRoot) {
-            const local = qsa(threadRoot, 'textarea').filter((ta) => isSuggestedReplyTextarea(ta, path));
-            const match = local.find(isVisible) || local[0];
-            if (match) return match;
+            const local = qsa(threadRoot, 'textarea').filter(
+                ta => getCommentThreadRoot(ta) === threadRoot && isSuggestedReplyTextarea(ta, path),
+            );
+            return local.find(isVisible) || local[0] || null;
         }
         return findPRConversationReplyTextarea(path, root);
     }
@@ -27185,13 +27167,17 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         }
     }
 
+    const pendingReplyEditors = new WeakSet();
+
     async function suggestDraftReplyForTextarea(ta, commentEl, selectedContainer = null) {
-        if (!ta || !commentEl || commentEl.dataset.ackSuggestReplyBusy === '1') return;
+        if (!ta?.isConnected || !commentEl || pendingReplyEditors.has(ta) || commentEl.dataset.ackSuggestReplyBusy === '1') return;
         const provider = getActiveProvider();
         if (!ensureProviderOrOpenConfig(provider)) return;
         const pr = parsePR();
         if (!pr || !isSuggestedReplyTextarea(ta)) return;
 
+        const initialDraft = ta.value;
+        const target = getSuggestedReplyTarget(ta, selectedContainer);
         commentEl.dataset.ackSuggestReplyBusy = '1';
         const origHTML = commentEl.innerHTML;
         const origTitle = commentEl.title || '';
@@ -27205,8 +27191,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 commentEl.title = origTitle;
             }, delay);
 
-        const initialDraft = ta.value;
-        const target = getSuggestedReplyTarget(ta, selectedContainer);
         const viewerLogin = getCurrentGitHubLogin();
         const suggestStartedAt = Date.now();
         const suggestDiagnostics = {
@@ -27234,6 +27218,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             logSuggestOutcome('aborted after navigation');
             return true;
         };
+        pendingReplyEditors.add(ta);
         try {
             const [ctx, history, prefetchedPatch] = await Promise.all([
                 fetchPRContext(pr),
@@ -27276,9 +27261,18 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                     suggestDiagnostics.errors.push({ source: 'fallback commit patch', error: e?.message || String(e) });
                 }
             }
+            const patchLabel = patch ? `PATCH FOR COMMIT ${commitSha}` : 'PR PATCH';
             if (!patch) patch = ctx.diff || '';
             if (stopIfAborted()) return;
 
+            const current = findLiveSuggestedReplyTextarea(target);
+            if (!current || current.value !== initialDraft || !isSuggestedReplyTextarea(current)) {
+                stopSpin('⚠');
+                commentEl.title = 'Reply editor or draft changed before generation';
+                restore(2500);
+                logSuggestOutcome('skipped because the editor or draft changed');
+                return;
+            }
             const styleExamples = formatSuggestedReplyEntries(history.ownReplies);
             suggestDiagnostics.context = {
                 conversationComments: history.conversationComments.length,
@@ -27292,12 +27286,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 ctx.title ? wrapPromptBlock('PR TITLE', ctx.title) : '',
                 ctx.description ? wrapPromptBlock('PR DESCRIPTION', ctx.description) : '',
                 ctx.commitMessages ? wrapPromptBlock('COMMIT MESSAGES', ctx.commitMessages) : '',
-                patch
-                    ? wrapPromptBlock(
-                          commitSha ? `PATCH FOR COMMIT ${commitSha}` : 'PR PATCH',
-                          clampLLMContext(patch, 150000),
-                      )
-                    : '',
+                patch ? wrapPromptBlock(patchLabel, clampLLMContext(patch, 150000)) : '',
                 targetThread ? wrapPromptBlock('TARGET MESSAGE THREAD', clampLLMContext(targetThread, 60000)) : '',
                 // Keep early and recent style examples without letting a long PR
                 // overflow the model context.
@@ -27332,7 +27321,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             if (!livePr || livePr.owner !== pr.owner || livePr.repo !== pr.repo || livePr.pr !== pr.pr) {
                 throw new Error('the pull request changed while the suggestion was generated');
             }
-            const liveTa = findLiveSuggestedReplyTextarea(ta, target.form, target.replyToId);
+            const liveTa = findLiveSuggestedReplyTextarea(target);
             if (!liveTa || !isSuggestedReplyTextarea(liveTa)) throw new Error('reply editor is no longer available');
             if (liveTa.value !== initialDraft) {
                 stopSpin('⚠');
@@ -27342,7 +27331,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 return;
             }
             const liveContainer =
-                liveTa.closest('form') || getToolbarEditorRoot(commentEl.closest('markdown-toolbar')) || document;
+                liveTa.closest(`${COMPOSE_EDITOR_ROOT_SELECTOR}, form`) || target.editor.scope;
             const appliedTa = await setTextareaValueRobust(liveContainer, liveTa, suggestion, textareaIdSelector(liveTa));
             if (!appliedTa || appliedTa.value !== suggestion) throw new Error('could not fill the reply editor');
             focusElement(appliedTa);
@@ -27357,6 +27346,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             restore(2500);
             logSuggestOutcome('failed', { error: e?.message || String(e), stack: e?.stack }, 'error');
         } finally {
+            pendingReplyEditors.delete(ta);
             delete commentEl.dataset.ackSuggestReplyBusy;
             if (commentEl instanceof HTMLButtonElement) commentEl.disabled = wasDisabled;
         }
@@ -40289,11 +40279,17 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         ackAssert(promptSection.includes('Proofread the following sections'), 'user prompt references sections');
     });
 
+    ackTest('proofread response keeps complete sections despite missing, duplicate or reordered tags', () => {
+        const sections = proofreadSections('<S3>\r\n\r\nReply\r\n</s3><s1>A</s1><s1>B</s1><s2>unfinished<s4></S4><s5>extra</s5>', 4);
+        ackDeepEq([...sections], [[3, '\r\n\r\nReply\r\n'], [1, 'A'], [4, '']]);
+        ackEq(unwrapProofreadXmlSectionContent(sections.get(3)), '\r\nReply');
+    });
+
     ackTest('proofread fromXML reassembles immutable + corrected mutable segments', () => {
         ackAssert(_ackSource.includes('fromXML'), 'fromXML function exists');
         const fn = _ackSource.slice(_ackSource.indexOf('const fromXML'), _ackSource.indexOf('return { segments'));
         ackAssert(fn.includes('immutable'), 'preserves immutable segments');
-        ackAssert(fn.includes('corrected[s.index]'), 'uses corrected content for mutable segments');
+        ackAssert(fn.includes('corrected.get(segment.index)'), 'uses corrected content for mutable segments');
     });
 
     ackTest('proofread prompt preserves semantic blank lines and normalizes details spacing', () => {
@@ -40327,7 +40323,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             'XML prompt explains why blockquote reply separators are semantic',
         );
         ackAssert(
-            _ackSource.includes('unwrapProofreadXmlSectionContent(m[1])'),
+            _ackSource.includes('unwrapProofreadXmlSectionContent(corrected.get(segment.index))'),
             'XML section parsing unwraps wrapper newlines without stripping user blank lines',
         );
         ackAssert(
@@ -43120,7 +43116,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
     });
 
     ackTest('issue reply proofreading updates the selected draft without posting', async () => {
-        const original = { callLLM, showDiffDialog, parsePR, isPRPage, isIssuePage };
+        const original = { callLLM, showDiffDialog, fetchPRContext, parsePR, isPRPage, isIssuePage };
         const root = document.createElement('div');
         root.innerHTML = '<form class="js-new-comment-form"><div data-testid="markdown-editor">' +
             '<textarea name="comment[body]">Thsi is clear.</textarea></div><button type="submit">Comment</button></form>' +
@@ -43138,11 +43134,21 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 return { action: true, text: after };
             };
             addDetailsButtons(root, '/owner/repo/issues/123');
-            await runProofreadOnComment(root.querySelector('.ack-toolbar-proofread'));
+            const draft = root.querySelector('textarea');
+            const button = root.querySelector('.ack-toolbar-proofread');
+            let loads = 0;
+            fetchPRContext = async () => { loads++; return {}; };
+            draft.value = '';
+            await runProofreadOnComment(button);
+            ackEq(loads, 0, 'empty drafts need no GitHub context');
+            draft.value = 'Thsi is clear.';
+            await runProofreadOnComment(button);
+            ackEq(loads, 1);
             ackEq(root.querySelector('textarea').value, 'This is clear.', 'applies the accepted correction');
             ackEq(root.lastElementChild.value, 'Another draft', 'leaves other drafts alone');
             ackEq(submissions, 0, 'manual proofreading never posts the reply');
         } finally {
+            fetchPRContext = original.fetchPRContext;
             callLLM = original.callLLM; showDiffDialog = original.showDiffDialog; parsePR = original.parsePR;
             isPRPage = original.isPRPage; isIssuePage = original.isIssuePage;
             root.remove();
@@ -43467,6 +43473,87 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         ackAssert(target.threadContext.includes('Could this use the existing helper?'), 'keeps selected thread context');
     });
 
+    ackTest('suggest reply keeps an inline draft out of the main PR editor', () => {
+        const root = document.createElement('div');
+        root.innerHTML = '<div data-testid="review-thread"><div class="review-comment">Question</div></div>' +
+            '<form class="js-new-comment-form"><textarea name="comment[body]">Unrelated draft</textarea></form>';
+        const inline = root.querySelector('.review-comment');
+        ackEq(findSuggestedReplyTextareaForComment(inline, '/owner/repo/pull/123', root), null,
+            'waits for the editor inside the thread');
+    });
+
+    ackTest('suggest reply shares one request across buttons and refuses a reused thread editor', async () => {
+        const original = { fetchPRContext, fetchPRReplyHistory, fetchCommitPatch, callLLM };
+        const host = document.createElement('div');
+        host.innerHTML = '<form><input type="hidden" name="in_reply_to" value="77">' +
+            '<textarea id="ack-reused-reply">draft</textarea></form><button type="button">First</button><button type="button">Second</button>';
+        document.body.append(host);
+        const ta = host.querySelector('textarea');
+        const [first, second] = host.querySelectorAll('button');
+        let calls = 0;
+        try {
+            setActiveProvider('claude');
+            GM_setValue(providerKeyStorageKey('claude'), 'test-key');
+            fetchPRContext = async () => ({});
+            fetchPRReplyHistory = async () => ({ inlineComments: [], conversationComments: [], reviewSummaries: [], ownReplies: [] });
+            fetchCommitPatch = async () => '';
+            callLLM = async () => {
+                calls++;
+                host.querySelector('input').value = '88';
+                return '<reply>Answer to 77</reply>';
+            };
+            await Promise.all([suggestDraftReplyForTextarea(ta, first), suggestDraftReplyForTextarea(ta, second)]);
+            ackEq(calls, 1, 'one generation for the editor');
+            ackEq(ta.value, 'draft', 'the connected textarea now belongs to a different reply');
+            ackAssert(!first.disabled && !second.disabled, 'buttons are available again');
+        } finally {
+            ({ fetchPRContext, fetchPRReplyHistory, fetchCommitPatch, callLLM } = original);
+            host.remove();
+        }
+    });
+
+    ackTest('reply suggestions follow the same thread after a remount and label the fallback patch', async () => {
+        const original = { fetchPRContext, fetchPRReplyHistory, fetchCommitPatch, callLLM };
+        const host = document.createElement('div');
+        host.innerHTML = '<form><input type="hidden" name="in_reply_to" value="77001">' +
+            '<textarea id="ack-old-reply">draft</textarea></form><button type="button">Suggest</button>';
+        document.body.append(host);
+        const btn = host.querySelector('button');
+        let prompt;
+        try {
+            setActiveProvider('claude');
+            GM_setValue(providerKeyStorageKey('claude'), 'test-key');
+            fetchPRContext = async () => ({ diff: 'full PR diff' });
+            fetchPRReplyHistory = async () => ({
+                inlineComments: [{ id: '77001', source: 'inline review comment', body: 'Why?', commitSha: 'aaaaaaa' }],
+                conversationComments: [], reviewSummaries: [], ownReplies: [],
+            });
+            fetchCommitPatch = async () => '';
+            callLLM = async (_provider, _system, user) => {
+                prompt = user;
+                const form = host.querySelector('form');
+                const replacement = form.cloneNode(true);
+                replacement.querySelector('textarea').id = 'ack-new-reply';
+                form.replaceWith(replacement);
+                return '<reply>Proposed answer</reply>';
+            };
+            await suggestDraftReplyForTextarea(host.querySelector('textarea'), btn);
+            ackEq(host.querySelector('textarea').value, 'Proposed answer', 'fills only the replacement');
+            ackAssert(prompt.includes('PR PATCH') && !prompt.includes('PATCH FOR COMMIT'), 'full diff is not commit evidence');
+            prompt = null;
+            fetchPRContext = async () => {
+                host.querySelector('textarea').value = 'edited during loading';
+                return {};
+            };
+            await suggestDraftReplyForTextarea(host.querySelector('textarea'), btn);
+            ackEq(prompt, null, 'changed draft cancels before the paid request');
+            ackEq(host.querySelector('textarea').value, 'edited during loading');
+        } finally {
+            ({ fetchPRContext, fetchPRReplyHistory, fetchCommitPatch, callLLM } = original);
+            host.remove();
+        }
+    });
+
     ackTest('suggest reply uses the main PR editor for a conversation comment', () => {
         const root = document.createElement('div');
         root.innerHTML = `
@@ -43494,6 +43581,10 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
               </rails-partial>
             `;
         const mainTa = root.querySelector('#main-reply');
+        const unscoped = document.createElement('form');
+        unscoped.innerHTML = '<input name="in_reply_to" value="77"><textarea></textarea>';
+        ackEq(findPRConversationReplyTextarea('/owner/repo/pull/123', unscoped), null,
+            'an inline reply form is never the main PR composer, even without the thread wrapper');
         ackEq(
             findSuggestedReplyTextareaForComment(
                 root.querySelector('#selected-comment'),
@@ -48948,7 +49039,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(fn.includes("'mutable'"), 'tracks mutable segments');
         ackAssert(fn.includes("'immutable'"), 'tracks immutable segments');
         ackAssert(fn.includes('seg.index = ++idx'), 'numbers mutable segments');
-        ackAssert(fn.includes('new RegExp'), 'fromXML uses regex to parse response');
+        ackAssert(fn.includes('proofreadSections(response, mutableCount)'), 'indexes response sections once');
         ackAssert(!fn.includes('replaceAll'), 'no placeholder-based replaceAll');
     });
 
@@ -56235,6 +56326,58 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(fn.includes("stopSpin(linkRewriteCount ? '🔗' : '✅')"), 'marks proofread button when URLs changed');
     });
 
+    ackTest('proofread keeps the selected unnamed editor and stops if it disappears', async () => {
+        const form = document.createElement('form');
+        form.innerHTML = '<textarea>Other draft</textarea><div><textarea>Original</textarea></div>';
+        document.body.append(form);
+        try {
+            const [other, selected] = form.querySelectorAll('textarea');
+            const editor = captureTextareaTarget(selected, selected.parentElement);
+            await setTextareaValueRobust(form, selected, 'Correction', 'textarea');
+            ackEq(other.value, 'Other draft', 'does not write to the first textarea');
+            ackEq(selected.value, 'Correction');
+            ackEq(resolveLiveTextareaContext(editor).textarea, selected);
+            selected.remove();
+            ackEq(resolveLiveTextareaContext(editor).textarea, null, 'does not switch editors');
+        } finally {
+            form.remove();
+        }
+    });
+
+    ackTest('a retry cannot switch to another unnamed editor with an identical draft', async () => {
+        const form = document.createElement('form');
+        form.innerHTML = '<textarea>draft</textarea><textarea>draft</textarea>';
+        document.body.append(form);
+        const [first, second] = form.querySelectorAll('textarea');
+        first.addEventListener('input', () => first.remove(), { once: true });
+        try {
+            await setTextareaValueRobust(form, first, 'corrected', 'textarea');
+            ackEq(second.value, 'draft', 'the remaining editor was already there before the write');
+        } finally {
+            form.remove();
+        }
+    });
+
+    ackTest('React verification retries a swallowed write but preserves subsequent typing', async () => {
+        const form = document.createElement('form');
+        const ta = document.createElement('textarea');
+        ta.value = 'draft';
+        form.append(ta);
+        document.body.append(form);
+        let inputs = 0;
+        ta.addEventListener('input', () => {
+            if (++inputs === 1) ta.value = 'draft';
+            else if (inputs === 2) ta.value += ' typed';
+        });
+        try {
+            await setTextareaValueRobust(form, ta, 'suggestion', 'textarea');
+            ackEq(ta.value, 'suggestion typed', 'keeps changes made during verification');
+            ackEq(inputs, 2, 'a newer value ends the retry loop');
+        } finally {
+            form.remove();
+        }
+    });
+
     ackTest('resolveLiveTextareaContext re-queries document when captured container is detached', () => {
         const host = document.createElement('div');
         host.style.position = 'absolute';
@@ -56243,11 +56386,12 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         document.body.appendChild(host);
         const oldForm = host.querySelector('form');
         const oldTa = host.querySelector('textarea');
+        const editor = captureTextareaTarget(oldTa, oldForm);
         const replacement = oldForm.cloneNode(true);
         replacement.querySelector('textarea').value = 'live';
         oldForm.replaceWith(replacement);
         try {
-            const resolved = resolveLiveTextareaContext(oldForm, oldForm, 'textarea#ack-live-ta', oldTa);
+            const resolved = resolveLiveTextareaContext(editor);
             ackEq(resolved.textarea.value, 'live', 'resolves live textarea after old form is detached');
             ackAssert(document.body.contains(resolved.container), 'resolved container is attached');
         } finally {

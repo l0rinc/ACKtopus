@@ -301,7 +301,8 @@ Inline review comments also get a quick link back to the Changes tab when ACKtop
 ### Compose forms
 
 Reply and comment editors offer manual proofreading, including issue replies without a formatting toolbar.
-Accepting a correction updates the draft without posting it.
+Accepting a correction updates the draft without posting it. If GitHub replaces the editor, ACKtopus checks that it can still identify the original draft before applying the correction.
+**Suggest a reply** waits for the selected thread’s editor and leaves the main PR comment box alone. If you change the draft while waiting, ACKtopus keeps your text.
 Existing comments and PR descriptions can be proofread while editing.
 
 On `x.com`, the **Proofread post** button below the composer avatar uses the active provider configured in ACKtopus Settings on GitHub.
