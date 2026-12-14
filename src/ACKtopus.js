@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.327
+// @version      1.328
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -880,9 +880,10 @@
         '.review-comment > [data-morpheus-enabled]';
     const ACTIVITY_HEADER_SELECTOR = '[class*="__activityHeader"], [class*="activityHeader__"]';
     const TIMELINE_EVENT_SELECTOR = '.TimelineItem, .js-timeline-item, [data-testid="timeline-item"]';
+    const OVERVIEW_POST_SELECTOR = 'article[id^="issuecomment-"], article[id^="pullrequestreview-"]';
     const COMMENT_CONTAINER_BASE_SELECTOR =
         '.timeline-comment, .review-comment, .js-comment-container, [class*="ActivityThread"], ' +
-        '[data-testid^="issue-comment"], div[id^="issuecomment-"], article[id^="issuecomment-"], article[id^="pullrequestreview-"]';
+        '[data-testid^="issue-comment"], div[id^="issuecomment-"], ' + OVERVIEW_POST_SELECTOR;
     const FILES_COMMENT_SELECTOR = 'div[id^="r"][data-marker-navigation-comment-thread-id]';
     const INLINE_COMMENT_SELECTOR = 'div[id^="discussion_r"], article[id^="discussion_r"], div[id^="pullrequestreviewcomment-"], ' +
         `${FILES_COMMENT_SELECTOR}, [data-testid="review-comment"]`;
@@ -1001,7 +1002,7 @@
         const find = (selector) => root.matches?.(selector) ? root : root.querySelector?.(selector);
         const descriptionRoot = find(PR_DESCRIPTION_ROOT_SELECTOR);
         const headerRoot = find(PR_HEADER_ROOT_SELECTOR);
-        const reactOverview = !!find(`${OVERVIEW_DESCRIPTION_SELECTOR}, article[id^="issuecomment-"], article[id^="pullrequestreview-"]`);
+        const reactOverview = !!find(`${OVERVIEW_DESCRIPTION_SELECTOR}, ${OVERVIEW_POST_SELECTOR}`);
         const react = !!find('[data-testid="comment-header"], [data-testid="diff-file"], [data-testid="commit-row-item"], [data-testid="diff-content"]');
         const classic = !!find('#partial-discussion-header, .timeline-comment, .js-file, .js-issue-row');
         const app = find('react-app[app-name="repo"], react-app[app-name="pull-requests"], react-app[app-name="issues-react"]');
@@ -3061,7 +3062,8 @@
         const acks = new Map();
         for (const body of document.querySelectorAll(MARKDOWN_BODY_SELECTOR)) {
             if (!/^\s*(?:\*\*|__)?(?:(?:Concept|Approach)\s+)?(?:t?ACK|NACK)\b/i.test(body.textContent) ||
-                body.parentElement?.closest(MARKDOWN_BODY_SELECTOR) || body.closest(PR_DESCRIPTION_ROOT_SELECTOR)) continue;
+                body.parentElement?.closest(MARKDOWN_BODY_SELECTOR) || body.closest(COMMENT_DRAFT_SELECTOR) ||
+                body.closest(PR_DESCRIPTION_ROOT_SELECTOR)) continue;
             const container = body.closest(ANCHORED_COMMENT_SELECTOR) || body.closest(POSTED_COMMENT_CONTAINER_SELECTOR);
             if (!container || body.closest('.js-pending-review-comment') || getCommentThreadFlags(container, container).isPending) continue;
             const identity = githubCommentIdentity(pr, jevCommentOwnPermalink(body));
@@ -10864,6 +10866,16 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         );
     }
 
+    // A review summary can contain several complete inline comments.
+    function belongsToComment(container, el) {
+        const owner = el.closest(COMMENT_CONTAINER_SELECTOR);
+        return owner === container || !container.contains(owner);
+    }
+
+    function ownCommentBody(container) {
+        return topLevelCommentBodies(container).find(body => belongsToComment(container, body));
+    }
+
     function getCommentThreadId(container, threadRoot = null) {
         const threadEl = threadRoot || getCommentThreadRoot(container);
         const markerId = container?.closest?.('[data-marker-id]')?.getAttribute?.('data-marker-id') || '';
@@ -11007,7 +11019,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         if (diffFile) file = readDiffFilePath(diffFile);
 
         let threadEl = threadRoot || getCommentThreadRoot(container) || container;
-        if (threadEl.matches('article[id^="pullrequestreview-"]')) {
+        if (threadEl.matches(OVERVIEW_POST_SELECTOR)) {
             // A review summary can enclose many unrelated file previews.
             return { file, line, commitSha: pathCommitSha().slice(0, 8), threadRoot: threadEl };
         }
@@ -11160,6 +11172,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
 
     // `loc` lets callers that already ran getCommentLocationInfo(container, threadRoot) skip a second DOM scan.
     function getCommentCodeContext(container, threadRoot = null, loc = null) {
+        // Diff previews inside an Overview post belong to the individual threads.
+        if (container.matches(OVERVIEW_POST_SELECTOR)) return '';
         const commentRow = container.closest('tr.inline-comments, tr.js-inline-comments-container');
         const inlineMarkerRow = !commentRow
             ? container.closest(`[data-inline-markers="true"], ${REACT_DIFF_TEXT_CELL_SELECTOR}`)?.closest('tr') ||
@@ -15954,9 +15968,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     function extractVisiblePRDescription(container) {
-        const issueBody = detectGitHubLayout().descriptionRoot;
-        const bodyEl =
-            container?.querySelector?.(MARKDOWN_BODY_SELECTOR) || issueBody?.querySelector?.(MARKDOWN_BODY_SELECTOR);
+        const bodyEl = (container && ownCommentBody(container)) || findPostedPRDescriptionBody(document);
         if (!bodyEl) return '';
         return String(renderBodyMarkdown(bodyEl) || textWithoutAcktopusDecorations(bodyEl) || '').trimEnd();
     }
@@ -17954,7 +17966,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const root = overview ? container : closestCommentContainer(container) || container;
         if (!root) return '';
 
-        const body = overview ? findPostedPRDescriptionBody(root) : topLevelCommentBodies(root)[0];
+        const body = overview ? findPostedPRDescriptionBody(root) : ownCommentBody(root);
         const markdown = body ? renderBodyMarkdown(body, { preserveInlineCode: !!overview }) : '';
         if (!markdown) return '';
 
@@ -17962,7 +17974,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const permalink = overview ? location.origin + location.pathname : getCommentPermalink(root) || location.href;
         const author = (overview ? overview.author : getCommentAuthor(body)) || '?';
         const date = overview ? overview.date : getCommentDate(root);
-        const { file, line, commitSha } = getCommentLocationInfo(root, threadRoot);
+        const loc = getCommentLocationInfo(root, threadRoot);
+        const { file, line, commitSha } = loc;
         const threadId = threadRoot?.id || threadRoot?.getAttribute?.('data-marker-id') || '';
         const isResolved = !!root.closest('details[data-resolved="true"]');
         const page = parsePageContext();
@@ -17997,7 +18010,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (threadId) meta.push(`* Thread: ${threadId}`);
         if (isResolved) meta.push(`* Resolved: yes`);
         if (meta.length > 0) parts.push(`## Metadata\n${meta.join('\n')}`);
-        const codeContext = getCommentCodeContext(root, threadRoot) || getEmbeddedDiffLineContext(file, line, commitSha);
+        const codeContext = getCommentCodeContext(root, threadRoot, loc) || getEmbeddedDiffLineContext(file, line, commitSha);
         if (codeContext) parts.push(`## Target line context\n\`\`\`diff\n${codeContext}\n\`\`\``);
 
         const selectedMeta = [`* Author: ${author}`, date ? `* Date: ${date}` : '', `* Permalink: ${permalink}`].filter(
@@ -19336,10 +19349,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (!own) return '';
         const identitySelector = `${ANCHORED_COMMENT_SELECTOR}, ${POSTED_COMMENT_CONTAINER_SELECTOR}`;
         const posted = body.closest(identitySelector);
-        const bodyCount = qsa(own, MARKDOWN_BODY_SELECTOR).filter((candidate) =>
-            candidate.closest(identitySelector) === posted,
-        ).length;
-        return bodyCount === 1 ? getCommentPermalink(own) : '';
+        const bodies = topLevelCommentBodies(own).filter(candidate => candidate.closest(identitySelector) === posted);
+        return bodies.length === 1 && bodies[0] === body ? getCommentPermalink(own) : '';
     }
 
     function githubCommentIdentity(pr, permalink, issue = false) {
@@ -19925,7 +19936,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             return;
         }
         const prVersion = jevCommentCacheVersions.get(jevCommentPRKey(pr)) || 0;
-        const bodies = [...(container?.querySelectorAll?.(MARKDOWN_BODY_SELECTOR) || [])];
+        const bodies = container ? topLevelCommentBodies(container) : [];
         const stats = { bodiesFound: bodies.length, eligible: 0, queued: 0, pending: 0, reused: 0 };
         for (const body of bodies) {
             if (body.closest(PR_DESCRIPTION_ROOT_SELECTOR)) continue;
@@ -22049,7 +22060,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             ancestorStack.push(candidate);
         }
         return candidates.filter((candidate) => !containersWithNestedCandidates.has(candidate) ||
-            candidate.matches('article[id^="issuecomment-"], article[id^="pullrequestreview-"]'));
+            candidate.matches(OVERVIEW_POST_SELECTOR));
     }
 
     function processVisibleComment(container) {
@@ -22893,9 +22904,26 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     // isPRBody comes from the caller's header detection, which also resolves
     // absolute and React issue-body permalinks.
+    function explanationBody(container) {
+        const body = ownCommentBody(container);
+        if (body || container.closest(ANCHORED_COMMENT_SELECTOR)) return body;
+
+        // Older Files layouts split the header and body across siblings.
+        // Only use an unambiguous body that belongs to the shared wrapper.
+        const parent = container.parentElement?.closest(`${COMMENT_CONTAINER_SELECTOR}, ${COMMENT_THREAD_SELECTOR}`);
+        const candidates = parent ? topLevelCommentBodies(parent)
+            : [container.nextElementSibling, container.previousElementSibling].filter(Boolean).flatMap(topLevelCommentBodies);
+        if (candidates.length !== 1) return null;
+        const owner = candidates[0].closest(COMMENT_CONTAINER_SELECTOR);
+        return !owner || owner === parent ? candidates[0] : null;
+    }
+
     async function explainComment(container, btn, isPRBody = false) {
-        // Toggle: if explanation already shown, remove it (no key needed)
-        const existing = container.querySelector('.ack-explain-panel');
+        const bodyEl = explanationBody(container);
+        // A review summary and each of its replies can have separate panels.
+        const ownPanel = () => bodyEl?.nextElementSibling?.matches('.ack-explain-panel') ? bodyEl.nextElementSibling
+            : qsa(container, '.ack-explain-panel').find(panel => belongsToComment(container, panel));
+        const existing = ownPanel();
         if (existing) {
             existing.remove();
             return;
@@ -22917,25 +22945,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         });
 
         try {
-            // Extract comment text -- widen search if not found in container
-            let bodyEl = topLevelCommentBodies(container)[0];
-            if (!bodyEl) {
-                // Files Changed view: body may be sibling or in parent container
-                const parent = container.parentElement?.closest(
-                    COMMENT_CONTAINER_SELECTOR +
-                        ', .js-line-comments, .review-thread-component, [data-testid="review-thread"]',
-                );
-                if (parent) bodyEl = topLevelCommentBodies(parent)[0];
-            }
-            if (!bodyEl) {
-                // Last resort: look in adjacent siblings
-                for (const sib of [container.nextElementSibling, container.previousElementSibling]) {
-                    if (sib) {
-                        bodyEl = topLevelCommentBodies(sib)[0];
-                        if (bodyEl) break;
-                    }
-                }
-            }
             const commentText = bodyEl
                 ? renderBodyMarkdown(bodyEl) || textWithoutAcktopusDecorations(bodyEl)
                 : '';
@@ -22985,9 +22994,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             } else {
                 // Reuse layout-aware location and diff context extraction across Classic,
                 // React Changes, Modern Range Diff, and Modern Overview layouts.
-                const threadRoot = container.closest(
-                    '.js-discussion, .js-line-comments, [data-testid="review-thread"], .review-thread-component, .inline-comments',
-                );
+                const threadRoot = getCommentThreadRoot(container);
                 const loc = getCommentLocationInfo(container, threadRoot);
                 const fileName = loc.file || '';
                 const targetLineNum = loc.line || '';
@@ -23079,7 +23086,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (btn) btn.textContent = origText;
 
             // Close any existing explain panel first
-            const oldExplain = container.querySelector('.ack-explain-panel');
+            const oldExplain = ownPanel();
             if (oldExplain) oldExplain.remove();
 
             // Show inline panel below the comment body
@@ -24384,6 +24391,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (/<svg[\s>]/i.test(String(icon || ''))) btn.innerHTML = String(icon);
             else btn.textContent = icon;
             btn.title = title;
+            btn.setAttribute('aria-label', title);
             Object.assign(btn.style, {
                 background: 'none',
                 border: 'none',
@@ -24407,14 +24415,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 if (e.button > 0) return;
                 e.preventDefault();
                 e.stopPropagation();
-                beginQuickActionPress(btn);
+                if (e.isTrusted) beginQuickActionPress(btn);
                 handler(btn);
             });
-            // Also suppress the subsequent synthetic click (prevents form submits
-            // and avoids bubbling into GitHub handlers when React re-renders).
+            // Keyboard and assistive clicks have no preceding pointerdown.
             btn.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
+                if (e.detail === 0) handler(btn);
             });
             return btn;
         };
@@ -24519,11 +24527,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 const copyMarkdown = (btn) => copyCommentMarkdown(btn, container, isPRBody);
                 const markdownBtn = makeIconBtn(COPY_ICON, 'Copy Markdown', copyMarkdown, '0.85');
                 markdownBtn.classList.add('ack-copy-markdown-btn');
-                markdownBtn.setAttribute('aria-label', 'Copy Markdown');
                 markdownBtn.style.color = 'var(--fgColor-muted, #9198a1)';
-                markdownBtn.addEventListener('click', (event) => {
-                    if (event.detail === 0) copyMarkdown(markdownBtn); // Keyboard activation has no pointerdown.
-                });
                 actionContainer.appendChild(markdownBtn);
             }
 
@@ -26741,8 +26745,8 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const provider = getActiveProvider();
         if (!ensureProviderOrOpenConfig(provider)) return;
 
-        const bodyEl = container.querySelector(MARKDOWN_BODY_SELECTOR);
-        const commentText = String(bodyEl?.innerText || bodyEl?.textContent || '').trim();
+        const bodyEl = ownCommentBody(container);
+        const commentText = bodyEl && (renderBodyMarkdown(bodyEl) || textWithoutAcktopusDecorations(bodyEl));
         if (!commentText) return;
 
         const panelHost = bodyEl?.parentElement || container;
@@ -26899,8 +26903,8 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
     function gatherVisiblePRReplyEntries(skipIdentities = null) {
         const entries = [];
         const seen = new Set();
-        for (const bodyEl of qsa(document, MARKDOWN_BODY_SELECTOR)) {
-            if (!bodyEl || bodyEl.closest('form')) continue;
+        for (const bodyEl of topLevelCommentBodies(document)) {
+            if (bodyEl.closest('form')) continue;
             const container = closestCommentContainer(bodyEl);
             if (!container) continue;
             const permalink = getCommentPermalink(container);
@@ -27052,10 +27056,9 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const replyToId = form?.querySelector?.(REVIEW_REPLY_TO_INPUT_SELECTOR)?.value || '';
         const explicitContainer = closestCommentContainer(selectedContainer) || selectedContainer || null;
         const threadRoot = getCommentThreadRoot(explicitContainer) || getCommentThreadRoot(ta);
-        const bodies = [...(threadRoot?.querySelectorAll?.(MARKDOWN_BODY_SELECTOR) || [])].filter(
-            (body) => !form?.contains(body),
-        );
-        const targetBody = bodies[bodies.length - 1] || null;
+        const targetBody = !explicitContainer && threadRoot
+            ? topLevelCommentBodies(threadRoot).filter(body => !form?.contains(body)).at(-1)
+            : null;
         const targetContainer = explicitContainer || closestCommentContainer(targetBody);
         const locationInfo = targetContainer
             ? getCommentLocationInfo(targetContainer, threadRoot)
@@ -31066,10 +31069,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             }
             let markdown = source;
             if (!markdown) {
-                const body = topLevelCommentBodies(container).find((el) => {
-                    const owner = el.closest(COMMENT_CONTAINER_SELECTOR);
-                    return owner === container || !container.contains(owner);
-                });
+                const body = ownCommentBody(container);
                 if (body) markdown = renderBodyMarkdown(body, { preserveInlineCode: true });
             }
             if (!markdown || !copyTextWithFeedback(btn, markdown)) {
@@ -41362,19 +41362,30 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         ackAssert(source.includes('badgesGroup.after(actionContainer)'), 'inserts relative to header child');
     });
 
-    ackTest('quick action buttons use pointerdown to prevent race condition with GitHub re-renders', () => {
-        const source = _ackSource;
-        const start = source.indexOf('const makeIconBtn');
-        const end = source.indexOf('for (const header of headers)', start);
-        const makeIconSection = source.slice(start, end);
-        ackAssert(makeIconSection.includes("'pointerdown'"), 'uses pointerdown event');
-        ackAssert(makeIconSection.includes('handler(btn)'), 'invokes handler on pointerdown');
-        // Allow a click listener ONLY for suppression (prevent submit / bubbling),
-        // but never for invoking the action handler.
-        ackAssert(
-            !/addEventListener\('click'[\s\S]*handler\(/.test(makeIconSection),
-            'does not invoke handler on click (would race with React re-renders)',
-        );
+    ackTest('quick actions handle keyboard clicks and fire once per pointer press', () => {
+        const original = copyCommentContext;
+        const host = document.createElement('article');
+        host.id = 'issuecomment-8321';
+        host.innerHTML = '<div data-testid="comment-header">Header</div><div class="markdown-body">Posted</div>';
+        document.body.append(host);
+        const targets = [];
+        try {
+            copyCommentContext = (_, container) => targets.push(container);
+            addQuickCommentActions(host);
+            const copy = host.querySelector('.ack-copy-comment-btn');
+            copy.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+            copy.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+            ackEq(targets.length, 1, 'acts immediately on pointerdown');
+            copy.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+            ackEq(targets.length, 1, 'ignores the trailing pointer click');
+            copy.click();
+            ackEq(targets.length, 2, 'activates without a pointer press');
+            ackAssert(targets.every(target => target === host), 'keeps the intended comment');
+            ackEq(copy.getAttribute('aria-label'), copy.title, 'names the icon by its action');
+        } finally {
+            copyCommentContext = original;
+            host.remove();
+        }
     });
 
     ackTest('quick action press guards against mid-press icon teardown and retargeted clicks', () => {
@@ -43433,6 +43444,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                   <a class="js-timestamp" href="#discussion_r77">now</a>
                   <div class="markdown-body">Could this use the existing helper?</div>
                 </div>
+                <div data-testid="markdown-editor"><div class="markdown-body">Unsent preview</div></div>
                 <form>
                   <input name="in_reply_to" value="77">
                   <div class="js-previewable-comment-form"><textarea id="thread-reply"></textarea></div>
@@ -43451,6 +43463,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         ackEq(findSuggestedReplyTextareaForComment(comment, path, root), threadTa, 'uses the matching thread editor');
         const target = getSuggestedReplyTarget(threadTa, comment);
         ackEq(target.selectedCommentId, '77', 'marks the clicked comment as selected');
+        ackEq(getSuggestedReplyTarget(threadTa).selectedCommentId, '77', 'toolbar ignores later draft previews');
         ackAssert(target.threadContext.includes('Could this use the existing helper?'), 'keeps selected thread context');
     });
 
@@ -44446,6 +44459,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const section = document.createElement('section');
         section.setAttribute('aria-label', 'Description');
         section.innerHTML = `<div>Last edited by someone <relative-time>Dec 14</relative-time></div>
+            <div data-testid="markdown-editor"><div class="markdown-body">Unsent preview</div></div>
             <div class="markdown-body"><ul>
                 <li><a href="/martinus/nanobench/pull/136">#136</a> adds <code>setup()</code>.</li>
             </ul></div><button type="button">Copy</button>`;
@@ -44459,6 +44473,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             await copyCommentMarkdown(section.querySelector('button'), section, true);
             const expected = '- [#136](https://github.com/martinus/nanobench/pull/136) adds `setup()`.';
             ackDeepEq(copies, [expected]);
+            ackAssert(extractVisiblePRDescription(section).includes('#136'), 'read-only proofreading skips previews');
             const context = gatherCommentContext(section);
             ackAssert(context.endsWith(expected), 'same links and code in context');
             ackAssert(context.includes('* Author: viewer') && context.includes('* Date: ' + pullRequest.createdTime), 'uses the PR metadata');
@@ -45448,6 +45463,28 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         );
         ackAssert(loadNavFn.includes('overlayImgSpinner'), 'loadAndNavigate uses overlay');
         ackAssert(!loadNavFn.includes('avatar.replaceWith'), 'no avatar replacement in loadAndNavigate');
+    });
+
+    ackTest('unsubmitted edit previews cannot create ACKs or enter reply history', () => {
+        const host = document.createElement('article');
+        host.id = 'issuecomment-900029';
+        host.innerHTML = `<div data-testid="comment-header"><a class="author">preview-fixture</a>
+            <a href="#issuecomment-900029">Posted</a></div>
+            <div data-testid="markdown-editor"><div class="markdown-body">ACK aaaaaaa</div></div>
+            <div class="markdown-body">Still checking</div>`;
+        document.body.append(host);
+        try {
+            const preview = host.querySelector('.markdown-body');
+            ackEq(jevCommentOwnPermalink(preview), '', 'draft cannot borrow the published permalink');
+            const entry = gatherVisiblePRReplyEntries().find(item => item.author === 'preview-fixture');
+            ackEq(entry?.body, 'Still checking', 'history keeps the published text');
+            const vote = () => parsePostedAcksFromPage(parsePR()).find(item => item.user === 'preview-fixture');
+            ackEq(vote(), undefined, 'a preview does not count as a posted ACK');
+            host.lastElementChild.textContent = 'ACK bbbbbbb';
+            ackEq(vote()?.sha, 'bbbbbbb', 'a posted ACK is still recognized');
+        } finally {
+            host.remove();
+        }
     });
 
     ackTest('ACK panel shows posted ACKs before member lookup when the bot table is missing', async () => {
@@ -46822,16 +46859,68 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         ackAssert(callSite.includes('missedUsers'), 'logs which users are plain');
     });
 
-    ackTest('explainComment searches wider for body and shows feedback on failure', () => {
-        const source = _ackSource;
-        const fn = source.slice(
-            source.indexOf('async function explainComment'),
-            source.indexOf('// --- Determine if this'),
-        );
-        ackAssert(fn.includes('parentElement'), 'searches parent container');
-        ackAssert(fn.includes('nextElementSibling'), 'searches siblings');
-        ackAssert(fn.includes('no comment text found'), 'logs when text not found');
-        ackAssert(fn.includes("'\\u274c'"), 'shows X icon on failure');
+    ackTest('Explain can resolve a split Files header without borrowing the next comment', () => {
+        const root = document.createElement('div');
+        root.innerHTML = '<div class="review-thread-component"><div class="review-comment-header"></div>' +
+            '<div class="markdown-body">Separate body</div></div>';
+        const header = root.querySelector('.review-comment-header');
+        const body = root.querySelector('.markdown-body');
+        ackEq(explanationBody(header), body);
+        const other = document.createElement('div');
+        other.className = 'review-comment';
+        header.after(other);
+        other.append(body);
+        ackEq(explanationBody(header), null, 'a different comment owns this body');
+    });
+
+    ackTest('Explain waits for its own body and leaves other comments alone', async () => {
+        const original = { fetchPRContext, callLLM };
+        const host = document.createElement('div');
+        host.className = 'js-discussion';
+        host.innerHTML = `<article id="issuecomment-9043"><div class="markdown-body">Unrelated conversation</div></article>
+            <article id="pullrequestreview-9044"><button type="button">💡</button>
+                <div data-testid="review-thread">
+                    <table class="diff-table"><tr><td data-line-number="7"></td>
+                        <td class="blob-code"><span class="blob-code-inner">nested_code()</span></td></tr></table>
+                    <div id="discussion_r9045">
+                    <div class="markdown-body">Nested reply</div><div class="ack-explain-panel"></div>
+                </div></div>
+            </article>`;
+        document.body.append(host);
+        const review = host.lastElementChild;
+        const button = review.querySelector('button');
+        const nested = review.querySelector('.ack-explain-panel');
+        const prompts = [];
+        try {
+            setActiveProvider('claude');
+            GM_setValue(providerKeyStorageKey('claude'), 'test-key');
+            fetchPRContext = async () => ({});
+            callLLM = async (_provider, _system, user) => {
+                prompts.push(user);
+                return 'Explanation';
+            };
+            await explainComment(review, button);
+            ackAssert(nested.isConnected, 'leaves the nested explanation open');
+            ackEq(gatherCommentContext(review), '', 'an empty summary cannot copy a nested reply');
+            ackEq(prompts.length, 0, 'no request for a missing review body');
+            const body = document.createElement('div');
+            body.className = 'markdown-body';
+            body.textContent = 'Summary text';
+            review.prepend(body);
+            ackAssert(!gatherCommentContext(review).includes('nested_code'), 'summary omits nested inline diffs');
+            ackAssert(gatherCommentContext(review.querySelector('#discussion_r9045')).includes('nested_code'),
+                'the inline comment retains its own diff');
+            await explainComment(review, button);
+            ackEq(prompts.length, 1);
+            ackAssert(prompts[0].includes('Summary text') && !/Unrelated conversation|Nested reply|nested_code/.test(prompts[0]),
+                'the whole PR conversation is not an inline thread');
+            ackAssert(body.nextElementSibling.matches('.ack-explain-panel') && nested.isConnected, 'separate panels');
+            await explainComment(review, button);
+            ackAssert(nested.isConnected && review.querySelectorAll('.ack-explain-panel').length === 1, 'closes only the summary');
+        } finally {
+            ({ fetchPRContext, callLLM } = original);
+            host.remove();
+        }
     });
 
     ackTest('findUserAckSha scans page comments for current user ACK SHA', () => {
@@ -50354,7 +50443,8 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         const previousContext = fetchPRContext;
         const previousCall = callLLM;
         const host = document.createElement('div');
-        host.innerHTML = '<div class="comment-body">Is this loop bounded?</div>';
+        host.innerHTML = '<div class="js-preview-body markdown-body">Unsent preview</div>' +
+            '<div class="comment-body">Is this loop bounded?<span class="ack-jev-badges">⭐</span></div>';
         const btn = document.createElement('button');
         btn.textContent = '👤';
         document.body.append(host, btn);
@@ -50362,12 +50452,13 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         const contextReady = new Promise((resolve) => {
             finishContext = resolve;
         });
-        let calls = 0;
+        let calls = 0, prompt = '';
         try {
             setActiveProvider('claude');
             GM_setValue(providerKeyStorageKey('claude'), 'test-key');
             fetchPRContext = () => contextReady;
-            callLLM = async () => {
+            callLLM = async (_provider, _system, user) => {
+                prompt = user;
                 calls++;
                 return '{"verdict":"accurate","feedback":"Real catch.","reply":"Yes."}';
             };
@@ -50375,6 +50466,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             const second = runExpectedReplyForComment(host, btn);
             finishContext({});
             await Promise.all([first, second]);
+            ackAssert(prompt.includes('Is this loop bounded?') && !/Unsent preview|⭐/.test(prompt), 'only the original comment enters the prompt');
             ackEq(calls, 1, 'a second press does not start another paid request');
             ackEq(host.querySelectorAll('.ack-expected-reply-panel').length, 1, 'only one reply panel is rendered');
             ackEq(btn.textContent, '👤', 'the button icon is restored without a stale spinner frame');
