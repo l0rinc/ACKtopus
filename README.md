@@ -201,7 +201,9 @@ In normal mode, **Comments** and **Full** reveal hidden, resolved, or collapsed 
 On single-commit pages like `/changes/<sha>`, `/commits/<sha>`, and standalone commit URLs like `/commit/<sha>`, the same button copies **commit-only** context instead: the parent PR metadata/description when available, the current commit patch, and visible comments tied to that commit.
 
 On compare pages like `/compare/base...head`, **Patch** copies the corresponding compare `.patch`, including cross-fork ranges such as `/compare/master...owner:repo:branch`.
-Each comment gets a **Copy comment context** quick action, which copies just that comment plus its surrounding thread and location metadata (file, line, commit, author, permalink). ACKtopus leaves GitHub's `...` menu unchanged so its native Edit and Delete actions remain reliable. Quick Delete briefly drives that native menu without painting or focusing its destructive item, preserves the current scroll position, and leaves confirmation to GitHub's dialog.
+Click the overlapping squares **Copy Markdown** in the comment header to copy only that post. ACKtopus requests the original Markdown from GitHub on demand. Pending comments use the rendered page, as do comments whose source is unavailable or takes longer than 1.5 seconds to load. The confirmation tells you when ACKtopus reconstructed the Markdown, which can change formatting.
+
+The adjacent 📎 **Copy comment context** action includes the surrounding thread and location metadata (file, line, commit, author, permalink). ACKtopus leaves GitHub's `...` menu unchanged so its native Edit and Delete actions remain reliable. Quick Delete briefly drives that native menu without painting or focusing its destructive item, preserves the current scroll position, and leaves confirmation to GitHub's dialog.
 
 ### 🪞 Repo mirrors
 

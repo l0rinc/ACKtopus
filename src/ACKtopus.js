@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.318
+// @version      1.319
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -3045,7 +3045,7 @@
                 body.parentElement?.closest(MARKDOWN_BODY_SELECTOR) || body.closest(PR_DESCRIPTION_ROOT_SELECTOR)) continue;
             const container = body.closest(ANCHORED_COMMENT_SELECTOR) || body.closest(POSTED_COMMENT_CONTAINER_SELECTOR);
             if (!container || body.closest('.js-pending-review-comment') || getCommentThreadFlags(container, container).isPending) continue;
-            const identity = jevCommentPublicIdentity(pr, jevCommentOwnPermalink(body));
+            const identity = githubCommentIdentity(pr, jevCommentOwnPermalink(body));
             if (!identity || identity.kind === 'review-comment') continue;
             const time = getCommentPermalinkEl(container)?.querySelector('relative-time[datetime], time[datetime]');
             keepLatestPostedAck(acks, parsePostedAck(renderBodyMarkdown(body), getCommentAuthor(container),
@@ -11302,7 +11302,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return out;
     }
 
-    function renderBodyMarkdown(bodyEl) {
+    function renderBodyMarkdown(bodyEl, { preserveInlineCode = false } = {}) {
         const normalizeText = (text) =>
             String(text || '')
                 .replace(/\u00a0/g, ' ')
@@ -11353,7 +11353,13 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             if (node.matches?.(ACK_MUTATION_OWNED_SELECTOR)) return '';
             const tag = node.tagName.toLowerCase();
             if (tag === 'br') return '\n';
-            if (tag === 'code' && node.parentElement?.tagName !== 'PRE') return normalizeText(node.textContent);
+            if (tag === 'code' && node.parentElement?.tagName !== 'PRE') {
+                const text = normalizeText(node.textContent);
+                if (!preserveInlineCode || !text) return text;
+                const fence = codeFenceForText(text, 1);
+                const pad = /^`|`$/.test(text) ? ' ' : '';
+                return fence + pad + text + pad + fence;
+            }
             if (tag === 'strong' || tag === 'b') return `**${renderInlineChildren(node)}**`;
             if (tag === 'em' || tag === 'i') return `*${renderInlineChildren(node)}*`;
             if (tag === 'del' || tag === 's') return `~~${renderInlineChildren(node)}~~`;
@@ -11953,9 +11959,9 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return out;
     }
 
-    function codeFenceForText(text) {
-        let maxRun = 2;
-        for (const m of String(text || '').matchAll(/`{3,}/g)) {
+    function codeFenceForText(text, minLength = 3) {
+        let maxRun = minLength - 1;
+        for (const m of String(text || '').matchAll(/`+/g)) {
             if (m[0].length > maxRun) maxRun = m[0].length;
         }
         return '`'.repeat(maxRun + 1);
@@ -19300,10 +19306,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         return bodyCount === 1 ? getCommentPermalink(own) : '';
     }
 
-    function jevCommentPublicIdentity(pr, permalink) {
+    function githubCommentIdentity(pr, permalink, issue = false) {
         let url;
         try { url = new URL(permalink); } catch (_) { return null; }
-        const prPath = `/${pr.owner}/${pr.repo}/pull/${pr.pr}`;
+        const prPath = `/${pr.owner}/${pr.repo}/${issue ? 'issues' : 'pull'}/${pr.pr}`;
+        if (issue && !/^#issuecomment-\d+$/.test(url.hash)) return null;
         if (url.origin !== location.origin ||
             (url.pathname !== prPath && !url.pathname.startsWith(`${prPath}/`))) return null;
         const alias = /^\/(?:files|changes)(?:\/|$)/.test(url.pathname.slice(prPath.length)) && url.hash.match(/^#r(\d+)$/);
@@ -19328,7 +19335,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         });
     }
 
-    function jevCommentPublicApiMatches(pr, identity, response) {
+    function githubCommentApiMatches(pr, identity, response) {
         if (String(response?.id) !== identity.id || typeof response.body !== 'string') return false;
         const expected = `https://api.github.com/repos/${pr.owner}/${pr.repo}/` +
             `${identity.kind === 'issue-comment' ? 'issues' : 'pulls'}/${pr.pr}`;
@@ -19565,7 +19572,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             (jevCommentCacheVersions.get(cacheKey) || 0) === cacheVersion;
         const visibleText = jevCommentText(body);
         const permalink = jevCommentOwnPermalink(body);
-        const identity = jevCommentPublicIdentity(pr, permalink);
+        const identity = githubCommentIdentity(pr, permalink);
         if (!identity || body.closest('.js-pending-review-comment, [id^="pullrequest-"]') ||
             commentHasOwnPendingReviewMarker(comment)) return null;
         const state = {
@@ -19592,7 +19599,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 ? jevCommentListRow(await jevAnonymousCommentJson(identity.apiUrl, true))
                 : snapshot?.byId.get(identity.id);
         }
-        if (!jevCommentPublicApiMatches(pr, identity, apiComment)) return null;
+        if (!githubCommentApiMatches(pr, identity, apiComment)) return null;
         if (apiComment.body_length <= 1800 && jevPlainCommentTextDiffers(apiComment.body, visibleText)) return null;
         state.selected_comment = apiComment.body.slice(0, 1800);
         state.full_text_hash = apiComment.body_hash;
@@ -19602,13 +19609,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         let rootComment = null;
         if (identity.kind === 'review-comment') {
             const rootId = String(apiComment.in_reply_to_id || identity.id);
-            const rootIdentity = jevCommentPublicIdentity(pr,
+            const rootIdentity = githubCommentIdentity(pr,
                 `${location.origin}/${pr.owner}/${pr.repo}/pull/${pr.pr}#discussion_r${rootId}`);
             rootComment = rootId === identity.id ? apiComment
                 : snapshot?.truncated && rootIdentity
                     ? jevCommentListRow(await jevAnonymousCommentJson(rootIdentity.apiUrl, true))
                     : snapshot?.byId.get(rootId);
-            if (!rootIdentity || !jevCommentPublicApiMatches(pr, rootIdentity, rootComment)) return null;
+            if (!rootIdentity || !githubCommentApiMatches(pr, rootIdentity, rootComment)) return null;
             state.anchor = {
                 path: String(rootComment.path || ''),
                 commit: String(rootComment.original_commit_id || rootComment.commit_id || ''),
@@ -24302,7 +24309,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             permalinkEl.appendChild(badge);
         };
 
-        const makeIconBtn = (icon, title, handler) => {
+        const makeIconBtn = (icon, title, handler, opacity = '0.4') => {
             const btn = document.createElement('button');
             // Never submit forms: GitHub sometimes nests comment headers near/inside
             // forms, and a default <button> would submit + navigate on click.
@@ -24316,14 +24323,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 cursor: 'pointer',
                 padding: '0 3px',
                 fontSize: '14px',
-                opacity: '0.4',
+                opacity,
                 lineHeight: '1',
             });
             btn.addEventListener('mouseenter', () => {
                 btn.style.opacity = '1';
             });
             btn.addEventListener('mouseleave', () => {
-                btn.style.opacity = '0.4';
+                btn.style.opacity = opacity;
             });
             // Use pointerdown instead of click: fires immediately on press,
             // before GitHub's React can re-render the header and remove our
@@ -24402,7 +24409,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                                 ? actions.querySelector('.ack-suggest-reply-btn')
                                 : actions.querySelector('button');
                     const hasCopyBtn = !!actions.querySelector('.ack-copy-comment-btn');
-                    if (hasExpected && hasCopyBtn) {
+                    if (hasExpected && hasCopyBtn && (editState === 'e' || actions.querySelector('.ack-copy-markdown-btn'))) {
                         ensureChangesLink(header, permalink);
                         continue;
                     }
@@ -24435,6 +24442,17 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             });
             copyBtn.classList.add('ack-copy-comment-btn');
             actionContainer.appendChild(copyBtn);
+            if (editState !== 'e') {
+                const copyMarkdown = (btn) => copyCommentMarkdown(btn, container, isPRBody);
+                const markdownBtn = makeIconBtn(COPY_ICON, 'Copy Markdown', copyMarkdown, '0.85');
+                markdownBtn.classList.add('ack-copy-markdown-btn');
+                markdownBtn.setAttribute('aria-label', 'Copy Markdown');
+                markdownBtn.style.color = 'var(--fgColor-muted, #9198a1)';
+                markdownBtn.addEventListener('click', (event) => {
+                    if (event.detail === 0) copyMarkdown(markdownBtn); // Keyboard activation has no pointerdown.
+                });
+                actionContainer.appendChild(markdownBtn);
+            }
 
             if (canEdit) {
                 const isEditing = editState === 'e';
@@ -30981,11 +30999,63 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         return group;
     }
 
+    async function fetchCommentMarkdown(container, isPRBody) {
+        const page = parsePageContext();
+        if (!page || commentHasOwnPendingReviewMarker(container)) return '';
+        if (isPRBody) {
+            const url = `https://api.github.com/repos/${page.owner}/${page.repo}/issues/${page.pr}`;
+            const post = await gmFetch(url, { freshForMs: 0 });
+            return String(post?.number) === page.pr && typeof post.body === 'string' ? post.body : '';
+        }
+        const identity = githubCommentIdentity(page, getCommentPermalink(container), isIssuePage());
+        if (!identity) return '';
+        const post = await gmFetch(identity.apiUrl, { freshForMs: 0 });
+        return githubCommentApiMatches(page, identity, post) ? post.body : '';
+    }
+
+    let commentCopyGeneration = 0;
+    async function copyCommentMarkdown(btn, container, isPRBody) {
+        if (btn.disabled || btn.dataset.ackCopyBusy) return;
+        const generation = ++commentCopyGeneration;
+        const path = location.pathname;
+        const popup = makeStatusPopup('Copying Markdown…');
+        btn.disabled = true;
+        try {
+            // GitHub's rendered HTML loses source details such as reference links.
+            // Keep a local fallback for drafts, slow reads and inaccessible repositories.
+            const source = await withTimeout(fetchCommentMarkdown(container, isPRBody), 1500).catch(() => '');
+            if (generation !== commentCopyGeneration || path !== location.pathname || !btn.isConnected) {
+                popup.remove();
+                return;
+            }
+            let markdown = source;
+            if (!markdown) {
+                const body = topLevelCommentBodies(container).find((el) => {
+                    const owner = el.closest(COMMENT_CONTAINER_SELECTOR);
+                    return !el.closest(EDIT_FORM_SELECTOR) && (owner === container || !container.contains(owner));
+                });
+                if (body) markdown = renderBodyMarkdown(body, { preserveInlineCode: true });
+            }
+            if (!markdown || !copyTextWithFeedback(btn, markdown)) {
+                popup.textContent = 'No Markdown found for this comment';
+            } else {
+                popup.textContent = source ? 'Copied Markdown' : 'Copied Markdown reconstructed from the page';
+            }
+        } catch (error) {
+            popup.textContent = 'Could not copy Markdown';
+            ackLogEvent('copy Markdown failed', { error: error?.message }, 'warn');
+        } finally {
+            btn.disabled = false;
+            ackSetTimeout(() => popup.remove(), 1800);
+        }
+    }
+
     async function copyCommentContext(btn, container) {
         if (btn._running) return;
         btn._running = true;
         const startedAt = Date.now();
         const origText = btn.textContent;
+        commentCopyGeneration++;
         const popup = makeStatusPopup('Gathering comment context...');
         ackLogEvent('copy comment context: started', {
             target: container?.id || container?.className || 'unknown',
@@ -33424,13 +33494,13 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             history.replaceState(null, '', path);
             const pr = parsePR();
             const url = jevCommentOwnPermalink(root.querySelector('.markdown-body'));
-            const identity = jevCommentPublicIdentity(pr, url);
+            const identity = githubCommentIdentity(pr, url);
             ackEq(identity?.kind, 'review-comment');
             ackEq(identity?.id, '8204');
             ackEq(commentPermalinkIdentity(url), '#discussion_r8204');
             const target = getSuggestedReplyTarget(null, root.firstElementChild);
             ackEq(target.selectedCommentId, '8204', 'reply prompts identify the selected Files comment');
-            ackEq(jevCommentPublicIdentity(pr, location.origin + '/bitcoin/bitcoin/pull/990123#r8204'), null,
+            ackEq(githubCommentIdentity(pr, location.origin + '/bitcoin/bitcoin/pull/990123#r8204'), null,
                 'only the diff route identifies the short fragment as a review comment');
         } finally {
             history.replaceState(null, '', oldUrl);
@@ -44168,6 +44238,80 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 'keeps one copy button when a pending marker hydrates later',
             );
         } finally {
+            root.remove();
+        }
+    });
+
+    ackTest('Copy Markdown on my Overview comment copies only the saved source and leaves the menu alone', async () => {
+        const original = { gmFetch, GM_setClipboard, getCurrentGitHubLogin };
+        const root = document.createElement('article');
+        root.id = 'issuecomment-9031';
+        root.innerHTML = `<div data-testid="comment-header">
+            <a class="author">viewer</a><a href="#issuecomment-9031">Nov 13</a>
+            <div class="BadgesGroupContainer__fixture">Contributor Author</div>
+            <button type="button" aria-haspopup="menu">More options</button>
+        </div><div class="markdown-body"><p>Thanks @reviewer</p></div>`;
+        document.body.append(root);
+        const requests = [], copies = [];
+        const source = 'Thanks @reviewer, see `BlockIndex`.\n\n[Full results][bench]\n\n[bench]: https://example.org/';
+        try {
+            getCurrentGitHubLogin = () => 'viewer';
+            GM_setClipboard = (value) => copies.push(value);
+            gmFetch = async (url, options) => {
+                requests.push([url, options.freshForMs]);
+                return { id: 9031, issue_url: 'https://api.github.com/repos/bitcoin/bitcoin/issues/1', body: source };
+            };
+            const menu = root.querySelector('[aria-haspopup]');
+            const menuHtml = menu.outerHTML;
+            addQuickCommentActions(root);
+            addQuickCommentActions(root);
+            const btn = root.querySelector('button[aria-label="Copy Markdown"]');
+            ackAssert(btn?.querySelector('.octicon-copy') && btn.type === 'button', 'dedicated Markdown button');
+            ackAssert(root.querySelector('.ack-copy-comment-btn') && root.querySelector('.ack-edit-post-btn'), 'context and edit remain available');
+            ackEq(requests.length, 0, 'rendering does not fetch the comment');
+            btn.click();
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            ackDeepEq(requests, [['https://api.github.com/repos/bitcoin/bitcoin/issues/comments/9031', 0]]);
+            ackDeepEq(copies, [source], 'keeps inline code and reference links without adding metadata');
+            ackEq(menu.outerHTML, menuHtml);
+            btn.remove();
+            addQuickCommentActions(root);
+            ackEq(root.querySelectorAll('.ack-copy-markdown-btn').length, 1, 'restores just one missing action');
+        } finally {
+            ({ gmFetch, GM_setClipboard, getCurrentGitHubLogin } = original);
+            root.remove();
+        }
+    });
+
+    ackTest('Copy Markdown uses only the selected inline reply when GitHub cannot supply its source', async () => {
+        const original = { gmFetch, GM_setClipboard };
+        const root = document.createElement('div');
+        root.innerHTML = `<div data-testid="review-thread">
+            <div id="discussion_r9040"><div class="markdown-body">Previous comment</div></div>
+            <div id="discussion_r9041">
+                <div data-testid="comment-header"><a href="#discussion_r9041">now</a></div>
+                <div class="markdown-body"><p>Review <code>foo</code><span class="ack-jev-badges">🔍</span></p></div>
+            </div></div>`;
+        document.body.append(root);
+        const copies = [], requests = [];
+        try {
+            GM_setClipboard = (value) => copies.push(value);
+            gmFetch = async (url) => {
+                requests.push(url);
+                return { id: 9041, pull_request_url: 'https://api.github.com/repos/bitcoin/bitcoin/pulls/2', body: 'Another PR' };
+            };
+            const reply = root.querySelector('#discussion_r9041');
+            addQuickCommentActions(root);
+            await copyCommentMarkdown(reply.querySelector('.ack-copy-markdown-btn'), reply, false);
+            reply.classList.add('js-pending-review-comment');
+            reply.querySelector('code').textContent = 'bar';
+            const btn = document.createElement('button');
+            reply.append(btn);
+            await copyCommentMarkdown(btn, reply, false);
+            ackDeepEq(requests, ['https://api.github.com/repos/bitcoin/bitcoin/pulls/comments/9041'], 'pending replies stay local');
+            ackDeepEq(copies, ['Review `foo`', 'Review `bar`'], 'omits adjacent comments and Jev decorations');
+        } finally {
+            ({ gmFetch, GM_setClipboard } = original);
             root.remove();
         }
     });
@@ -60215,6 +60359,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             for (const container of leafLazyCommentContainers(host)) addQuickCommentActions(container);
             for (const comment of host.children) {
                 ackEq(comment.querySelectorAll('.ack-copy-comment-btn').length, 1, `copy button on #${comment.id}`);
+                ackEq(comment.querySelectorAll('.ack-copy-markdown-btn').length, 1, `Markdown button on #${comment.id}`);
                 const author = getCommentAuthor(comment);
                 if (author && author.toLowerCase() !== getCurrentGitHubLogin()?.toLowerCase() && !comment.matches('.current-user')) {
                     ackEq(comment.querySelectorAll('.ack-suggest-reply-btn').length, 1, `reply button on #${comment.id}`);
