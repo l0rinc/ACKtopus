@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.325
+// @version      1.326
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -11464,16 +11464,10 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                 .join('\n');
 
         const renderBlockNode = (node) => {
-            if (!node) return '';
-            if (node.nodeType === Node.TEXT_NODE) {
-                const text = normalizeText(node.textContent).trim();
-                return text || '';
-            }
-            if (node.nodeType !== Node.ELEMENT_NODE) return '';
-            if (node.matches?.('.ack-jev-description-segment')) return renderInlineChildren(node);
-            if (node.matches?.(ACK_MUTATION_OWNED_SELECTOR)) return '';
+            if (node.matches('.ack-jev-description-segment')) return renderInlineChildren(node);
+            if (node.matches(ACK_MUTATION_OWNED_SELECTOR)) return '';
             const tag = node.tagName.toLowerCase();
-            const snippet = node.getAttribute?.('data-snippet-clipboard-copy-content');
+            const snippet = node.getAttribute('data-snippet-clipboard-copy-content');
             if (snippet) {
                 if (isSuggestionLike(node)) return '';
                 return String(snippet)
@@ -11518,7 +11512,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             const blocks = [];
             let inline = '';
             const flush = () => {
-                if (inline.trim()) blocks.push(inline.trim());
+                const text = inline.trim();
+                if (text) blocks.push(text);
                 inline = '';
             };
             for (const node of el.childNodes) {
@@ -11534,7 +11529,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             return blocks.join(separator).replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, '');
         };
 
-        return renderBlockChildren(bodyEl).replace(/^\n+|\n+$/g, '');
+        return renderBlockChildren(bodyEl);
     }
 
     function getCommentAnchorGroupKey(comment) {
@@ -17963,7 +17958,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     function gatherCommentContext(container) {
-        const overview = container?.matches?.(OVERVIEW_DESCRIPTION_SELECTOR) && parsePR();
+        const pr = container?.matches?.(OVERVIEW_DESCRIPTION_SELECTOR) && parsePR();
+        const overview = pr && overviewDescriptionMetadata(pr);
         const root = overview ? container : closestCommentContainer(container) || container;
         if (!root) return '';
 
@@ -17973,8 +17969,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
         const threadRoot = getCommentThreadRoot(root) || root;
         const permalink = overview ? location.origin + location.pathname : getCommentPermalink(root) || location.href;
-        const author = (overview ? overviewDescriptionAuthor() : getCommentAuthor(body)) || '?';
-        const date = overview ? embeddedPullRequestFor(readPRSSRData(), overview)?.createdTime : getCommentDate(root);
+        const author = (overview ? overview.author : getCommentAuthor(body)) || '?';
+        const date = overview ? overview.date : getCommentDate(root);
         const { file, line, commitSha } = getCommentLocationInfo(root, threadRoot);
         const threadId = threadRoot?.id || threadRoot?.getAttribute?.('data-marker-id') || '';
         const isResolved = !!root.closest('details[data-resolved="true"]');
@@ -17984,31 +17980,20 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             ? `${location.origin}/${page.owner}/${page.repo}/${kind === 'pull' ? 'pull' : 'issues'}/${page.pr}`
             : location.href;
 
-        const threadComments = [];
-        for (const bodyEl of overview ? [] : threadRoot.querySelectorAll(MARKDOWN_BODY_SELECTOR)) {
-            const text = renderBodyMarkdown(bodyEl);
-            if (!text || /^nothing to preview$/i.test(text)) continue;
-            const commentContainer = closestCommentContainer(bodyEl) || root;
-            const commentPermalink = getCommentPermalink(commentContainer);
-            threadComments.push({
-                author: getCommentAuthor(bodyEl) || '?',
-                date: getCommentDate(commentContainer),
-                permalink: commentPermalink,
-                markdown: text,
-                selected:
-                    bodyEl === body ||
-                    commentContainer === root ||
-                    (!!commentPermalink && commentPermalink === permalink),
-            });
+        function priorComments() {
+            const prior = [];
+            for (const bodyEl of threadRoot.querySelectorAll(MARKDOWN_BODY_SELECTOR)) {
+                const text = bodyEl === body ? markdown : renderBodyMarkdown(bodyEl);
+                if (!text || /^nothing to preview$/i.test(text)) continue;
+                const comment = closestCommentContainer(bodyEl) || root;
+                const link = getCommentPermalink(comment);
+                if (bodyEl === body || comment === root || (link && link === permalink)) return prior;
+                prior.push({ author: getCommentAuthor(bodyEl) || '?', date: getCommentDate(comment), permalink: link, markdown: text });
+            }
+            return [];
         }
 
-        if (threadComments.length === 0) {
-            threadComments.push({ author, date, permalink, markdown, selected: true });
-        }
-
-        const selectedIdx = threadComments.findIndex((comment) => comment.selected);
-        const priorThreadComments = selectedIdx > 0 ? threadComments.slice(0, selectedIdx) : [];
-
+        const priorThreadComments = overview ? [] : priorComments();
         const locationLabel = formatCommentLocation(file, line, commitSha);
         const parts = [`# Comment context: ${permalink}`];
 
@@ -24211,13 +24196,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     // The card can name the last editor and mention other users in Markdown.
     // The PR header owns the author identity.
-    function overviewDescriptionAuthor() {
-        const pr = parsePR();
-        const author = pr && embeddedPullRequestFor(readPRSSRData(), pr)?.author;
-        const login = typeof author === 'string' ? author : author?.login;
-        if (login) return login;
-        const link = document.querySelector('[class*="prc-PageHeader-"] [class*="attribution__"] > a[class*="withAvatar__"]');
-        return link?.pathname.match(/^\/([\w-]+)\/?$/)?.[1] || '';
+    function overviewDescriptionMetadata(pr = parsePR()) {
+        const post = pr && embeddedPullRequestFor(readPRSSRData(), pr);
+        let author = typeof post?.author === 'string' ? post.author : post?.author?.login;
+        if (!author) {
+            const link = document.querySelector('[class*="prc-PageHeader-"] [class*="attribution__"] > a[class*="withAvatar__"]');
+            author = link?.pathname.match(/^\/([\w-]+)\/?$/)?.[1] || '';
+        }
+        return { author, date: post?.createdTime };
     }
 
     // Overview uses the section for ownership, but draws the border around
@@ -24319,7 +24305,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         };
 
         const extractAuthorLogin = (header) => {
-            if (header.matches(OVERVIEW_DESCRIPTION_SELECTOR)) return overviewDescriptionAuthor();
+            if (header.matches(OVERVIEW_DESCRIPTION_SELECTOR)) return overviewDescriptionMetadata().author;
             // Prefer explicit React author anchors, then .author (Classic).
             // Fall back to parsing the login from href/img alt if text is missing (React variants).
             const authorEl =
@@ -25610,7 +25596,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const login = getCurrentGitHubLogin();
         if (!login || !trigger) return false;
         if (closestCommentContainer(trigger)?.classList?.contains('current-user')) return true;
-        const author = trigger.closest(OVERVIEW_DESCRIPTION_SELECTOR) ? overviewDescriptionAuthor() : getCommentAuthor(trigger);
+        const author = trigger.closest(OVERVIEW_DESCRIPTION_SELECTOR) ? overviewDescriptionMetadata().author : getCommentAuthor(trigger);
         return !!author && author.toLowerCase() === login.toLowerCase();
     }
 
@@ -33644,6 +33630,13 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         ackAssert(!containers.includes(root.querySelector('[class="ReviewThreadContainer__newHash"]')), 'thread wrapper is not processed twice');
     });
 
+    function stubOverviewPullRequest(login) {
+        const repository = { ownerLogin: 'bitcoin', name: 'bitcoin' };
+        const pullRequest = { number: 1, author: { login } };
+        readPRSSRData = () => ({ payload: { pullRequestsLayoutRoute: { repository, pullRequest } } });
+        return pullRequest;
+    }
+
     ackTest('GitHub overview description and article actions stay with their own bodies', () => {
         const original = { readPRSSRData, getCurrentGitHubLogin };
         const root = document.createElement('div');
@@ -33654,8 +33647,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         try {
             const path = '/bitcoin/bitcoin/pull/990123';
             getCurrentGitHubLogin = () => 'fixture-viewer';
-            let author = 'fixture-author';
-            readPRSSRData = () => ({ payload: { pullRequestsLayoutRoute: { repository: { ownerLogin: 'bitcoin', name: 'bitcoin' }, pullRequest: { number: 1, author: { login: author } } } } });
+            const pr = stubOverviewPullRequest('fixture-author');
             addQuickCommentActions(root, path);
             addQuickCommentActions(root, path);
             ackEq(root.querySelectorAll('.ack-quick-actions').length, 3, 'one action group per description or posted article');
@@ -33668,7 +33660,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 ackEq(header.closest(COMMENT_CONTAINER_BASE_SELECTOR), article, 'comment tools resolve the whole posted article');
                 ackEq(article.querySelectorAll('.ack-quick-actions').length, 1);
             }
-            author = 'fixture-viewer';
+            pr.author.login = 'fixture-viewer';
             addQuickCommentActions(root, path);
             ackAssert(description.querySelector('.ack-edit-post-btn'), 'the PR author gets the edit action');
         } finally {
@@ -33758,7 +33750,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         document.body.append(section);
         try {
             getCurrentGitHubLogin = () => 'viewer';
-            readPRSSRData = () => ({ payload: { pullRequestsLayoutRoute: { repository: { ownerLogin: 'bitcoin', name: 'bitcoin' }, pullRequest: { number: 1, author: { login: 'viewer' } } } } });
+            stubOverviewPullRequest('viewer');
             const pencil = section.querySelector('[data-telemetry-action]');
             addQuickCommentActions(section);
             const row = section.querySelector('.ack-quick-actions');
@@ -44467,13 +44459,11 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             </ul></div><button type="button">Copy</button>`;
         document.body.append(section);
         const copies = [];
-        const pullRequest = { number: 1, author: { login: 'viewer' }, createdTime: '2026-12-07T18:48:05+01:00' };
         try {
             gmFetch = async () => { throw new Error('offline'); };
             GM_setClipboard = value => copies.push(value);
-            readPRSSRData = () => ({ payload: { pullRequestsLayoutRoute: {
-                repository: { ownerLogin: 'bitcoin', name: 'bitcoin' }, pullRequest,
-            } } });
+            const pullRequest = stubOverviewPullRequest('viewer');
+            pullRequest.createdTime = '2026-12-07T18:48:05+01:00';
             await copyCommentMarkdown(section.querySelector('button'), section, true);
             const expected = '- [#136](https://github.com/martinus/nanobench/pull/136) adds `setup()`.';
             ackDeepEq(copies, [expected]);
@@ -53289,6 +53279,9 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
                     <h3><a class="author" href="/bob">bob</a><a id="discussion_r2-permalink" href="#discussion_r2"><relative-time datetime="2026-03-05T11:00:00Z"></relative-time></a></h3>
                     <div class="markdown-body">Follow-up concern</div>
                 </div>
+                <div id="discussion_r3" class="timeline-comment-group review-comment">
+                    <div class="markdown-body">Later reply</div>
+                </div>
             </div>
         `;
         document.body.appendChild(host);
@@ -53300,6 +53293,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             ackAssert(ctx.includes('## Selected comment'), 'includes selected comment section');
             ackAssert(ctx.includes('Follow-up concern'), 'includes selected comment text');
             ackAssert(ctx.includes('## Prior thread context (1 comment)'), 'includes only prior thread section');
+            ackAssert(!ctx.includes('Later reply'), 'excludes subsequent replies');
             ackAssert(ctx.includes('Original thread comment'), 'includes previous thread comment');
             ackEq(
                 (ctx.match(/Follow-up concern/g) || []).length,
