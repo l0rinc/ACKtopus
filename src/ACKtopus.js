@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.324
+// @version      1.325
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -11371,7 +11371,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             return `${fence}${lang}\n${raw}\n${fence}`;
         };
 
-        const blockTags = new Set(['P', 'DIV', 'BLOCKQUOTE', 'PRE', 'UL', 'OL', 'LI', 'TABLE', 'HR']);
+        const blockTags = new Set(['P', 'DIV', 'BLOCKQUOTE', 'PRE', 'UL', 'OL', 'LI', 'TABLE', 'HR', 'DETAILS', 'SUMMARY', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
         const hasBlockChildren = (el) => [...(el?.children || [])].some((child) => blockTags.has(child.tagName));
         const isSuggestionLike = (el) =>
             !!(
@@ -11456,22 +11456,10 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             [...el.children]
                 .filter((child) => child.tagName === 'LI')
                 .map((li, idx) => {
-                    const clone = li.cloneNode(true);
-                    clone.querySelectorAll('ul, ol').forEach((n) => n.remove());
-                    const head = renderBlockChildren(clone).replace(/\n+/g, ' ').trim();
-                    const nested = [...li.children]
-                        .filter((child) => child.tagName === 'UL' || child.tagName === 'OL')
-                        .map((child) => renderBlockNode(child))
-                        .filter(Boolean)
-                        .map((text) =>
-                            text
-                                .split('\n')
-                                .map((line) => `  ${line}`)
-                                .join('\n'),
-                        )
-                        .join('\n');
-                    const prefix = ordered ? `${idx + 1}. ` : '- ';
-                    return nested ? `${prefix}${head}\n${nested}` : `${prefix}${head}`;
+                    const prefix = ordered ? `${el.start + idx}. ` : '- ';
+                    const indent = ' '.repeat(prefix.length);
+                    const text = renderBlockChildren(li, '\n');
+                    return prefix + text.replace(/\n/g, '\n' + indent);
                 })
                 .join('\n');
 
@@ -11524,13 +11512,27 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             return renderInlineChildren(node);
         };
 
-        const renderBlockChildren = (el) =>
-            [...el.childNodes]
-                .map(renderBlockNode)
-                .filter(Boolean)
-                .join('\n\n')
-                .replace(/\n{3,}/g, '\n\n')
-                .replace(/^\n+|\n+$/g, '');
+        // GitHub leaves inline runs directly under list items and quotes.
+        // Render them together so links, code and punctuation keep their boundaries.
+        const renderBlockChildren = (el, separator = '\n\n') => {
+            const blocks = [];
+            let inline = '';
+            const flush = () => {
+                if (inline.trim()) blocks.push(inline.trim());
+                inline = '';
+            };
+            for (const node of el.childNodes) {
+                if (blockTags.has(node.tagName) || node.hasAttribute?.('data-snippet-clipboard-copy-content')) {
+                    flush();
+                    const block = renderBlockNode(node);
+                    if (block) blocks.push(block);
+                } else {
+                    inline += renderInlineNode(node);
+                }
+            }
+            flush();
+            return blocks.join(separator).replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, '');
+        };
 
         return renderBlockChildren(bodyEl).replace(/^\n+|\n+$/g, '');
     }
@@ -17961,17 +17963,18 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     function gatherCommentContext(container) {
-        const root = closestCommentContainer(container) || container;
+        const overview = container?.matches?.(OVERVIEW_DESCRIPTION_SELECTOR) && parsePR();
+        const root = overview ? container : closestCommentContainer(container) || container;
         if (!root) return '';
 
-        const body = root.querySelector(MARKDOWN_BODY_SELECTOR);
-        const markdown = body ? renderBodyMarkdown(body) : '';
+        const body = overview ? findPostedPRDescriptionBody(root) : root.querySelector(MARKDOWN_BODY_SELECTOR);
+        const markdown = body ? renderBodyMarkdown(body, { preserveInlineCode: !!overview }) : '';
         if (!markdown) return '';
 
         const threadRoot = getCommentThreadRoot(root) || root;
-        const permalink = getCommentPermalink(root) || location.href;
-        const author = getCommentAuthor(body) || '?';
-        const date = getCommentDate(root);
+        const permalink = overview ? location.origin + location.pathname : getCommentPermalink(root) || location.href;
+        const author = (overview ? overviewDescriptionAuthor() : getCommentAuthor(body)) || '?';
+        const date = overview ? embeddedPullRequestFor(readPRSSRData(), overview)?.createdTime : getCommentDate(root);
         const { file, line, commitSha } = getCommentLocationInfo(root, threadRoot);
         const threadId = threadRoot?.id || threadRoot?.getAttribute?.('data-marker-id') || '';
         const isResolved = !!root.closest('details[data-resolved="true"]');
@@ -17982,7 +17985,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             : location.href;
 
         const threadComments = [];
-        for (const bodyEl of threadRoot.querySelectorAll(MARKDOWN_BODY_SELECTOR)) {
+        for (const bodyEl of overview ? [] : threadRoot.querySelectorAll(MARKDOWN_BODY_SELECTOR)) {
             const text = renderBodyMarkdown(bodyEl);
             if (!text || /^nothing to preview$/i.test(text)) continue;
             const commentContainer = closestCommentContainer(bodyEl) || root;
@@ -24209,7 +24212,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     // The card can name the last editor and mention other users in Markdown.
     // The PR header owns the author identity.
     function overviewDescriptionAuthor() {
-        const author = readPRSSRData()?.payload?.pullRequestsLayoutRoute?.pullRequest?.author;
+        const pr = parsePR();
+        const author = pr && embeddedPullRequestFor(readPRSSRData(), pr)?.author;
         const login = typeof author === 'string' ? author : author?.login;
         if (login) return login;
         const link = document.querySelector('[class*="prc-PageHeader-"] [class*="attribution__"] > a[class*="withAvatar__"]');
@@ -33651,7 +33655,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             const path = '/bitcoin/bitcoin/pull/990123';
             getCurrentGitHubLogin = () => 'fixture-viewer';
             let author = 'fixture-author';
-            readPRSSRData = () => ({ payload: { pullRequestsLayoutRoute: { pullRequest: { author: { login: author } } } } });
+            readPRSSRData = () => ({ payload: { pullRequestsLayoutRoute: { repository: { ownerLogin: 'bitcoin', name: 'bitcoin' }, pullRequest: { number: 1, author: { login: author } } } } });
             addQuickCommentActions(root, path);
             addQuickCommentActions(root, path);
             ackEq(root.querySelectorAll('.ack-quick-actions').length, 3, 'one action group per description or posted article');
@@ -33754,7 +33758,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         document.body.append(section);
         try {
             getCurrentGitHubLogin = () => 'viewer';
-            readPRSSRData = () => ({ payload: { pullRequestsLayoutRoute: { pullRequest: { author: { login: 'viewer' } } } } });
+            readPRSSRData = () => ({ payload: { pullRequestsLayoutRoute: { repository: { ownerLogin: 'bitcoin', name: 'bitcoin' }, pullRequest: { number: 1, author: { login: 'viewer' } } } } });
             const pencil = section.querySelector('[data-telemetry-action]');
             addQuickCommentActions(section);
             const row = section.querySelector('.ack-quick-actions');
@@ -44453,6 +44457,39 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         }
     });
 
+    ackTest('Overview description copies cross-repo links and creation metadata when offline', async () => {
+        const original = { gmFetch, GM_setClipboard, readPRSSRData };
+        const section = document.createElement('section');
+        section.setAttribute('aria-label', 'Description');
+        section.innerHTML = `<div>Last edited by someone <relative-time>Dec 14</relative-time></div>
+            <div class="markdown-body"><ul>
+                <li><a href="/martinus/nanobench/pull/136">#136</a> adds <code>setup()</code>.</li>
+            </ul></div><button type="button">Copy</button>`;
+        document.body.append(section);
+        const copies = [];
+        const pullRequest = { number: 1, author: { login: 'viewer' }, createdTime: '2026-12-07T18:48:05+01:00' };
+        try {
+            gmFetch = async () => { throw new Error('offline'); };
+            GM_setClipboard = value => copies.push(value);
+            readPRSSRData = () => ({ payload: { pullRequestsLayoutRoute: {
+                repository: { ownerLogin: 'bitcoin', name: 'bitcoin' }, pullRequest,
+            } } });
+            await copyCommentMarkdown(section.querySelector('button'), section, true);
+            const expected = '- [#136](https://github.com/martinus/nanobench/pull/136) adds `setup()`.';
+            ackDeepEq(copies, [expected]);
+            const context = gatherCommentContext(section);
+            ackAssert(context.endsWith(expected), 'same links and code in context');
+            ackAssert(context.includes('* Author: viewer') && context.includes('* Date: ' + pullRequest.createdTime), 'uses the PR metadata');
+            ackAssert(!context.includes('Dec 14'), 'omits edit history');
+            pullRequest.number = 2;
+            const stale = gatherCommentContext(section);
+            ackAssert(!stale.includes('* Author: viewer') && !stale.includes('* Date:'), 'ignores metadata for another PR');
+        } finally {
+            ({ gmFetch, GM_setClipboard, readPRSSRData } = original);
+            section.remove();
+        }
+    });
+
     ackTest('Copy Markdown on my Overview comment copies only the saved source and leaves the menu alone', async () => {
         const original = { gmFetch, GM_setClipboard, getCurrentGitHubLogin };
         const root = document.createElement('article');
@@ -52471,6 +52508,15 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             '<span class="ack-jev-description-segment">Review this sentence.</span></p>' +
             '<div class="ack-explain-panel">generated explanation</div>';
         ackEq(renderBodyMarkdown(body), 'Review this sentence.');
+    });
+
+    ackTest('renderBodyMarkdown preserves inline runs and nested list indentation', () => {
+        const body = document.createElement('div');
+        body.innerHTML = `<ol start="10"><li><strong>Check</strong> <code>x</code>:
+            <ul><li><input type="checkbox" checked>See <a href="/a/b">details</a>.</li></ul></li>
+            <li><p>Next</p></li></ol>`;
+        ackEq(renderBodyMarkdown(body, { preserveInlineCode: true }),
+            '10. **Check** `x`:\n    - [x] See [details](https://github.com/a/b).\n11. Next');
     });
 
     ackTest('renderBodyMarkdown keeps links whose href cannot be parsed as a URL', () => {
