@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.317
+// @version      1.318
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -872,12 +872,17 @@
         window.addEventListener('blur', cancelAlternateModeShiftTap);
     }
     const COMMENT_TA_SELECTOR = 'textarea.js-comment-field, textarea[name="comment[body]"]';
-    const COMMENT_HEADER_SELECTOR = '[data-testid="comment-header"], .timeline-comment-header, .review-comment-header';
+    const COMMENT_HEADER_SELECTOR = '[data-testid="comment-header"], .timeline-comment-header, .review-comment-header, ' +
+        '.review-comment > [data-morpheus-enabled]';
+    const ACTIVITY_HEADER_SELECTOR = '[class*="__activityHeader"], [class*="activityHeader__"]';
     const TIMELINE_EVENT_SELECTOR = '.TimelineItem, .js-timeline-item, [data-testid="timeline-item"]';
     const COMMENT_CONTAINER_BASE_SELECTOR =
         '.timeline-comment, .review-comment, .js-comment-container, [class*="ActivityThread"], ' +
         '[data-testid^="issue-comment"], div[id^="issuecomment-"], article[id^="issuecomment-"], article[id^="pullrequestreview-"]';
-    const COMMENT_CONTAINER_SELECTOR = COMMENT_CONTAINER_BASE_SELECTOR + ', [class*="ReviewThreadContainer"]';
+    const FILES_COMMENT_SELECTOR = 'div[id^="r"][data-marker-navigation-comment-thread-id]';
+    const INLINE_COMMENT_SELECTOR = 'div[id^="discussion_r"], article[id^="discussion_r"], div[id^="pullrequestreviewcomment-"], ' +
+        `${FILES_COMMENT_SELECTOR}, [data-testid="review-comment"]`;
+    const COMMENT_CONTAINER_SELECTOR = COMMENT_CONTAINER_BASE_SELECTOR + ', [class*="ReviewThreadContainer"], ' + INLINE_COMMENT_SELECTOR;
     const EDIT_FORM_SELECTOR =
         'form.js-comment-update, [data-testid="edit-comment-form"], form.js-issue-update, ' +
         'form[action*="/reviews/"][action*="/update"]';
@@ -903,11 +908,15 @@
     const EDIT_SAVE_DIFF_EMOJI = '🧾';
     const EXTENDED_COMMENT_CONTAINER_SELECTOR =
         COMMENT_CONTAINER_SELECTOR + ', .js-comment, .js-line-comments, .inline-comment-form-container';
+    // Issue permalinks and edit forms also have issue-* IDs. They must not displace
+    // the actual comment in leafLazyCommentContainers.
     const WIDE_COMMENT_CONTAINER_SELECTOR =
-        COMMENT_CONTAINER_SELECTOR + ', .js-discussion, .timeline-comment-group, .js-timeline-item, [id^="issue-"]';
+        COMMENT_CONTAINER_SELECTOR + ', .js-discussion, .timeline-comment-group, .js-timeline-item, ' +
+        'div[id^="issue-"], article[id^="issue-"], section[id^="issue-"]';
     const ANCHORED_COMMENT_SELECTOR =
         ':is(div, article, section, turbo-frame):is([id^="issuecomment-"], [id^="discussion_r"], ' +
-        '[id^="pullrequestreview-"], [id^="pullrequestreviewcomment-"]), div[id^="r"][class*="ReviewThreadContainer"]';
+        '[id^="pullrequestreview-"], [id^="pullrequestreviewcomment-"]), div[id^="r"][class*="ReviewThreadContainer"], ' +
+        FILES_COMMENT_SELECTOR;
     const MARKDOWN_BODY_SELECTOR = '.markdown-body, .comment-body, .js-comment-body, [data-testid="markdown-body"]';
     const PENDING_REVIEW_MARKER_SELECTOR =
         '.js-pending-review-comment, .Label--warning, [title*="Pending" i], [aria-label*="Pending" i], [data-testid*="pending" i]';
@@ -23517,11 +23526,12 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     function refreshQuickCommentActionsInRoot(root) {
         if (!root) return;
-        for (const header of qsa(root, '[data-ack-quick-processed]')) {
-            delete header.dataset.ackQuickProcessed;
-        }
-        for (const actions of qsa(root, '.ack-quick-actions')) {
-            if (actions !== _ackPressedQuickActions) actions.remove();
+        // Only force the edited comment to rebuild. Other headers, including
+        // nested replies and the document fallback, use the normal state check.
+        if (root.matches?.(EDITED_POST_CONTAINER_SELECTOR)) {
+            for (const header of qsa(root, '[data-ack-quick-processed]')) {
+                if (header.closest(EDITED_POST_CONTAINER_SELECTOR) === root) delete header.dataset.ackQuickProcessed;
+            }
         }
         addQuickCommentActions(root);
     }
@@ -24137,9 +24147,19 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         // - Inline review comments (files view): the header row is often the direct
         //   child of .timeline-comment-group.comment that contains .timeline-comment-actions
         //   (no .timeline-comment-header class).
-        const headerSet = new Set(
-            qsa(root, COMMENT_HEADER_SELECTOR),
-        );
+        // React can replace the contents of a header without replacing the header itself.
+        const headerSelector = `${COMMENT_HEADER_SELECTOR}, ${ACTIVITY_HEADER_SELECTOR}`;
+        const candidates = qsa(root, headerSelector);
+        const enclosingHeader = root.parentElement?.closest(headerSelector);
+        if (enclosingHeader) candidates.push(enclosingHeader);
+        const headerSet = new Set();
+        for (const candidate of candidates) {
+            const header = candidate.closest(COMMENT_HEADER_SELECTOR);
+            if (header) headerSet.add(header);
+            else if (candidate.closest(COMMENT_CONTAINER_SELECTOR) && !candidate.closest(MARKDOWN_BODY_SELECTOR)) {
+                headerSet.add(candidate);
+            }
+        }
         for (const description of qsa(root, OVERVIEW_DESCRIPTION_SELECTOR)) {
             if (description.querySelector(`${MARKDOWN_BODY_SELECTOR}, ${OVERVIEW_POST_EDIT_SAVE_SELECTOR}`)) headerSet.add(description);
         }
@@ -24191,7 +24211,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
         const getEditState = (container) => {
             const editTa = container.querySelector(EDIT_TA_SELECTOR);
-            if (isVisible(editTa)) return 'e';
+            if (editTa && (!container.matches(EDITED_POST_CONTAINER_SELECTOR) ||
+                editTa.closest(EDITED_POST_CONTAINER_SELECTOR) === container) && isVisible(editTa)) return 'e';
             const hasOpenEditor = [...container.querySelectorAll(OVERVIEW_POST_EDIT_SAVE_SELECTOR)].some((save) =>
                 save.closest(EDITED_POST_CONTAINER_SELECTOR) === container && isVisible(save));
             return hasOpenEditor ? 'e' : 'v';
@@ -24326,19 +24347,22 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         for (const header of headers) {
             // Detect edit mode early (needed for guard + button swap)
             const headerContainer = headerContainers.get(header);
+            if (processedContainers.has(headerContainer)) continue;
+            processedContainers.add(headerContainer);
+            // An Overview review summary may contain entire inline threads.
+            // A header refresh must leave the replies' buttons and pending requests alone.
+            const staleActions = [...headerContainer.querySelectorAll('.ack-quick-actions')].filter((row) =>
+                header.contains(row) || row.closest(COMMENT_CONTAINER_SELECTOR) === headerContainer);
             // Skip hidden clones (GitHub React sometimes keeps both view/edit trees).
             // Use actual visibility, not aria-hidden: GitHub sometimes toggles
             // aria-hidden on containers that still contain focused elements.
             if (!visibleContainers.get(headerContainer)) {
-                headerContainer.querySelectorAll?.('.ack-quick-actions')?.forEach?.((el) => el.remove());
+                staleActions.forEach((el) => el.remove());
                 try {
                     delete header.dataset.ackQuickProcessed;
                 } catch (_) {}
                 continue;
             }
-            if (processedContainers.has(headerContainer)) continue;
-            processedContainers.add(headerContainer);
-
             const editState = getEditState(headerContainer);
             const author = extractAuthorLogin(header);
             const permalink = getCommentPermalinkEl(header) || header.querySelector('[data-testid="issue-body-header-link"]');
@@ -24354,7 +24378,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             // AND edit state hasn't changed -- skip. Otherwise remove all and
             // re-process. Checking === 1 instead of > 0 ensures duplicates from
             // GitHub DOM re-renders get cleaned up rather than preserved.
-            const staleActions = headerContainer.querySelectorAll('.ack-quick-actions');
             // Invariant: if marked as processed but no action buttons exist,
             // GitHub replaced the header subtree. Force rebuild.
             if (header.dataset.ackQuickProcessed && staleActions.length === 0) {
@@ -24388,7 +24411,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             }
             // Never tear down an icon row mid-press (see beginQuickActionPress):
             // the trailing native click would land on the "edited" badge.
-            if (_ackPressedQuickActions && [...staleActions].includes(_ackPressedQuickActions)) continue;
+            if (_ackPressedQuickActions && staleActions.includes(_ackPressedQuickActions)) continue;
             staleActions.forEach((el) => el.remove());
             header.dataset.ackQuickProcessed = editState;
 
@@ -26787,7 +26810,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             const threadRoot = getCommentThreadRoot(container);
             const { file, line, commitSha } = getCommentLocationInfo(container, threadRoot);
             entries.push({
-                id: permalink.match(/discussion_r(\d+)/i)?.[1] || '',
+                id: reviewCommentDiscussionHashId(identity),
                 inReplyTo: '',
                 author: getCommentAuthor(bodyEl) || '?',
                 date: getCommentDate(container),
@@ -26933,7 +26956,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const locationInfo = targetContainer
             ? getCommentLocationInfo(targetContainer, threadRoot)
             : { file: '', line: '', commitSha: '' };
-        const selectedCommentId = getCommentPermalink(targetContainer).match(/discussion_r(\d+)/i)?.[1] || '';
+        const selectedCommentId = reviewCommentDiscussionHashId(commentPermalinkIdentity(getCommentPermalink(targetContainer)));
         return {
             form,
             replyToId,
@@ -27980,7 +28003,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
 
             // Find the comment header to insert the badge
             const header = container.querySelector(
-                COMMENT_HEADER_SELECTOR + ', [data-morpheus-enabled], [class*="__activityHeader"], [class*="activityHeader__"], .TimelineItem-header',
+                `${COMMENT_HEADER_SELECTOR}, [data-morpheus-enabled], ${ACTIVITY_HEADER_SELECTOR}, .TimelineItem-header`,
             );
             const target = header || container;
 
@@ -33405,6 +33428,8 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             ackEq(identity?.kind, 'review-comment');
             ackEq(identity?.id, '8204');
             ackEq(commentPermalinkIdentity(url), '#discussion_r8204');
+            const target = getSuggestedReplyTarget(null, root.firstElementChild);
+            ackEq(target.selectedCommentId, '8204', 'reply prompts identify the selected Files comment');
             ackEq(jevCommentPublicIdentity(pr, location.origin + '/bitcoin/bitcoin/pull/990123#r8204'), null,
                 'only the diff route identifies the short fragment as a review comment');
         } finally {
@@ -41133,7 +41158,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const quick = sourceSection(source, 'function addQuickCommentActions', 'function getCommentMenuRoots');
         ackAssert(quick.includes('beginQuickActionPress(btn)'), 'pointerdown registers the press');
         ackAssert(
-            quick.includes('[...staleActions].includes(_ackPressedQuickActions)'),
+            quick.includes('staleActions.includes(_ackPressedQuickActions)'),
             'icon teardown skips the row that is currently pressed',
         );
         const editFn = sourceSection(source, 'async function triggerMenuEdit', 'function triggerMenuAction');
@@ -44142,6 +44167,122 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 header.querySelector('.ack-copy-comment-btn'),
                 'keeps one copy button when a pending marker hydrates later',
             );
+        } finally {
+            root.remove();
+        }
+    });
+
+    ackTest('Overview summary refresh preserves the copy and reply buttons of nested review comments', () => {
+        const root = document.createElement('article');
+        root.id = 'pullrequestreview-8310';
+        root.innerHTML = `<div data-testid="comment-header"><a class="author">reviewer</a></div>
+            <div class="markdown-body">Review summary</div>
+            <div data-testid="review-thread">
+                <div id="discussion_r8311" class="ReviewThreadContainer__fixture">
+                    <div data-testid="comment-header"><a class="author">reviewer</a><a href="#discussion_r8311">now</a></div>
+                    <div class="markdown-body">Inline question</div>
+                </div>
+            </div>`;
+        document.body.append(root);
+        try {
+            addQuickCommentActions(root);
+            const inline = root.querySelector('#discussion_r8311');
+            const copy = inline.querySelector('.ack-copy-comment-btn');
+            const reply = inline.querySelector('.ack-suggest-reply-btn');
+            ackAssert(copy && reply, 'inline comment has both actions');
+            addQuickCommentActions(root.firstElementChild);
+            ackAssert(copy.isConnected && reply.isConnected, 'refreshing only the summary leaves the inline buttons attached');
+            addQuickCommentActions(root);
+            ackEq(root.querySelectorAll('.ack-copy-comment-btn').length, 2, 'one copy per header');
+            ackAssert(copy.isConnected && reply.isConnected, 'a whole-thread scan also preserves both buttons');
+            refreshQuickCommentActionsInRoot(root);
+            ackAssert(copy.isConnected && reply.isConnected, 'post-edit retries only force the edited summary to rebuild');
+            inline.insertAdjacentHTML('beforeend', '<form class="js-comment-update"><textarea>Editing</textarea></form>');
+            addQuickCommentActions(root);
+            ackEq(root.firstElementChild.dataset.ackQuickProcessed, 'v', 'editing a reply does not put the summary in edit mode');
+        } finally {
+            root.remove();
+        }
+    });
+
+    ackTest('review comment actions recover when React replaces just the contents of a header', () => {
+        const root = document.createElement('div');
+        root.className = 'ReviewThreadContainer__fixture';
+        root.innerHTML = '<div data-testid="comment-header"><a class="author">reviewer</a></div>' +
+            '<div class="markdown-body">Question</div>';
+        document.body.append(root);
+        try {
+            addQuickCommentActions(root);
+            const header = root.firstElementChild;
+            ackAssert(header.querySelector('.ack-copy-comment-btn'), 'initial scan adds context copy');
+            header.innerHTML = '<div><a class="author">reviewer</a></div>';
+            const added = header.firstElementChild;
+            runRootInjectorsForNames(added, ['quickActions']);
+            ackAssert(header.querySelector('.ack-copy-comment-btn'), 'restores copy from the added subtree');
+            ackAssert(header.querySelector('.ack-suggest-reply-btn'), 'restores reply too');
+            runRootInjectorsForNames(added, ['quickActions']);
+            ackEq(header.querySelectorAll('.ack-quick-actions').length, 1);
+        } finally {
+            root.remove();
+        }
+    });
+
+    ackTest('review actions bind each React reply to its own body without a CSS thread class', () => {
+        const root = document.createElement('div');
+        root.innerHTML = `<div data-testid="review-thread" class="ReviewThreadContainer__wrapper">
+            <div id="discussion_r8312">
+                <div class="activityHeader__fixture"><a class="author">alice</a><a href="#discussion_r8312">now</a></div>
+                <div class="markdown-body">First question</div>
+            </div>
+            <div id="discussion_r8313">
+                <div data-testid="comment-header"><a class="author">bob</a><a href="#discussion_r8313">now</a></div>
+                <div class="markdown-body">Second question</div>
+            </div>
+        </div>`;
+        document.body.append(root);
+        const original = { copyCommentContext, suggestDraftReplyForComment };
+        try {
+            let copied, target;
+            copyCommentContext = (_btn, container) => { copied = gatherCommentContext(container); };
+            suggestDraftReplyForComment = (container) => { target = container; };
+            for (const entry of leafLazyCommentContainers(root)) addQuickCommentActions(entry);
+            const first = root.querySelector('#discussion_r8312');
+            const second = root.querySelector('#discussion_r8313');
+            for (const entry of [first, second]) {
+                const copy = entry.querySelector('.ack-copy-comment-btn');
+                const reply = entry.querySelector('.ack-suggest-reply-btn');
+                ackAssert(copy && reply, 'copy and reply on ' + entry.id);
+                for (const btn of [copy, reply]) {
+                    btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+                    btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+                }
+                ackEq(target, entry, 'reply targets the selected comment');
+                ackAssert(copied.startsWith('# Comment context: ' + location.href.split('#')[0] + '#' + entry.id));
+            }
+            ackAssert(copied.includes('## Prior thread context (1 comment)') && copied.includes('First question'));
+            ackAssert(copied.split('## Selected comment')[1].includes('Second question'), 'copies the second reply as selected');
+        } finally {
+            ({ copyCommentContext, suggestDraftReplyForComment } = original);
+            root.remove();
+        }
+    });
+
+    ackTest('classic lazy discovery keeps the PR body and inline comments with no menu', () => {
+        const root = document.createElement('div');
+        root.innerHTML = `<div id="pullrequest-8314" class="timeline-comment">
+            <div class="timeline-comment-header"><a id="issue-8314-permalink" href="#issue-8314">now</a></div>
+            <div class="markdown-body">Description</div><form id="issue-8314-edit-form"></form>
+        </div>
+        <div id="discussion_r8315" class="timeline-comment-group comment review-comment">
+            <div data-morpheus-enabled="false"><a class="author">viewer2</a><a href="#discussion_r8315">now</a></div>
+            <div class="comment-body">Review question</div>
+        </div>`;
+        document.body.append(root);
+        try {
+            for (const entry of leafLazyCommentContainers(root)) addQuickCommentActions(entry);
+            ackAssert(root.querySelector('#pullrequest-8314 .ack-copy-comment-btn'), 'permalink and edit form do not displace the PR body');
+            ackAssert(root.querySelector('#discussion_r8315 .ack-copy-comment-btn'), 'read-only comment has copy');
+            ackAssert(root.querySelector('#discussion_r8315 .ack-suggest-reply-btn'), 'reviewer has reply');
         } finally {
             root.remove();
         }
@@ -59849,7 +59990,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
     });
 
     const TEST_COMMENT_HEADER_SELECTOR =
-        `${COMMENT_HEADER_SELECTOR}, [data-morpheus-enabled], [class*="__activityHeader"], [class*="activityHeader__"]`;
+        `${COMMENT_HEADER_SELECTOR}, [data-morpheus-enabled], ${ACTIVITY_HEADER_SELECTOR}`;
 
     ackDomTest('DOM: comment headers findable inside containers', () => {
         if (!isPRConversationPage()) return 'Requires the pull request Conversation tab.';
@@ -60049,12 +60190,39 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         if (!marked.length) return 'No processed comment headers are present.';
         let orphans = 0;
         for (const el of marked) {
-            if (!el.querySelector('.ack-quick-actions')) orphans++;
+            if (el.querySelectorAll('.ack-quick-actions .ack-copy-comment-btn').length !== 1) orphans++;
         }
         ackAssert(
             orphans === 0,
-            `${orphans}/${marked.length} headers marked as processed but missing .ack-quick-actions (stale markers)`,
+            `${orphans}/${marked.length} processed headers do not have exactly one copy button`,
         );
+    });
+
+    ackDomTest('DOM: inline review comments can rebuild their own copy and reply buttons', () => {
+        if (!isPRPage()) return 'Requires a pull request page.';
+        // Start from GitHub's IDs, independent of ACKtopus's container and header
+        // selectors. Old buttons in a saved page must not make this check pass.
+        const host = document.createElement('div');
+        for (const comment of document.querySelectorAll('[id^="discussion_r"], [id^="r"], [id^="pullrequestreviewcomment-"]')) {
+            if (!/^(?:discussion_r|r|pullrequestreviewcomment-)\d+$/.test(comment.id)) continue;
+            if (!comment.querySelector(MARKDOWN_BODY_SELECTOR) || comment.closest(MARKDOWN_BODY_SELECTOR)) continue;
+            host.append(comment.cloneNode(true));
+        }
+        if (!host.childElementCount) return 'No inline review comments are loaded.';
+        host.querySelectorAll('.ack-quick-actions').forEach((row) => row.remove());
+        document.body.append(host);
+        try {
+            for (const container of leafLazyCommentContainers(host)) addQuickCommentActions(container);
+            for (const comment of host.children) {
+                ackEq(comment.querySelectorAll('.ack-copy-comment-btn').length, 1, `copy button on #${comment.id}`);
+                const author = getCommentAuthor(comment);
+                if (author && author.toLowerCase() !== getCurrentGitHubLogin()?.toLowerCase() && !comment.matches('.current-user')) {
+                    ackEq(comment.querySelectorAll('.ack-suggest-reply-btn').length, 1, `reply button on #${comment.id}`);
+                }
+            }
+        } finally {
+            host.remove();
+        }
     });
 
     ackDomTest('DOM: inline comment textareas use expected selectors', () => {
