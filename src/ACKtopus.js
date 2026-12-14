@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.326
+// @version      1.327
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -1012,12 +1012,13 @@
         };
     }
 
+    const COMMENT_DRAFT_SELECTOR = `${EDIT_FORM_SELECTOR}, .js-preview-body, [data-testid="markdown-editor"], [class*="commentBoxContainer__"]`;
+
     function findPostedPRDescriptionBody(root) {
-        const draftEditor = `${EDIT_FORM_SELECTOR}, [data-testid="markdown-editor"], [class*="commentBoxContainer__"]`;
         for (const candidate of qsa(root, PR_DESCRIPTION_ROOT_SELECTOR)) {
             if (candidate.matches('textarea, form, [contenteditable="true"]')) continue;
             const body = qsa(candidate, MARKDOWN_BODY_SELECTOR).find(el => {
-                if (el.closest(draftEditor)) return false;
+                if (el.closest(COMMENT_DRAFT_SELECTOR)) return false;
                 const comment = el.closest(ANCHORED_COMMENT_SELECTOR);
                 return !comment || !candidate.contains(comment);
             });
@@ -10365,11 +10366,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         // Comments
         document.querySelectorAll(COMMENT_CONTAINER_SELECTOR).forEach((container) => {
             if (container.querySelector(COMMENT_CONTAINER_SELECTOR)) return;
-            const body = [...container.querySelectorAll(MARKDOWN_BODY_SELECTOR)].find(
-                (el) =>
-                    !el.parentElement?.closest(MARKDOWN_BODY_SELECTOR) &&
-                    !el.closest('.js-preview-body, form.js-comment-update, [data-testid="edit-comment-form"]'),
-            );
+            const body = topLevelCommentBodies(container)[0];
             if (!body || seenBodies.has(body)) return;
             if (onPR && body.closest(PR_DESCRIPTION_ROOT_SELECTOR)) return;
             seenBodies.add(body);
@@ -10863,7 +10860,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     // The comment bodies under root, without bodies nested in another body and without comment previews.
     function topLevelCommentBodies(root) {
         return [...root.querySelectorAll(MARKDOWN_BODY_SELECTOR)].filter(
-            (body) => !body.parentElement?.closest(MARKDOWN_BODY_SELECTOR) && !body.closest('.js-preview-body'),
+            (body) => !body.parentElement?.closest(MARKDOWN_BODY_SELECTOR) && !body.closest(COMMENT_DRAFT_SELECTOR),
         );
     }
 
@@ -10925,12 +10922,6 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     }
 
     function findPendingReviewCommentContainer(marker, root = document) {
-        const countCommentBodies = (el) =>
-            [...(el.querySelectorAll?.(MARKDOWN_BODY_SELECTOR) || [])].filter(
-                (body) =>
-                    !body.parentElement?.closest?.(MARKDOWN_BODY_SELECTOR) &&
-                    !body.closest?.('.js-preview-body, form.js-comment-update, [data-testid="edit-comment-form"]'),
-            ).length;
         for (let el = marker; el && el !== root.parentElement; el = el.parentElement) {
             const looksLikeComment =
                 el.matches?.(COMMENT_CONTAINER_SELECTOR) ||
@@ -10938,7 +10929,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                     '.js-comment, [id^="discussion_r"], [id^="pullrequestreviewcomment-"], ' +
                         '[data-testid*="comment" i], [class*="Comment"], [class*="comment"]',
                 );
-            if (looksLikeComment && countCommentBodies(el) === 1) return el;
+            if (looksLikeComment && topLevelCommentBodies(el).length === 1) return el;
             if (el === root) break;
         }
         return null;
@@ -17963,7 +17954,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const root = overview ? container : closestCommentContainer(container) || container;
         if (!root) return '';
 
-        const body = overview ? findPostedPRDescriptionBody(root) : root.querySelector(MARKDOWN_BODY_SELECTOR);
+        const body = overview ? findPostedPRDescriptionBody(root) : topLevelCommentBodies(root)[0];
         const markdown = body ? renderBodyMarkdown(body, { preserveInlineCode: !!overview }) : '';
         if (!markdown) return '';
 
@@ -17982,7 +17973,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
         function priorComments() {
             const prior = [];
-            for (const bodyEl of threadRoot.querySelectorAll(MARKDOWN_BODY_SELECTOR)) {
+            for (const bodyEl of topLevelCommentBodies(threadRoot)) {
                 const text = bodyEl === body ? markdown : renderBodyMarkdown(bodyEl);
                 if (!text || /^nothing to preview$/i.test(text)) continue;
                 const comment = closestCommentContainer(bodyEl) || root;
@@ -22934,13 +22925,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     COMMENT_CONTAINER_SELECTOR +
                         ', .js-line-comments, .review-thread-component, [data-testid="review-thread"]',
                 );
-                if (parent) bodyEl = parent.querySelector(MARKDOWN_BODY_SELECTOR);
+                if (parent) bodyEl = topLevelCommentBodies(parent)[0];
             }
             if (!bodyEl) {
                 // Last resort: look in adjacent siblings
                 for (const sib of [container.nextElementSibling, container.previousElementSibling]) {
                     if (sib) {
-                        bodyEl = sib.querySelector?.(MARKDOWN_BODY_SELECTOR);
+                        bodyEl = topLevelCommentBodies(sib)[0];
                         if (bodyEl) break;
                     }
                 }
@@ -24413,6 +24404,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             // button between mousedown and mouseup (which causes clicks to
             // land on "edited" dropdown or label tags instead).
             btn.addEventListener('pointerdown', (e) => {
+                if (e.button > 0) return;
                 e.preventDefault();
                 e.stopPropagation();
                 beginQuickActionPress(btn);
@@ -31076,7 +31068,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             if (!markdown) {
                 const body = topLevelCommentBodies(container).find((el) => {
                     const owner = el.closest(COMMENT_CONTAINER_SELECTOR);
-                    return !el.closest(EDIT_FORM_SELECTOR) && (owner === container || !container.contains(owner));
+                    return owner === container || !container.contains(owner);
                 });
                 if (body) markdown = renderBodyMarkdown(body, { preserveInlineCode: true });
             }
@@ -44528,6 +44520,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             <div id="discussion_r9040"><div class="markdown-body">Previous comment</div></div>
             <div id="discussion_r9041">
                 <div data-testid="comment-header"><a href="#discussion_r9041">now</a></div>
+                <div data-testid="markdown-editor"><div class="markdown-body">Unsaved preview</div></div>
                 <div class="markdown-body"><p>Review <code>foo</code><span class="ack-jev-badges">🔍</span></p></div>
             </div></div>`;
         document.body.append(root);
@@ -44668,6 +44661,14 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 const copy = entry.querySelector('.ack-copy-comment-btn');
                 const reply = entry.querySelector('.ack-suggest-reply-btn');
                 ackAssert(copy && reply, 'copy and reply on ' + entry.id);
+                copied = target = undefined;
+                for (const btn of [copy, reply]) {
+                    for (const button of [1, 2]) {
+                        btn.dispatchEvent(new PointerEvent('pointerdown', { button, bubbles: true, cancelable: true }));
+                        btn.dispatchEvent(new PointerEvent('pointerup', { button, bubbles: true }));
+                    }
+                }
+                ackAssert(!copied && !target, 'middle and secondary clicks leave quick actions alone');
                 for (const btn of [copy, reply]) {
                     btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
                     btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
@@ -53273,10 +53274,11 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
                 </table>
                 <div id="discussion_r1" class="timeline-comment-group review-comment">
                     <h3><a class="author" href="/alice">alice</a><a id="discussion_r1-permalink" href="#discussion_r1"><relative-time datetime="2026-03-05T10:00:00Z"></relative-time></a></h3>
-                    <div class="markdown-body">Original thread comment</div>
+                    <div class="comment-body"><div class="markdown-body">Original thread comment</div></div>
                 </div>
                 <div id="discussion_r2" class="timeline-comment-group review-comment">
                     <h3><a class="author" href="/bob">bob</a><a id="discussion_r2-permalink" href="#discussion_r2"><relative-time datetime="2026-03-05T11:00:00Z"></relative-time></a></h3>
+                    <div class="js-preview-body markdown-body">Unsaved preview</div>
                     <div class="markdown-body">Follow-up concern</div>
                 </div>
                 <div id="discussion_r3" class="timeline-comment-group review-comment">
@@ -53291,6 +53293,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             ackAssert(ctx.includes('## Target line context'), 'includes target line context section');
             ackAssert(ctx.includes(' 760|     exact commented line'), 'quotes exact commented line');
             ackAssert(ctx.includes('## Selected comment'), 'includes selected comment section');
+            ackAssert(!ctx.includes('Unsaved preview'), 'excludes draft previews');
             ackAssert(ctx.includes('Follow-up concern'), 'includes selected comment text');
             ackAssert(ctx.includes('## Prior thread context (1 comment)'), 'includes only prior thread section');
             ackAssert(!ctx.includes('Later reply'), 'excludes subsequent replies');
