@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.322
+// @version      1.323
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -5374,8 +5374,16 @@
         return !!parseGitHubRepoPath(path) || !!currentGitHubRepo(root, path);
     }
 
+    function parsePullsListPath(path) {
+        const match = String(path).match(/^(\/[^/?#]+\/[^/?#]+\/pulls)(?:\/(?:(created_by|assigned|mentioned)\/)?([\w-]+))?\/?$/);
+        if (!match) return null;
+        const [, base, kind, login] = match;
+        const qualifier = kind === 'assigned' ? 'assignee' : kind === 'mentioned' ? 'mentions' : 'author';
+        return { base, author: qualifier === 'author' ? login : undefined, filter: login ? `${qualifier}:${login}` : '' };
+    }
+
     function isPullRequestListPage(path = location.pathname) {
-        return /^\/[^/?#]+\/[^/?#]+\/pulls\/?$/.test(String(path || ''));
+        return !!parsePullsListPath(path);
     }
 
     // GitHub's list response omits diff stats. The React page does expose the
@@ -5709,20 +5717,32 @@
             }
         }
         if (!tokens.some((token) => /^is:pr$/i.test(token))) tokens.unshift('is:pr');
-        if (!tokens.some((token) => /^is:(?:open|closed|merged)$/i.test(token))) tokens.push('is:open');
+        if (!tokens.some((token) => /^(?:is|state):(?:open|closed|merged)$/i.test(token))) tokens.push('is:open');
         if (opts.author) tokens.push(`author:${opts.author}`);
         tokens.push('sort:updated-desc');
         return tokens.join(' ');
     }
 
     function pullsListUrlWithQuery(opts = {}) {
-        if (!isPullRequestListPage(opts.path || location.pathname)) return null;
         const url = new URL(opts.href || location.href, location.origin);
-        const nextQuery = normalizePullsListQuery(url.searchParams.get('q') || '', {
-            author: opts.author,
-        });
-        url.searchParams.set('q', nextQuery);
+        const route = parsePullsListPath(opts.path || url.pathname);
+        if (!route) return null;
+        // Switching authors starts a fresh page. Keep any other active filters.
+        const query = [route.filter, url.searchParams.get('q')].filter(Boolean).join(' ');
+        const nextQuery = normalizePullsListQuery(query, opts);
+        url.pathname = route.base;
         url.searchParams.delete('sort');
+        if (opts.author) {
+            for (const key of ['page', 'after', 'before']) url.searchParams.delete(key);
+            const simple = nextQuery.split(' ').every(token =>
+                /^(?:is:pr|(?:is|state):open|sort:updated-desc)$/i.test(token) || token === `author:${opts.author}`);
+            if (simple && /^[\w-]+$/.test(opts.author)) {
+                url.searchParams.delete('q');
+                url.pathname += '/' + opts.author;
+                return sameOriginPath(url);
+            }
+        }
+        url.searchParams.set('q', nextQuery);
         return sameOriginPath(url);
     }
 
@@ -5748,7 +5768,8 @@
         const login = getCurrentGitHubLogin(root);
         if (!login) return;
         const doc = root?.ownerDocument || document;
-        if (doc.querySelector('.ack-my-prs-filter')) return;
+        const existing = doc.querySelector('.ack-my-prs-filter');
+        if (existing?.dataset.ackListHref === href && existing.dataset.ackLogin === login) return;
         const authorControl = findPullsAuthorFilterControl(root) || findPullsAuthorFilterControl(document);
         if (!authorControl) return;
         const insertionTarget = authorControl.closest('details') || authorControl;
@@ -5756,22 +5777,27 @@
         const myPullsHref = pullsListUrlWithQuery({ author: login, path, href });
         if (!myPullsHref) return;
 
-        const btn = document.createElement('a');
+        const btn = existing || document.createElement('a');
+        btn.dataset.ackListHref = href;
+        btn.dataset.ackLogin = login;
         btn.className = 'ack-my-prs-filter btn btn-sm';
         btn.href = myPullsHref;
         btn.textContent = 'Mine 👤';
-        btn.title = `Show PRs authored by ${login}, sorted by recently updated`;
+        btn.title = new URL(btn.href).searchParams.has('q')
+            ? `Show PRs authored by ${login} with the current filters, recently updated first`
+            : `Show open PRs authored by ${login}, newest first`;
         Object.assign(btn.style, {
             marginLeft: '6px',
             verticalAlign: 'middle',
             whiteSpace: 'nowrap',
         });
         const currentQ = new URL(href, location.origin).searchParams.get('q') || '';
-        if (new RegExp(`(?:^|\\s)author:${login.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|$)`, 'i').test(currentQ)) {
-            btn.setAttribute('aria-current', 'true');
-            btn.style.fontWeight = '600';
-        }
-        insertionTarget.insertAdjacentElement('afterend', btn);
+        const mine = parsePullsListPath(path).author?.toLowerCase() === login.toLowerCase() ||
+            currentQ.toLowerCase().split(/\s+/).includes(`author:${login.toLowerCase()}`);
+        if (mine) btn.setAttribute('aria-current', 'true');
+        else btn.removeAttribute('aria-current');
+        btn.style.fontWeight = mine ? '600' : '';
+        if (insertionTarget.nextElementSibling !== btn) insertionTarget.insertAdjacentElement('afterend', btn);
     }
 
     function isComparePullRequestButton(link) {
@@ -47106,7 +47132,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         }
     });
 
-    ackTest('pull request list URLs use recently-updated sort and current-user author filter', () => {
+    ackTest('pull request list URLs use GitHub author shortcuts for open PRs', () => {
         ackEq(isPullRequestListPage('/octo/demo/pulls'), true);
         ackEq(isPullRequestListPage('/octo/demo/pull/123'), false);
 
@@ -47128,7 +47154,21 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             }),
             location.origin,
         );
-        ackEq(mine.searchParams.get('q'), 'is:pr is:open author:l0rinc sort:updated-desc');
+        ackEq(mine.pathname + mine.search, '/octo/demo/pulls/l0rinc');
+        const shortcut = suffix => pullsListUrlWithQuery({ href: '/shrincsnet/shrincs.review/pulls' + suffix, author: 'l0rinc' });
+        for (const suffix of ['', '/', '/alice', '/created_by/alice', '?q=is:pr+state:open&page=4']) {
+            ackEq(shortcut(suffix), '/shrincsnet/shrincs.review/pulls/l0rinc', 'author route for ' + suffix);
+        }
+        ackEq(isPullRequestListPage('/octo/demo/pulls/alice/commits'), false);
+        ackEq(isPullRequestListPage('/octo/demo/pulls/review_requested/alice'), false);
+        for (const [suffix, filter] of [['/assigned/alice', 'assignee:alice'], ['/mentioned/bob', 'mentions:bob'],
+            ['?q=state:closed+label:%22good+first+issue%22', 'state:closed label:"good first issue"']]) {
+            const filtered = new URL(shortcut(suffix), location.origin);
+            ackEq(filtered.pathname, '/shrincsnet/shrincs.review/pulls');
+            const q = filtered.searchParams.get('q');
+            ackAssert(q.includes(filter) && q.includes('author:l0rinc sort:updated-desc'), 'retains ' + filter);
+            if (filter.includes('closed')) ackAssert(!q.includes('is:open'), 'no conflicting state');
+        }
     });
 
     ackTest('pull request list enhancer does not reload to enforce sorting', () => {
@@ -47167,8 +47207,13 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             ackAssert(btn, 'injects Mine PR filter');
             ackAssert(host.querySelector('details').nextElementSibling === btn, 'places button next to Author filter');
             const href = new URL(btn.href, location.origin);
-            ackEq(href.pathname, '/octo/demo/pulls');
-            ackEq(href.searchParams.get('q'), 'is:pr is:open author:acktest_user sort:updated-desc');
+            ackEq(href.pathname + href.search, '/octo/demo/pulls/acktest_user');
+            enhancePullRequestListPage(host, { path: href.pathname, href: href.href });
+            ackEq(btn.getAttribute('aria-current'), 'true', 'shortcut is marked current');
+            enhancePullRequestListPage(host, { path: '/octo/demo/pulls', href: '/octo/demo/pulls?q=is:closed' });
+            ackEq(btn.hasAttribute('aria-current'), false, 'navigation clears active state');
+            ackAssert(new URL(btn.href).searchParams.get('q').includes('is:closed'), 'updates an existing button after navigation');
+            ackEq(host.querySelectorAll('.ack-my-prs-filter').length, 1);
             ackAssert(btn.title.includes('acktest_user'), 'button title names current user');
         } finally {
             if (metaUserExisting) metaUserExisting.setAttribute('content', oldUser ?? '');
