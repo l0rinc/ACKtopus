@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.319
+// @version      1.320
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -10931,44 +10931,72 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         };
     }
 
+    // Replies in one thread can refer to different revisions. A surrounding
+    // turbo-frame can identify the first comment even when this is a reply.
+    function reviewCommentSha(container, pr = parsePR()) {
+        if (!pr || _reviewCommitMap?.prKey !== pullRequestKey(pr)) return '';
+        const id = container.closest(ANCHORED_COMMENT_SELECTOR)?.id.match(/^(?:discussion_r|r|pullrequestreviewcomment-)(\d+)$/)?.[1] ||
+            reviewCommentDiscussionHashId(commentPermalinkIdentity(getCommentPermalink(container))) ||
+            container.closest('turbo-frame[id*="comment-id-"]')?.id.match(/comment-id-(\d+)$/)?.[1];
+        return _reviewCommitMap.map[id] || '';
+    }
+
+    function threadLink(thread, selector, accept = null) {
+        return qsa(thread, selector).find(link => {
+            if (link.matches('.ack-commit-badge, .ack-changes-link') ||
+                link.closest(MARKDOWN_BODY_SELECTOR + ', .ack-explain-panel')) return false;
+            const owner = getCommentThreadRoot(link);
+            if (owner && owner !== thread && thread.contains(owner)) return false;
+            return !accept || accept(link);
+        });
+    }
+
+    function threadFileLink(thread) {
+        return threadLink(thread, 'a[href*="/files/"][href*="#diff-"]');
+    }
+
+    function threadCommitSha(thread, fileLink = threadFileLink(thread)) {
+        const sha = fileLink?.pathname.match(/\/files\/([0-9a-f]{7,40})/)?.[1];
+        if (sha) return sha.slice(0, 8);
+        const commitLink = threadLink(thread, 'a[href*="/commit/"], a[href*="/commits/"], a[href*="/changes/"]',
+            link => pathCommitSha(link.pathname));
+        return pathCommitSha(commitLink?.pathname || '').slice(0, 8);
+    }
+
     function getCommentLocationInfo(container, threadRoot = null) {
         let file = '';
         let line = '';
-        let commitSha = '';
+        let commitSha = reviewCommentSha(container);
 
         const diffFile = container.closest(`${DIFF_FILE_SELECTOR}, .diff-table`);
-        if (diffFile) {
-            file =
-                readDiffFilePath(diffFile);
-        }
+        if (diffFile) file = readDiffFilePath(diffFile);
 
         let threadEl = threadRoot || getCommentThreadRoot(container) || container;
+        if (threadEl.matches('article[id^="pullrequestreview-"]')) {
+            // A review summary can enclose many unrelated file previews.
+            return { file, line, commitSha: pathCommitSha().slice(0, 8), threadRoot: threadEl };
+        }
         const overviewLocation = overviewThreadLocation(threadEl);
         if (overviewLocation) return {
             file: file || overviewLocation.file, line: overviewLocation.line,
-            commitSha: overviewLocation.commitSha || pathCommitSha().slice(0, 8), threadRoot: threadEl,
+            commitSha: commitSha || overviewLocation.commitSha || pathCommitSha().slice(0, 8), threadRoot: threadEl,
         };
-        if (!threadEl.querySelector?.('a.text-mono')) {
+        if (!threadLink(threadEl, 'a.text-mono')) {
             const wider = threadEl.parentElement?.closest(
-                'details[data-resolved], .js-discussion, .timeline-comment-group, ' +
-                    '.js-timeline-item, .review-thread-component, [data-testid="review-thread"], ' +
-                    '.js-resolvable-timeline-thread-container',
+                'details[data-resolved], .review-thread-component, [data-testid="review-thread"], .js-resolvable-timeline-thread-container',
             );
             if (wider) threadEl = wider;
         }
 
         if (!file) {
-            const monoLink = threadEl.querySelector?.('a.text-mono.Link--primary, a.text-mono[href*="/files/"]');
+            const monoLink = threadLink(threadEl, 'a.text-mono.Link--primary, a.text-mono[href*="/files/"]');
             if (monoLink) file = monoLink.textContent?.trim() || '';
         }
 
-        const fileLink = threadEl.querySelector?.('a[href*="/files/"][href*="#diff-"]');
+        const fileLink = threadFileLink(threadEl);
         const fileLinkHref = fileLink?.getAttribute('href') || '';
-        if (fileLink) {
-            if (!file) file = fileLink.textContent?.trim() || '';
-            const shaMatch = fileLinkHref.match(/\/files\/([0-9a-f]{7,40})/);
-            if (shaMatch) commitSha = shaMatch[1].slice(0, 8);
-        }
+        if (!file) file = fileLink?.textContent?.trim() || '';
+        if (!commitSha) commitSha = threadCommitSha(threadEl, fileLink) || pathCommitSha().slice(0, 8);
 
         const commentRow = container.closest('tr.inline-comments, tr.js-inline-comments-container');
         if (commentRow) {
@@ -11006,21 +11034,6 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                     line = allLineNums[allLineNums.length - 1].getAttribute('data-line-number') || '';
                 }
             }
-        }
-
-        if (!commitSha) {
-            const commitLink = [
-                ...(threadEl.querySelectorAll?.(
-                    'a[href*="/commit/"], a[href*="/commits/"], a[href*="/changes/"], a.ack-commit-badge',
-                ) || []),
-            ].find((link) => !link.closest(MARKDOWN_BODY_SELECTOR) && !link.closest('.ack-explain-panel'));
-            const sha = pathCommitSha(commitLink?.getAttribute('href') || '');
-            if (sha) commitSha = sha.slice(0, 8);
-        }
-
-        if (!commitSha) {
-            const sha = pathCommitSha();
-            if (sha) commitSha = sha.slice(0, 8);
         }
 
         return { file, line, commitSha, threadRoot: threadEl };
@@ -24428,6 +24441,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const actionContainer = document.createElement('span');
             actionContainer.className = 'ack-quick-actions';
             Object.assign(actionContainer.style, {
+                flexWrap: 'wrap',
+                justifyContent: 'flex-end',
+                maxWidth: 'calc(100% - 4px)',
                 display: 'inline-flex',
                 gap: '2px',
                 marginLeft: '4px',
@@ -24543,6 +24559,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 '[class*="BadgesGroupContainer"], [class*="__BadgesGroup"], [class*="badgeGroup"], [class*="badgesSection"]',
             );
             const classicActions = header.querySelector('.timeline-comment-actions');
+            const reactActions = !badgesGroup && header.querySelector('[class*="ActionsButtonsContainer"]');
             if (editState === 'e' && classicActions && !badgesGroup) {
                 actionContainer.style.marginLeft = '0';
                 actionContainer.style.marginRight = '4px';
@@ -24553,6 +24570,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 else classicActions.appendChild(actionContainer);
             } else if (badgesGroup) {
                 badgesGroup.after(actionContainer);
+            } else if (reactActions) {
+                reactActions.before(actionContainer);
             } else {
                 const badgesDiv = header.querySelector('.d-none.d-sm-flex');
                 if (badgesDiv) {
@@ -27960,71 +27979,30 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
     function addCommitBadges(root = document) {
         const pr = parsePR();
         if (!pr) return;
-        const reviewCommitMap = _reviewCommitMap?.map || {};
-        const hasReviewCommitMap = Object.keys(reviewCommitMap).length > 0;
-
-        const containers = qsa(root, WIDE_COMMENT_CONTAINER_SELECTOR);
         const seen = new Set();
-        for (const container of containers) {
-            const body = container.querySelector(MARKDOWN_BODY_SELECTOR);
-            if (!body || seen.has(body)) continue;
-            seen.add(body);
+        const threadShas = new Map();
+        for (const body of topLevelCommentBodies(root)) {
+            const container = closestCommentContainer(body);
+            if (!container || seen.has(container) || body.closest(PR_DESCRIPTION_ROOT_SELECTOR)) continue;
+            seen.add(container);
+            const thread = getCommentThreadRoot(container);
+            if (!thread && !container.matches(INLINE_COMMENT_SELECTOR + ', .review-comment, div[id^="r"][class*="ReviewThreadContainer"]')) continue;
 
-            // Skip PR body
-            if (body.closest(PR_DESCRIPTION_ROOT_SELECTOR)) continue;
-
-            // Skip if badge already added
-            if (container.querySelector('.ack-commit-badge')) continue;
-
-            // Extract commit SHA from thread's file link
-            let commitSha = '';
-            const threadEl =
-                container.closest(
-                    'details[data-resolved], .js-discussion, .timeline-comment-group, ' +
-                        '.js-timeline-item, .review-thread-component, [data-testid="review-thread"], ' +
-                        '.js-resolvable-timeline-thread-container, .js-line-comments',
-                ) || container;
-
-            const fileLink = threadEl.querySelector('a[href*="/files/"][href*="#diff-"]');
-            if (fileLink) {
-                const m = fileLink.getAttribute('href')?.match(/\/files\/([0-9a-f]{7,40})/);
-                if (m) commitSha = m[1].slice(0, 8);
-            }
+            let commitSha = reviewCommentSha(container, pr);
             if (!commitSha) {
-                const commitLink = [...threadEl.querySelectorAll('a[href*="/commit/"]')].find(
-                    (link) => !link.closest(MARKDOWN_BODY_SELECTOR) && !link.closest('.ack-explain-panel'),
-                );
-                const sha = pathCommitSha(commitLink?.getAttribute('href') || '');
-                if (sha) commitSha = sha.slice(0, 8);
-            }
-
-            // Fallback: look up comment ID in API review commit map
-            if (!commitSha && hasReviewCommitMap) {
-                // Try turbo-frame id pattern: review-thread-or-comment-id-XXXXXXXX
-                const frame =
-                    container.closest('turbo-frame[id*="comment-id-"]') ||
-                    threadEl.querySelector('turbo-frame[id*="comment-id-"]');
-                if (frame) {
-                    const fid = frame.id.match(/comment-id-(\d+)/);
-                    if (fid && reviewCommitMap[fid[1]]) commitSha = reviewCommitMap[fid[1]];
+                const scope = thread || container;
+                if (!threadShas.has(scope)) {
+                    threadShas.set(scope, overviewThreadLocation(scope)?.commitSha || threadCommitSha(scope));
                 }
-                // Try permalink anchor: #discussion_rXXXXXXXXX or #rXXXXXXXXX
-                if (!commitSha) {
-                    const permalink = container.querySelector('a[id$="-permalink"], a[href*="discussion_r"], a[href*="#r"]');
-                    const href = permalink?.getAttribute('href') || '';
-                    const dm = href.match(/(?:discussion_r|#r)(\d+)/);
-                    if (dm && reviewCommitMap[dm[1]]) commitSha = reviewCommitMap[dm[1]];
-                }
+                commitSha = threadShas.get(scope);
             }
-
+            const existing = qsa(container, '.ack-commit-badge').find(link => closestCommentContainer(link) === container);
+            if (existing && existing.textContent === commitSha) continue;
+            existing?.remove();
             if (!commitSha) continue;
 
-            // Find the comment header to insert the badge
-            const header = container.querySelector(
-                `${COMMENT_HEADER_SELECTOR}, [data-morpheus-enabled], ${ACTIVITY_HEADER_SELECTOR}, .TimelineItem-header`,
-            );
-            const target = header || container;
-
+            const header = container.querySelector(COMMENT_HEADER_SELECTOR + ', ' + ACTIVITY_HEADER_SELECTOR);
+            const permalink = getCommentPermalinkEl(container);
             const badge = document.createElement('a');
             badge.className = 'ack-commit-badge';
             badge.href = `/${pr.owner}/${pr.repo}/pull/${pr.pr}/commits/${commitSha}`;
@@ -28054,18 +28032,9 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 badge.style.borderColor = '#30363d';
             });
 
-            // Insert at end of header row
-            if (header) {
-                // Try to find the actions/timestamp area at the end
-                const actions = header.querySelector('.timeline-comment-actions, [class*="actions"]');
-                if (actions) {
-                    actions.before(badge);
-                } else {
-                    header.appendChild(badge);
-                }
-            } else {
-                target.prepend(badge);
-            }
+            if (permalink && header?.contains(permalink)) permalink.after(badge);
+            else if (header) header.append(badge);
+            else container.prepend(badge);
         }
     }
 
@@ -44316,6 +44285,34 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         }
     });
 
+    ackTest('Narrow review headers keep the Markdown and reply controls next to the native menu', () => {
+        const root = document.createElement('div');
+        root.id = 'discussion_r9304';
+        root.innerHTML = `<div data-testid="comment-header"><a class="author">reviewer</a>
+            <div style="display:flex;width:112px">
+                <div class="ActionsButtonsContainer__test" style="flex:none;width:32px">
+                    <button type="button">...</button>
+                </div>
+            </div></div><div class="markdown-body">Comment</div>`;
+        document.body.append(root);
+        try {
+            addQuickCommentActions(root);
+            const menu = root.querySelector('.ActionsButtonsContainer__test');
+            const row = menu.previousElementSibling;
+            ackAssert(row?.querySelector('.ack-copy-markdown-btn') && row.querySelector('.ack-suggest-reply-btn'), 'actions beside the menu without a badge group');
+            const bar = menu.parentElement;
+            ackAssert(menu.getBoundingClientRect().right <= bar.getBoundingClientRect().right, 'menu fits');
+            const buttons = [...row.querySelectorAll('button')];
+            for (const button of buttons) {
+                ackAssert(button.getBoundingClientRect().right <= menu.getBoundingClientRect().left, 'no overlap with menu');
+            }
+            bar.style.width = '480px';
+            ackEq(new Set(buttons.map(button => button.offsetTop)).size, 1, 'one row at normal width');
+        } finally {
+            root.remove();
+        }
+    });
+
     ackTest('Overview summary refresh preserves the copy and reply buttons of nested review comments', () => {
         const root = document.createElement('article');
         root.id = 'pullrequestreview-8310';
@@ -52294,32 +52291,28 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(fn.includes('## Visible Comments ('), 'includes filtered visible comments section');
     });
 
-    ackTest('getCommentLocationInfo extracts file/line/commit from both tabs', () => {
+    ackTest('getCommentLocationInfo ignores quoted files and other replies when finding the thread revision', () => {
+        const host = document.createElement('div');
+        host.innerHTML = `<div class="js-resolvable-timeline-thread-container">
+            <a class="text-mono Link--primary" href="/owner/repo/pull/1/files/123456789#diff-abcR42">src/a.cpp</a>
+            <div class="js-line-comments">
+                <div class="review-comment">
+                    <a class="ack-commit-badge" href="/owner/repo/pull/1/commits/deadbee">deadbee</a>
+                    <div class="markdown-body"><a class="text-mono" href="/files/abcdef0#diff-123R11">quoted</a></div>
+                </div>
+                <div class="review-comment"><div class="markdown-body">Reply</div></div>
+            </div></div>`;
+        const reply = host.querySelector('.js-line-comments').lastElementChild;
+        const loc = getCommentLocationInfo(reply);
+        ackDeepEq([loc.file, loc.line, loc.commitSha], ['src/a.cpp', '42', '12345678']);
+        host.querySelector('.Link--primary').remove();
+        ackEq(getCommentLocationInfo(reply).file, '', 'no file inferred from a quoted link');
+        ackEq(getCommentLocationInfo(reply).commitSha, '', 'no SHA inferred from a badge or quote');
+        const changes = document.createElement('a');
+        changes.href = '/owner/repo/pull/1/changes/abcdef123';
+        host.firstElementChild.append(changes);
+        ackEq(getCommentLocationInfo(reply).commitSha, 'abcdef12', 'native changes link');
         const source = _ackSource;
-        const helper = source.slice(
-            source.indexOf('function getCommentLocationInfo'),
-            source.indexOf('function formatCommentLocation'),
-        );
-        ackAssert(helper.includes('readDiffFilePath(diffFile)'), 'shares the file-path reader for files-changed headers');
-        ackAssert(helper.includes('a.text-mono.Link--primary'), 'reads file from conversation thread link');
-        ackAssert(helper.includes('a[href*="/files/"][href*="#diff-"]'), 'reads file/commit from file link');
-        ackAssert(helper.includes('tr.inline-comments'), 'reads line from adjacent inline comment row');
-        ackAssert(helper.includes('table.diff-table'), 'reads line from thread diff table');
-        ackAssert(helper.includes('allLineNums[allLineNums.length - 1]'), 'uses last diff line number');
-        ackAssert(helper.includes('shaMatch[1].slice(0, 8)'), 'truncates file-link SHA to 8 chars');
-        ackAssert(
-            helper.includes('js-resolvable-timeline-thread-container'),
-            'includes conversation tab thread wrapper',
-        );
-        ackAssert(
-            helper.includes('a[href*="/commit/"], a[href*="/commits/"], a[href*="/changes/"], a.ack-commit-badge'),
-            'reads commit from commit links, conversation changes links, or badge',
-        );
-        ackAssert(
-            helper.includes('a[href*="/changes/"]'),
-            'also reads commit SHA from conversation-thread /changes links',
-        );
-
         const fn = source.slice(
             source.indexOf('function gatherVisibleComments'),
             source.indexOf('function gatherFullPRContext'),
@@ -57703,30 +57696,50 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(teardown.includes('resetCompareFileNav()'), 'compare file nav reset in teardown');
     });
 
-    ackTest('addCommitBadges decorates comments with clickable SHA and API fallback', () => {
-        const source = _ackSource;
-        const fn = source.slice(source.indexOf('function addCommitBadges'), source.indexOf('// --- Commit Explain'));
-        ackAssert(fn.includes('ack-commit-badge'), 'creates badge with class');
-        ackAssert(fn.includes('/files/'), 'extracts SHA from file links');
-        ackAssert(fn.includes('/commits/'), 'links to commit view');
-        ackAssert(fn.includes("fontFamily: 'monospace'"), 'uses monospace font');
-        ackAssert(fn.includes('body.closest(PR_DESCRIPTION_ROOT_SELECTOR)'), 'skips the PR description');
-        ackAssert(fn.includes('_reviewCommitMap'), 'reads API commit map from module state');
-        ackAssert(fn.includes('comment-id-'), 'looks up turbo-frame comment IDs');
-        ackAssert(fn.includes('discussion_r'), 'looks up permalink discussion IDs');
-        ackAssert(fn.includes('qsa(root, WIDE_COMMENT_CONTAINER_SELECTOR)'), 'includes a visible root comment itself');
-        ackAssert(fn.includes('const hasReviewCommitMap'), 'checks API map availability once per batch');
-        ackAssert(
-            !fn.includes('if (!commitSha && Object.keys(reviewCommitMap).length > 0)'),
-            'does not enumerate the API map for every comment',
-        );
+    ackTest('addCommitBadges updates each reply when its original revision arrives', () => {
+        const saved = _reviewCommitMap;
+        const host = document.createElement('div');
+        host.innerHTML = `<article id="pullrequestreview-1">
+            <div data-testid="comment-header">Summary</div>
+            <div class="markdown-body"><a href="#discussion_r21">See reply</a></div>
+            <article><div><button aria-label="Close review comment in a.cpp, line 3"></button>
+            <a class="file-name-overflow__abc" href="/bitcoin/bitcoin/pull/1/changes/12345678#r21">a.cpp</a></div>
+            <div data-testid="review-thread"><a href="/bitcoin/bitcoin/pull/1/files/12345678#diff-abR3">a.cpp</a>
+            <turbo-frame id="review-thread-or-comment-id-21">
+                <div id="discussion_r21"><div data-testid="comment-header"><a href="#discussion_r21">Earlier</a></div>
+                <div class="markdown-body">First</div></div>
+                <div id="r22" class="ReviewThreadContainer__fixture">
+                <div data-testid="comment-header"><a href="#r22">Later</a></div>
+                <div class="markdown-body">Second</div></div>
+            </turbo-frame></div></article></article>`;
+        try {
+            _reviewCommitMap = null;
+            addCommitBadges(host);
+            const summary = getCommentLocationInfo(host.firstElementChild);
+            ackDeepEq([summary.file, summary.line, summary.commitSha], ['', '', ''], 'summary does not borrow the first inline location');
+            const reply = host.querySelector('#r22');
+            ackEq(reply.querySelector('.ack-commit-badge')?.textContent, '12345678', 'thread fallback before API data');
+            _reviewCommitMap = { prKey: pullRequestKey(parsePR()), map: { 21: 'aaaaaaa', 22: 'bbbbbbb' } };
+            addCommitBadges(reply);
+            addCommitBadges(host);
+            const badge = reply.querySelector('.ack-commit-badge');
+            addCommitBadges(host);
+            ackEq(reply.querySelector('.ack-commit-badge'), badge, 'repeat scan keeps the same node');
+            ackEq(host.querySelectorAll('.ack-commit-badge').length, 2, 'no badge on the summary');
+            for (const [id, sha] of [['discussion_r21', 'aaaaaaa'], ['r22', 'bbbbbbb']]) {
+                const owner = host.querySelector('#' + id);
+                const link = owner.querySelector('[data-testid="comment-header"] > .ack-commit-badge');
+                ackEq(link?.textContent, sha, 'badge for ' + id);
+                ackAssert(link.pathname.endsWith('/commits/' + sha), 'link for ' + id);
+                ackEq(getCommentLocationInfo(owner).commitSha, sha, 'copied location for ' + id);
+            }
+        } finally {
+            _reviewCommitMap = saved;
+        }
     });
 
-    ackTest('addCommitBadges reads _reviewCommitMap and runs lazily + after API fetch', () => {
+    ackTest('addCommitBadges runs lazily and after API fetch', () => {
         const source = _ackSource;
-        const fn = source.slice(source.indexOf('function addCommitBadges'), source.indexOf('// --- Commit Explain'));
-        ackAssert(fn.includes('_reviewCommitMap'), 'reads from _reviewCommitMap module variable');
-        ackAssert(!fn.includes('reviewCommitMap = {}'), 'no longer takes map as parameter');
         // Re-run after API data arrives (async loader populates map, then rescans)
         const loader = source.slice(
             source.indexOf('async function loadAsyncPRData'),
@@ -57742,10 +57755,32 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(lazy.includes('addCommitBadges'), 'runs lazily via IntersectionObserver');
     });
 
-    ackTest('addCommitBadges skips comments without commit SHA', () => {
-        const source = _ackSource;
-        const fn = source.slice(source.indexOf('function addCommitBadges'), source.indexOf('// --- Commit Explain'));
-        ackAssert(fn.includes('if (!commitSha) continue'), 'skips comments without SHA');
+    ackTest('addCommitBadges ignores quoted links, other PRs and sibling revisions', () => {
+        const saved = _reviewCommitMap;
+        const host = document.createElement('div');
+        host.innerHTML = `<div class="js-line-comments">
+            <turbo-frame id="review-thread-or-comment-id-31">
+            <div class="review-comment"><div class="review-comment-header">First</div>
+            <div class="markdown-body"><a href="/commit/abcdef0">quoted</a></div></div>
+            <div class="review-comment"><div class="review-comment-header"><a href="#r32">Reply</a></div>
+            <div class="markdown-body"><a href="/files/abcdef0#diff-123">quoted</a></div></div>
+            </turbo-frame></div>`;
+        try {
+            _reviewCommitMap = { prKey: 'other/repo#1', map: { 31: 'eeeeeee', 32: 'ddddddd' } };
+            addCommitBadges(host);
+            ackEq(host.querySelectorAll('.ack-commit-badge').length, 0, 'no usable revision');
+            _reviewCommitMap = { prKey: pullRequestKey(parsePR()), map: { 31: 'aaaaaaa' } };
+            addCommitBadges(host);
+            ackEq(host.querySelectorAll('.ack-commit-badge').length, 1, 'frame identifies only the first comment');
+            ackEq(host.querySelector('.review-comment .ack-commit-badge')?.textContent, 'aaaaaaa');
+            _reviewCommitMap.map[32] = 'bbbbbbb';
+            addCommitBadges(host);
+            const reply = host.querySelectorAll('.review-comment')[1];
+            ackEq(reply.querySelector('.ack-commit-badge')?.textContent, 'bbbbbbb', 'reply permalink wins');
+            ackEq(getCommentLocationInfo(reply).commitSha, 'bbbbbbb', 'copy uses the reply revision');
+        } finally {
+            _reviewCommitMap = saved;
+        }
     });
 
     // --- Pseudocode, circular nav, SYSTEM_BASE enrichment ---
