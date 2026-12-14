@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.321
+// @version      1.322
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -892,10 +892,10 @@
         'textarea[name="issue[body]"], textarea[name="pull_request[body]"], textarea#issue_body, textarea#pull_request_body';
     const EDIT_TA_SELECTOR =
         '.is-comment-editing textarea, form.js-comment-update textarea, [data-testid="edit-comment-form"] textarea';
-    const OVERVIEW_POST_EDIT_SAVE_SELECTOR =
-        'button[data-dd-action-name="pull_requests.description.save"], ' +
+    const OVERVIEW_DESCRIPTION_SAVE_SELECTOR =
+        'button[data-dd-action-name="pull_requests.description.save"], button[data-telemetry-action="pull_requests.description.save"]';
+    const OVERVIEW_POST_EDIT_SAVE_SELECTOR = OVERVIEW_DESCRIPTION_SAVE_SELECTOR + ', ' +
         'button[data-dd-action-name="pull_requests.comments.save_edit"], ' +
-        'button[data-telemetry-action="pull_requests.description.save"], ' +
         'button[data-telemetry-action="pull_requests.comments.save_edit"]';
     const EDIT_SCOPE_SELECTOR =
         EDIT_FORM_SELECTOR +
@@ -964,17 +964,19 @@
     const ACK_OVERLAY_SELECTOR = '#acktopus-analysis, #acktopus-queue, .ack-config-overlay, .ack-diff-dialog-overlay';
     const NO_CHANGES_MSG = 'No changes needed; text is already correct';
 
-    // The native description reactions can identify the section when its label is missing.
-    const OVERVIEW_DESCRIPTION_REACTIONS_SELECTOR =
-        'button:is([data-dd-action-name="pull_requests.description.open_reactions"], ' +
-        '[data-telemetry-action="pull_requests.description.open_reactions"])';
-    const OVERVIEW_DESCRIPTION_SELECTOR = 'section[aria-label="Description"], ' +
-        `section:has(> div > div > div > ${OVERVIEW_DESCRIPTION_REACTIONS_SELECTOR})`;
-    // The description of a PR or issue, in either of GitHub's two layouts for it.
-    const PR_BODY_SELECTOR = `[data-testid="issue-body"], ${OVERVIEW_DESCRIPTION_SELECTOR}`;
     const OVERVIEW_DESCRIPTION_EDIT_SELECTOR =
         'button[data-dd-action-name="pull_requests.description.edit"], ' +
         'button[data-telemetry-action="pull_requests.description.edit"], button[aria-label="Edit description" i]';
+    // GitHub swaps the description tools for a Save footer while editing.
+    // Only the innermost section owns them, regardless of wrapper depth.
+    const OVERVIEW_DESCRIPTION_TOOLS = `:is(${OVERVIEW_DESCRIPTION_EDIT_SELECTOR}, [aria-label="Reactions for the description"], ` +
+        'button[data-dd-action-name="pull_requests.description.open_reactions"], ' +
+        'button[data-telemetry-action="pull_requests.description.open_reactions"], ' +
+        `${OVERVIEW_DESCRIPTION_SAVE_SELECTOR}):not(:is(${MARKDOWN_BODY_SELECTOR}) *)`;
+    const LABELED_DESCRIPTION = 'section[aria-label="Description"]';
+    const OVERVIEW_DESCRIPTION_SELECTOR = `${LABELED_DESCRIPTION}, ` +
+        `section:not(${LABELED_DESCRIPTION} *):has(${OVERVIEW_DESCRIPTION_TOOLS}):not(:has(section ${OVERVIEW_DESCRIPTION_TOOLS}))`;
+    const PR_BODY_SELECTOR = `[data-testid="issue-body"], ${OVERVIEW_DESCRIPTION_SELECTOR}`;
     const EDITED_POST_CONTAINER_SELECTOR = `${COMMENT_CONTAINER_SELECTOR}, ${OVERVIEW_DESCRIPTION_SELECTOR}`;
     const PR_DESCRIPTION_ROOT_SELECTOR =
         '[data-testid="issue-body"], #issue-body, #issue-body-viewer, [data-testid="issue-body-viewer"], ' +
@@ -1009,25 +1011,13 @@
 
     function findPostedPRDescriptionBody(root) {
         const draftEditor = `${EDIT_FORM_SELECTOR}, [data-testid="markdown-editor"], [class*="commentBoxContainer__"]`;
-        const candidates = qsa(root, PR_DESCRIPTION_ROOT_SELECTOR);
-        // Overview nests the description tools at varying depths. Keep the
-        // lookup local to their nearest section, away from the comment feed.
-        const postedBody = candidate => {
-            if (candidate.matches('textarea, form, [contenteditable="true"]')) return null;
-            return qsa(candidate, MARKDOWN_BODY_SELECTOR).find(el => {
+        for (const candidate of qsa(root, PR_DESCRIPTION_ROOT_SELECTOR)) {
+            if (candidate.matches('textarea, form, [contenteditable="true"]')) continue;
+            const body = qsa(candidate, MARKDOWN_BODY_SELECTOR).find(el => {
                 if (el.closest(draftEditor)) return false;
                 const comment = el.closest(ANCHORED_COMMENT_SELECTOR);
                 return !comment || !candidate.contains(comment);
             });
-        };
-        for (const candidate of candidates) {
-            const body = postedBody(candidate);
-            if (body) return body;
-        }
-        for (const marker of qsa(root, `${OVERVIEW_DESCRIPTION_REACTIONS_SELECTOR}, ${OVERVIEW_DESCRIPTION_EDIT_SELECTOR}, [aria-label="Reactions for the description"]`)) {
-            const section = marker.closest('section');
-            if (!section || !root.contains(section) || marker.closest(MARKDOWN_BODY_SELECTOR) || candidates.includes(section)) continue;
-            const body = postedBody(section);
             if (body) return body;
         }
         return null;
@@ -21430,7 +21420,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 attempts: jevDescriptionDomRetryAttempts,
                 state: 'PR description still absent after hydration retries',
                 descriptionRoots: document.querySelectorAll(PR_DESCRIPTION_ROOT_SELECTOR).length,
-                descriptionTools: document.querySelectorAll(`${OVERVIEW_DESCRIPTION_REACTIONS_SELECTOR}, ${OVERVIEW_DESCRIPTION_EDIT_SELECTOR}`).length,
+                descriptionTools: document.querySelectorAll(OVERVIEW_DESCRIPTION_TOOLS).length,
                 markdownBodies: document.querySelectorAll(MARKDOWN_BODY_SELECTOR).length,
             }, { key: 'description-dom-retry-exhausted', intervalMs: 0, repeatMs: 60000, level: 'warn' });
             return;
@@ -24201,8 +24191,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 headerSet.add(candidate);
             }
         }
-        for (const description of qsa(root, OVERVIEW_DESCRIPTION_SELECTOR)) {
-            if (description.querySelector(`${MARKDOWN_BODY_SELECTOR}, ${OVERVIEW_POST_EDIT_SAVE_SELECTOR}`)) headerSet.add(description);
+        const descriptions = qsa(root, OVERVIEW_DESCRIPTION_SELECTOR);
+        // React may replace only the editor or footer inside the same section.
+        if (root !== document && isPRConversationPage(path)) {
+            const section = root.parentElement?.closest(OVERVIEW_DESCRIPTION_SELECTOR);
+            if (section) descriptions.push(section);
+        }
+        for (const description of descriptions) {
+            if (description.querySelector(`${MARKDOWN_BODY_SELECTOR}, ${OVERVIEW_DESCRIPTION_SAVE_SELECTOR}`)) headerSet.add(description);
         }
         for (const issueBody of qsa(root, '[data-testid="issue-body"]')) {
             if (
@@ -24413,7 +24409,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const canEdit =
                 (!!currentUser && !!author && author.toLowerCase() === currentUser.toLowerCase()) ||
                 container?.classList?.contains('current-user') ||
-                (isPRBody && !!container.querySelector(OVERVIEW_DESCRIPTION_EDIT_SELECTOR));
+                (isPRBody && (editState === 'e' || !!container.querySelector(OVERVIEW_DESCRIPTION_EDIT_SELECTOR)));
 
             // Stale cleanup: if already processed and exactly 1 action set exists
             // AND edit state hasn't changed -- skip. Otherwise remove all and
@@ -33643,6 +33639,49 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         ackEq(findPostedPRDescriptionBody(overview), postedBody, 'finds the authored description after the editor preview');
         postedBody.remove();
         ackEq(findPRDescriptionBody(outer), null, 'never uses the editor preview as the posted description');
+    });
+
+    ackTest('Overview tools follow an unlabeled description across wrapper changes', () => {
+        const root = document.createElement('section');
+        root.innerHTML = `<section><div class="markdown-body">Posted description</div>
+            <footer><div aria-label="Reactions for the description"></div></footer></section>
+            <article id="issuecomment-831"><div data-testid="comment-header"><a class="author">other</a></div>
+            <div class="markdown-body">Reply</div></article>`;
+        document.body.append(root);
+        try {
+            const description = root.firstElementChild;
+            const reply = root.lastElementChild;
+            ackEq(detectGitHubLayout(root).descriptionRoot, description, 'only the inner section is a description');
+            for (const container of leafLazyCommentContainers(root)) addQuickCommentActions(container);
+            ackEq(description.querySelectorAll('.ack-copy-markdown-btn').length, 1, 'Markdown action on the description');
+            ackAssert(description.querySelector('[title^="Explain this PR at a high level"]'), 'PR explanation');
+            ackDeepEq(getCommentReactionMeta(description.querySelector('footer')), { type: 'pr_body' });
+            ackEq(reply.querySelectorAll('.ack-copy-markdown-btn').length, 1, 'separate reply action');
+            ackEq(reply.closest(PR_DESCRIPTION_ROOT_SELECTOR), null, 'reply stays outside description');
+            const replyActions = reply.querySelector('.ack-quick-actions');
+            description.innerHTML = overviewPostEditorMarkup('description', 'Original');
+            const footer = description.querySelector('[data-testid="markdown-editor-footer"]');
+            addQuickCommentActions(footer);
+            const cancel = description.querySelector('.ack-quick-actions button[title*="Cancel"]');
+            ackAssert(cancel, 'Save footer identifies the active editor without the pencil');
+            addQuickCommentActions(footer);
+            ackAssert(cancel.isConnected, 'rescanning keeps the active controls');
+            description.innerHTML = '<div class="markdown-body">Updated</div><footer><button aria-label="Edit description"></button></footer>';
+            addQuickCommentActions(description.lastElementChild);
+            ackEq(description.querySelectorAll('.ack-copy-markdown-btn').length, 1, 'actions return after editing');
+            ackAssert(replyActions.isConnected, 'the neighboring reply is untouched');
+        } finally {
+            root.remove();
+        }
+    });
+
+    ackTest('A nested reactions section does not replace the labeled description', () => {
+        const root = document.createElement('div');
+        root.innerHTML = `<section aria-label="Description"><div class="markdown-body">Posted</div>
+            <section><div aria-label="Reactions for the description"></div></section></section>`;
+        const containers = leafLazyCommentContainers(root);
+        ackEq(containers.length, 1);
+        ackEq(containers[0], root.firstElementChild, 'the whole posted description gets the actions');
     });
 
     ackTest('Jev finds a description when Overview moves the reaction tools and omits the section label', () => {
@@ -58575,6 +58614,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ['late-footer', 'keeps its original Markdown before the Save footer mounts'],
         ['unlabeled-save', 'shows a diff without Save telemetry attributes'],
         ['replaced-editor', 'keeps the original Markdown when GitHub replaces the editor before Save'],
+        ['unlabeled-section', 'tracks the editor by its own Save control without a section label'],
         ['separate-footer', 'recognizes a native Save footer outside the editor fieldset'],
         ['untracked-editor', 'reads the saved Markdown if the edit started before tracking'],
     ]) {
@@ -58587,12 +58627,13 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             let ta = editor.querySelector('textarea');
             const footer = editor.querySelector('[data-testid="markdown-editor-footer"]');
             let save = footer.lastElementChild;
+            if (scenario === 'unlabeled-section') host.firstElementChild.removeAttribute('aria-label');
             if (scenario === 'late-footer') footer.remove();
             if (scenario === 'unlabeled-save') {
                 footer.querySelectorAll('button').forEach((button) => button.removeAttribute('data-dd-action-name'));
                 save.textContent = 'Save description';
             }
-            if (scenario === 'separate-footer') {
+            if (scenario === 'separate-footer' || scenario === 'unlabeled-section') {
                 host.firstElementChild.appendChild(footer);
                 save.removeAttribute('data-dd-action-name');
                 save.setAttribute('data-telemetry-action', 'pull_requests.description.save');
