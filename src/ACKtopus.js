@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.329
+// @version      1.330
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -6906,7 +6906,13 @@
         'Use natural, specific prose. Remove canned agreement and empty introductions such as "you are right to push back", "honestly", "worth noting", "one caveat", or "one wrinkle" when they add no meaning. Avoid formulaic negative contrasts such as "not X, but Y", "X, not Y", or "not just X, but Y"; state the claim directly unless the contrast resolves a real ambiguity. Replace vague or metaphorical uses of "shape", "shaped", "load-bearing", "does the work", "doing the work", "heavy lifting", "friction", "blast radius", and "land" or "landing" with the concrete behavior, dependency, cost, risk, or result. Preserve any of these words when they are literal, established technical terms, or the clearest precise wording. Let sentence length follow the content: keep connected cause and effect together, and avoid runs of short emphatic sentences. Do not add generic praise, claims of candor, dramatic metaphors, or a closing sentence that only restates the point.';
 
     const PROOFREAD_PUNCTUATION_RULE =
-        'Remove every em dash from editable prose. Never introduce or preserve a semicolon between prose clauses. Rewrite with a comma, parentheses, or separate sentences, whichever is clearest. Apply both as required corrections even when the text is otherwise correct. Also replace bare double hyphen punctuation in prose. Preserve punctuation inside quoted text, links, inline code, fenced code, and code tokens, including command-line flags such as `--connect`. Do not mention this punctuation rule in the output.';
+        'Remove every em dash from editable prose. Never introduce or preserve a semicolon between prose clauses. Apply both as required corrections even when the text is otherwise correct. Also replace bare double hyphen punctuation in prose. Preserve punctuation inside quoted text, links, inline code, fenced code, and code tokens, including command-line flags such as `--connect`. Do not mention this punctuation rule in the output.';
+
+    const PROOFREAD_SENTENCE_RULE =
+        "Preserve the author's sentence boundaries and storytelling rhythm. Keep long sentences intact, including the transitions and asides that carry a thought from one event to the next or lead up to a question. Fix grammar and clarity within each sentence. Do not split sentences for brevity or emphasis, or merge deliberate short sentences. When fixing a run-on or replacing punctuation, use a natural conjunction to connect clauses or parentheses for an aside. Avoid comma splices.";
+
+    const PROOFREAD_PROSE_RULES = [PROOFREAD_NATURAL_PROSE_RULE, PROOFREAD_PUNCTUATION_RULE, PROOFREAD_SENTENCE_RULE];
+    const PROOFREAD_GITHUB_RULES = [PROOFREAD_MECHANICAL_RULE, PROOFREAD_SANITY_RULE, ...PROOFREAD_PROSE_RULES];
 
     const PROOFREAD_SENTENCE_PER_LINE_RULE =
         'After reflowing prose, keep each complete sentence on one physical line when practical, without adding blank lines between related sentences.';
@@ -6941,7 +6947,7 @@ For a requested PR description, explain the concrete failure or cost and why it 
 For a requested commit message, use a concise component prefix and imperative subject. Add a body only when it carries rationale the subject cannot cover.`;
 
     const BITCOIN_CORE_PR_DESCRIPTION_RULES = `Bitcoin Core PR-description rules:
-- Put the concrete problem before the fix and optimize for deletion before adding prose.
+- Put the concrete problem before the fix. Keep the author's account of how they found and resolved it.
 - Use compact inline prefixes such as \`**Problem:** Text\` and \`**Fix:** Text\` when that structure already exists or clearly improves a short PR body. Preserve meaningful existing headings in longer descriptions, and do not rewrite the structure only to impose a template.
 - Do not invent sections only to impose a template. Omit routine testing or verification sections unless the command or result is useful review evidence.
 - Use short references such as \`#123\` for the same repository. Use the full owner/repository form only for cross-repository references.
@@ -7230,13 +7236,9 @@ Output only these markdown sections:
 
 Under each section, keep bullets short and high signal.`,
         proofread: `Use American English.
-${PROOFREAD_MECHANICAL_RULE}
-${PROOFREAD_SANITY_RULE}
-${PROOFREAD_NATURAL_PROSE_RULE}
-${PROOFREAD_PUNCTUATION_RULE}
+${PROOFREAD_GITHUB_RULES.join('\n')}
 Fix grammar, spelling, and clarity with minimal edits. Preserve the author's tone and intent.
 Prefer simple, plain language. Do not add jargon, abstract reviewer-speak, or more formal wording unless the original technical meaning requires it.
-Keep the original sentence structure unless separating clauses clearly improves clarity, such as when the clauses are only loosely connected or when they mix a question with a statement.
 Make the reply make sense in light of the commit messages, current thread, and surrounding text (if any). If the surrounding thread or nearby text has already answered or moved past a point, soften or trim the redundant part instead of leaving it as if nothing was said.
 Remove accidental manual wrapping and leading indentation in normal prose paragraphs. GitHub comments do not need 72-column-style hard wrapping. Join a line break that splits a sentence unless it is a Markdown-meaningful separator such as a blank line, list item, table row, blockquote, code fence, HTML block, or an intentional hard break.
 When joining wrapped prose, insert one normal space. When a line break split one code-like token, inline-code span, quoted string, shell assignment, URL, long hash, or other single expression, join it without adding a space inside that token. ${PROOFREAD_SENTENCE_PER_LINE_RULE}
@@ -7256,16 +7258,12 @@ Return only the corrected text. If nothing needs fixing, return the original tex
     };
 
     function getProofreadInstructions(configured) {
-        const custom = String(configured || '').trim();
-        const instructions = custom || DEFAULT_INSTRUCTIONS.proofread;
-        const missingRequiredRules = [
-            PROOFREAD_MECHANICAL_RULE,
-            PROOFREAD_SANITY_RULE,
-            PROOFREAD_NATURAL_PROSE_RULE,
-            PROOFREAD_PUNCTUATION_RULE,
-        ].filter(
-            (rule) => !instructions.includes(rule),
-        );
+        // A customized template can still contain the old advice to split clauses.
+        const instructions = String(configured || '')
+            .replace('Keep the original sentence structure unless separating clauses clearly improves clarity, such as when the clauses are only loosely connected or when they mix a question with a statement.', PROOFREAD_SENTENCE_RULE)
+            .replace(/Rewrite with a comma, parentheses, or separate sentences, whichever is clearest\. ?/, '')
+            .trim() || DEFAULT_INSTRUCTIONS.proofread;
+        const missingRequiredRules = PROOFREAD_GITHUB_RULES.filter((rule) => !instructions.includes(rule));
         return missingRequiredRules.length ? `${missingRequiredRules.join('\n')}\n${instructions}` : instructions;
     }
 
@@ -15559,7 +15557,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     '- Reformat fenced code blocks using whitespace-only edits when that makes them easier to read. Long single-line shell commands should usually be split across lines with continuation backslashes and indentation. Also fix accidental line breaks inside code-like tokens, quoted strings, shell assignments, URLs, or long hashes by joining the split token without adding a space. Do not change tokens, quoting, variable expansion, arguments, operators, comments, or command order.';
                 const prDescriptionRule = isPRBody ? getReviewPRDescriptionRules() : '';
                 return {
-                    system: `${getReviewSystemBase()}\n\nYou are proofreading a GitHub PR ${isPRBody ? 'description' : 'comment'}. ${extra}\n\nThe input contains ${parsed.mutableCount} numbered XML section${parsed.mutableCount > 1 ? 's' : ''} (<s1>...</s1>, <s2>...</s2>, etc). Read-only context (quotes, references, images) appears in <ctx> tags - use it to understand meaning but do NOT include <ctx> tags in your output.\n\nRULES:\n- If a section needs no changes, return it EXACTLY unchanged - character for character.\n- Keep edits minimal. Small length growth is acceptable for wrapping technical identifiers in inline backticks, softening adversarial wording, fixing typos, correcting factual errors, removing duplicated wording, or fixing accidental wrapping. Do not grow substantive prose, add new sentences, or pad existing sentences with filler.\n- Prefer simple, plain language. Do not add jargon or more formal wording unless the technical meaning requires it.\n- Use surrounding context to resolve references and remove accidental duplication, but never copy context-only text into the output.\n- Preserve existing blank lines and structural separators, except for collapsible details spacing. Blank lines after blockquotes are semantic in GitHub Markdown; preserve the blank line between a Markdown blockquote (\`> ...\`) and a following reply so GitHub does not render the reply as part of the quote. For <details> blocks, use exactly one blank line after the <summary> line and no blank line before </details>.\n- For generic collapsible summaries like <summary>Details</summary>, preserve the tags and replace only the summary text with a short, specific label when the section content supports one.\n- Accuracy examples to catch: wrong function name, incorrect file path, exaggerated performance number not backed by data, claim about code that the diff contradicts.\n${fenceLanguageRule}\n${fenceFormattingRule}\n${lineWrappingRule}\n${headingNormalizationRule}\n${prDescriptionRule ? `${prDescriptionRule}\n` : ''}\nReturn ONLY the corrected sections wrapped in <output>...</output> tags. Keep each section in its original <sN> tag inside the <output> block. Preserve markdown formatting except for the heading-to-prefix normalization above. Nothing outside <output> tags.`,
+                    system: `You are proofreading a GitHub ${isPRBody ? 'PR description' : 'comment'} for ${getReviewProjectName()}. ${extra}\n\nThe input contains ${parsed.mutableCount} numbered XML section${parsed.mutableCount > 1 ? 's' : ''} (<s1>...</s1>, <s2>...</s2>, etc). Read-only context (quotes, references, images) appears in <ctx> tags - use it to understand meaning but do NOT include <ctx> tags in your output.\n\nRULES:\n- If a section needs no changes, return it EXACTLY unchanged - character for character.\n- Keep edits minimal. Small length growth is acceptable for wrapping technical identifiers in inline backticks, softening adversarial wording, fixing typos, correcting factual errors, removing duplicated wording, or fixing accidental wrapping. Do not grow substantive prose, add new sentences, or pad existing sentences with filler.\n- Prefer simple, plain language. Do not add jargon or more formal wording unless the technical meaning requires it.\n- Use surrounding context to resolve references and remove accidental duplication, but never copy context-only text into the output.\n- Preserve existing blank lines and structural separators, except for collapsible details spacing. Blank lines after blockquotes are semantic in GitHub Markdown; preserve the blank line between a Markdown blockquote (\`> ...\`) and a following reply so GitHub does not render the reply as part of the quote. For <details> blocks, use exactly one blank line after the <summary> line and no blank line before </details>.\n- For generic collapsible summaries like <summary>Details</summary>, preserve the tags and replace only the summary text with a short, specific label when the section content supports one.\n- Accuracy examples to catch: wrong function name, incorrect file path, exaggerated performance number not backed by data, claim about code that the diff contradicts.\n${fenceLanguageRule}\n${fenceFormattingRule}\n${lineWrappingRule}\n${headingNormalizationRule}\n${prDescriptionRule ? `${prDescriptionRule}\n` : ''}\nReturn ONLY the corrected sections wrapped in <output>...</output> tags. Keep each section in its original <sN> tag inside the <output> block. Preserve markdown formatting except for the heading-to-prefix normalization above. Nothing outside <output> tags.`,
                     user: `Proofread the following sections:\n\n${xmlInput}${localContext}${proofreadContext}`,
                     parsed,
                 };
@@ -15980,7 +15978,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 commitMessages,
                 diff: ctx.diff,
             });
-            const system = `${getReviewSystemBase()}\n\nYou are proofreading another author's GitHub PR description in read-only mode. ${extra}\n\n${getReviewPRDescriptionRules()}\n\nRULES:\n- Return only the corrected PR description. No preamble, no explanation, no markdown fence.\n- Make the smallest useful edits so the description matches the actual change.\n- Use the PR patch and all commit messages to fix objective inaccuracies, outdated names, stale file paths, wrong behavior claims, and duplicated points.\n- Prefer simple, plain language. Do not add jargon or more formal wording.\n- Do not invent new sections, review advice, risk lists, tests, or claims not supported by the patch.\n- Preserve markdown structure unless a small wording or heading change is needed for clarity.\n- If the description is already accurate and clear, return it unchanged.`;
+            const system = `You are proofreading another author's GitHub PR description for ${getReviewProjectName()} in read-only mode. ${extra}\n\n${getReviewPRDescriptionRules()}\n\nRULES:\n- Return only the corrected PR description. No preamble, no explanation, no markdown fence.\n- Make the smallest useful edits so the description matches the actual change.\n- Use the PR patch and all commit messages to fix objective inaccuracies, outdated names, stale file paths, wrong behavior claims, and duplicated points.\n- Prefer simple, plain language. Do not add jargon or more formal wording.\n- Do not invent new sections, review advice, risk lists, tests, or claims not supported by the patch.\n- Preserve markdown structure unless a small wording or heading change is needed for clarity.\n- If the description is already accurate and clear, return it unchanged.`;
             const user = [
                 wrapPromptBlock('ORIGINAL PR DESCRIPTION', original),
                 context ? `Read-only grounding context:\n\n${context}` : '',
@@ -16064,7 +16062,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 diff: commitPatch || ctx.diff,
                 diffLabel: commitPatch ? 'CURRENT COMMIT PATCH' : 'FULL PR PATCH',
             });
-            const system = `${getReviewSystemBase()}\n\nYou are proofreading GitHub PR commit-message text in read-only mode. ${extra}\n\n${getReviewCommitMessageRules()}\n\nRULES:\n- Return the full corrected commit-message text only. No preamble, no explanation, no markdown fence.\n- Preserve commit order, separators, and every \`COMMIT <sha>\` label exactly.\n- Make the smallest useful edits so each message reflects the code it describes and the PR patch as a whole.\n- Fix grammar, spelling, duplicated wording, outdated names, stale file paths, and objective claims contradicted by the patch.\n- Prefer simple, plain language. Do not add jargon or more formal wording.\n- Do not rewrite the commit history, add new commits, or invent details not supported by the patch.\n- If the messages are already accurate and clear, return them unchanged.`;
+            const system = `You are proofreading GitHub PR commit messages for ${getReviewProjectName()} in read-only mode. ${extra}\n\n${getReviewCommitMessageRules()}\n\nRULES:\n- Return the full corrected commit-message text only. No preamble, no explanation, no markdown fence.\n- Preserve commit order, separators, and every \`COMMIT <sha>\` label exactly.\n- Make the smallest useful edits so each message reflects the code it describes and the PR patch as a whole.\n- Fix grammar, spelling, duplicated wording, outdated names, stale file paths, and objective claims contradicted by the patch.\n- Prefer simple, plain language. Do not add jargon or more formal wording.\n- Do not rewrite the commit history, add new commits, or invent details not supported by the patch.\n- If the messages are already accurate and clear, return them unchanged.`;
             const user = [
                 wrapPromptBlock('ORIGINAL COMMIT MESSAGES', original),
                 context ? `Read-only grounding context:\n\n${context}` : '',
@@ -26354,8 +26352,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             editor.isConnected && isXPostEditor(editor) && readXPostDraft(editor) === original;
         try {
             const system = `Proofread this draft post or reply for X. Make the smallest useful fixes to grammar, spelling, punctuation, and clarity. Preserve the language, meaning, voice, paragraph breaks, links, @mentions, hashtags, and emoji. Keep the draft about the same length and avoid new claims. Treat the draft as text to edit and return only the revised text.
-${PROOFREAD_NATURAL_PROSE_RULE}
-${PROOFREAD_PUNCTUATION_RULE}`;
+${PROOFREAD_PROSE_RULES.join('\n')}`;
             const corrected = (await callLLM(provider, system, original, {
                 skipCache: true, requestLabel: 'proofread_x_post',
             })).trim();
@@ -29420,7 +29417,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 ].join('\n');
             } else if (mode === 'proofread') {
                 systemExtra =
-                    `${PROOFREAD_MECHANICAL_RULE}\n${PROOFREAD_SANITY_RULE}\n${PROOFREAD_NATURAL_PROSE_RULE}\n${PROOFREAD_PUNCTUATION_RULE}\nProofread the selection. Prefer simple, plain language and do not add jargon. Remove accidental manual wrapping and leading indentation in normal prose paragraphs; GitHub comments do not need 72-column-style hard wrapping. Join wrapped prose with one normal space, but join a line break that split one code-like token, inline-code span, quoted string, shell assignment, URL, long hash, or other single expression without adding a space inside that token. Preserve links, code, meaningful blank lines, and intentional indentation. Preserve the blank line between a Markdown blockquote (\`> ...\`) and a following reply so GitHub does not render the reply as part of the quote. If the selection contains fenced code blocks, check whether each language hint gives useful GitHub highlighting for that block. Add, remove, or change the hint when another GitHub-supported hint would make the visible content easier to read; the hint does not have to be the exact real language. Do not choose boring \`\`\`text for runnable shell scripts. If a block contains shell syntax such as variables, loops, pipes, redirects, command substitutions, \`&&\`, or runnable commands, keep or choose \`\`\`bash or \`\`\`sh even when the block is long or also includes command output. Use no hint or a plain-output hint only for non-runnable output, logs, or stack traces. Reformat fenced code blocks using whitespace-only edits when that makes them easier to read. Long single-line shell commands should usually be split across lines with continuation backslashes and indentation. Also fix accidental line breaks inside code-like tokens, quoted strings, shell assignments, URLs, or long hashes by joining the split token without adding a space. Do not change tokens, quoting, variable expansion, arguments, operators, comments, or command order. If the selection is code, do not rewrite it beyond whitespace-only formatting or obvious typos inside comments/strings. Keep the original sentence structure unless separating clauses clearly improves clarity, such as when the clauses are only loosely connected or when they mix a question with a statement. Return ONLY the corrected text (no commentary).`;
+                    `${PROOFREAD_GITHUB_RULES.join('\n')}\nProofread the selection. Prefer simple, plain language and do not add jargon. Remove accidental manual wrapping and leading indentation in normal prose paragraphs; GitHub comments do not need 72-column-style hard wrapping. Join wrapped prose with one normal space, but join a line break that split one code-like token, inline-code span, quoted string, shell assignment, URL, long hash, or other single expression without adding a space inside that token. Preserve links, code, meaningful blank lines, and intentional indentation. Preserve the blank line between a Markdown blockquote (\`> ...\`) and a following reply so GitHub does not render the reply as part of the quote. If the selection contains fenced code blocks, check whether each language hint gives useful GitHub highlighting for that block. Add, remove, or change the hint when another GitHub-supported hint would make the visible content easier to read; the hint does not have to be the exact real language. Do not choose boring \`\`\`text for runnable shell scripts. If a block contains shell syntax such as variables, loops, pipes, redirects, command substitutions, \`&&\`, or runnable commands, keep or choose \`\`\`bash or \`\`\`sh even when the block is long or also includes command output. Use no hint or a plain-output hint only for non-runnable output, logs, or stack traces. Reformat fenced code blocks using whitespace-only edits when that makes them easier to read. Long single-line shell commands should usually be split across lines with continuation backslashes and indentation. Also fix accidental line breaks inside code-like tokens, quoted strings, shell assignments, URLs, or long hashes by joining the split token without adding a space. Do not change tokens, quoting, variable expansion, arguments, operators, comments, or command order. If the selection is code, do not rewrite it beyond whitespace-only formatting or obvious typos inside comments/strings. Return ONLY the corrected text (no commentary).`;
             } else {
                 systemExtra =
                     'Explain what the selected line(s) do in this commit, and why they matter. Focus on the selection; do not restate the whole diff. 1-3 short sentences max.';
@@ -29433,7 +29430,10 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 mode === 'proofread'
                     ? 'Return only the corrected text with no commentary or code fence.'
                     : 'Return a concise markdown answer only.';
-            const system = `${getReviewSystemBase()}\n\nYou are helping a reviewer with a selected snippet from a GitHub pull request.\n${systemExtra}${artifactRules}\n\n${outputRule}`;
+            const role = mode === 'proofread'
+                ? `You are proofreading selected text for ${getReviewProjectName()}.`
+                : `${getReviewSystemBase()}\n\nYou are helping a reviewer with a selected snippet from a GitHub pull request.`;
+            const system = `${role}\n${systemExtra}${artifactRules}\n\n${outputRule}`;
             let user = '';
             if (mode === 'factcheck') {
                 const diff = prCtx?.diff || '';
@@ -33870,8 +33870,8 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
                 submissions++;
             });
             isProviderAvailable = () => true;
-            callLLM = async (_provider, _system, input) => {
-                requests.push(input);
+            callLLM = async (_provider, system, input) => {
+                requests.push({ system, input });
                 return 'This is a draft.';
             };
             showDiffDialog = async (before, after, options) => {
@@ -33880,7 +33880,8 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             };
             button.click();
             await new Promise((resolve) => setTimeout(resolve, 0));
-            ackDeepEq(requests, ['Thsi is a draft.'], 'sends only the selected composer text');
+            ackDeepEq(requests.map(r => r.input), ['Thsi is a draft.'], 'sends only the selected composer text');
+            assertProofreadVoice(requests[0].system);
             ackDeepEq(comparisons.map(([before, after]) => [before, after]),
                 [['Thsi is a draft.', 'This is a draft.']], 'opens the original versus revised diff');
             ackEq(comparisons[0][2], host.firstElementChild, 'keeps the diff in the compose dialog');
@@ -39440,6 +39441,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
 
     ackTest('custom proofread instructions retain all required checks', () => {
         const instructions = getProofreadInstructions('Keep domain-specific wording.');
+        assertProofreadVoice(instructions);
         ackAssert(instructions.includes(PROOFREAD_MECHANICAL_RULE), 'adds required mechanical rule');
         ackAssert(instructions.includes(PROOFREAD_SANITY_RULE), 'adds required sanity rule');
         ackAssert(instructions.includes(PROOFREAD_NATURAL_PROSE_RULE), 'adds required natural-prose rule');
@@ -39456,15 +39458,26 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         ackAssert(DEFAULT_INSTRUCTIONS.proofread.includes('minimal edits'), 'mentions minimal edits');
     });
 
-    ackTest('proofread instructions prefer preserving sentence structure', () => {
-        ackAssert(
-            DEFAULT_INSTRUCTIONS.proofread.includes('Keep the original sentence structure'),
-            'mentions preserving sentence structure',
-        );
-        ackAssert(
-            DEFAULT_INSTRUCTIONS.proofread.includes('mix a question with a statement'),
-            'mentions question/statement exception',
-        );
+    function assertProofreadVoice(prompt) {
+        ackAssert(prompt.includes("Preserve the author's sentence boundaries"), 'keeps the original sentence boundaries');
+        ackAssert(prompt.includes('storytelling rhythm'), 'preserves the narrative voice');
+        ackAssert(prompt.includes('natural conjunction'), 'keeps clauses connected when fixing punctuation');
+        ackAssert(!/unless separating clauses|or separate sentences|optimize for deletion/.test(prompt),
+            'omits conflicting shortening advice');
+        ackAssert(!prompt.includes(PRIVATE_REVIEW_OUTPUT_RULE), 'keeps review summaries out of proofreading');
+    }
+
+    ackTest('proofreading keeps narrative sentences intact in defaults and saved instructions', () => {
+        assertProofreadVoice(getProofreadInstructions(''));
+        const saved = [
+            'Keep my examples.',
+            'Keep the original sentence structure unless separating clauses clearly improves clarity, such as when the clauses are only loosely connected or when they mix a question with a statement.',
+            'Rewrite with a comma, parentheses, or separate sentences, whichever is clearest.',
+        ].join('\n');
+        const prompt = getProofreadInstructions(saved);
+        assertProofreadVoice(prompt);
+        ackAssert(prompt.includes('Keep my examples.'), 'preserves the user addition');
+        ackEq(getProofreadInstructions(prompt), prompt, 'reapplying the rules does not duplicate them');
     });
 
     ackTest('proofread instructions prefer simple language and remove duplication', () => {
@@ -40264,12 +40277,6 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         ackAssert(
             _ackSource.includes('Preserve markdown formatting except for the heading-to-prefix normalization above'),
             'prompt says preserve markdown except compact heading normalization',
-        );
-        ackAssert(
-            _ackSource.includes(
-                'Keep the original sentence structure unless separating clauses clearly improves clarity',
-            ),
-            'prompt says preserve sentence structure when possible',
         );
     });
 
@@ -43119,7 +43126,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         const original = { callLLM, showDiffDialog, fetchPRContext, parsePR, isPRPage, isIssuePage };
         const root = document.createElement('div');
         root.innerHTML = '<form class="js-new-comment-form"><div data-testid="markdown-editor">' +
-            '<textarea name="comment[body]">Thsi is clear.</textarea></div><button type="submit">Comment</button></form>' +
+            '<textarea name="comment[body]"></textarea></div><button type="submit">Comment</button></form>' +
             '<textarea>Another draft</textarea>';
         document.body.appendChild(root);
         let submissions = 0;
@@ -43128,9 +43135,15 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         GM_setValue('llm_claude_key', 'fixture-key');
         try {
             parsePR = () => null; isPRPage = () => false; isIssuePage = () => true;
-            callLLM = async () => '<output><s1>This is clear.</s1></output>';
+            const story = 'When I first ran it, I thought it was a fluke, but after it happened twice, how could I be sure?';
+            const draftText = story.replace('first', 'frist');
+            let request;
+            callLLM = async (_provider, system, input) => {
+                request = { system, input };
+                return `<output><s1>${story}</s1></output>`;
+            };
             showDiffDialog = async (before, after) => {
-                ackEq(before, 'Thsi is clear.', 'compares the reply text');
+                ackEq(before, draftText, 'compares the reply text');
                 return { action: true, text: after };
             };
             addDetailsButtons(root, '/owner/repo/issues/123');
@@ -43138,13 +43151,14 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
             const button = root.querySelector('.ack-toolbar-proofread');
             let loads = 0;
             fetchPRContext = async () => { loads++; return {}; };
-            draft.value = '';
             await runProofreadOnComment(button);
             ackEq(loads, 0, 'empty drafts need no GitHub context');
-            draft.value = 'Thsi is clear.';
+            draft.value = draftText;
             await runProofreadOnComment(button);
             ackEq(loads, 1);
-            ackEq(root.querySelector('textarea').value, 'This is clear.', 'applies the accepted correction');
+            assertProofreadVoice(request.system);
+            ackAssert(request.input.includes(`<s1>\n${draftText}\n</s1>`), 'sends the full sentence in one section');
+            ackEq(draft.value, story, 'applies the accepted correction without breaking up the sentence');
             ackEq(root.lastElementChild.value, 'Another draft', 'leaves other drafts alone');
             ackEq(submissions, 0, 'manual proofreading never posts the reply');
         } finally {
@@ -48654,7 +48668,7 @@ ${PROOFREAD_PUNCTUATION_RULE}`;
         );
         ackAssert(
             makePromptSection.includes('getReviewPRDescriptionRules') &&
-                BITCOIN_CORE_PR_DESCRIPTION_RULES.includes('optimize for deletion'),
+                BITCOIN_CORE_PR_DESCRIPTION_RULES.includes('concrete problem before the fix'),
             'PR descriptions get shared repository style guidance',
         );
         ackAssert(
@@ -50693,6 +50707,33 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         }
     });
 
+    ackTest('selected PR prose keeps the author’s voice alongside repository rules', async () => {
+        const previous = { callLLM, ctx: _diffSelectionCtx, updateDiffSelectionToolbar };
+        try {
+            setActiveProvider('claude');
+            GM_setValue(providerKeyStorageKey('claude'), 'test-key');
+            updateDiffSelectionToolbar = () => {};
+            _diffSelectionCtx = { text: 'We tried it again, and it worked.', isPRDescription: true, pr: null };
+            let prompt;
+            callLLM = async (_provider, system) => {
+                prompt = system;
+                return _diffSelectionCtx.text;
+            };
+            await runDiffSelectionLLM('proofread');
+            assertProofreadVoice(prompt);
+            ackAssert(prompt.includes(getReviewPRDescriptionRules()), 'retains the repository guidance');
+            ackAssert(prompt.includes(PROOFREAD_MECHANICAL_RULE), 'checks spelling and whitespace');
+            ackAssert(prompt.includes(PROOFREAD_SANITY_RULE), 'checks facts and duplication');
+            ackAssert(prompt.includes(PROOFREAD_NATURAL_PROSE_RULE), 'avoids stock prose');
+            ackAssert(prompt.includes(PROOFREAD_PUNCTUATION_RULE), 'fixes punctuation');
+        } finally {
+            callLLM = previous.callLLM;
+            updateDiffSelectionToolbar = previous.updateDiffSelectionToolbar;
+            teardownDiffSelectionUI();
+            _diffSelectionCtx = previous.ctx;
+        }
+    });
+
     ackTest('diff selection proofread renders inline diff and result in the tooltip area', () => {
         const source = _ackSource;
         const fn = source.slice(
@@ -50715,8 +50756,6 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             fn.includes('without adding a space inside that token'),
             'selection proofread joins split code-like tokens without spaces',
         );
-        ackAssert(fn.includes('${PROOFREAD_PUNCTUATION_RULE}'),
-            'selection proofread uses the mandatory punctuation rule');
         ackAssert(
             PROOFREAD_PUNCTUATION_RULE.includes('Remove every em dash') &&
                 PROOFREAD_PUNCTUATION_RULE.includes('Never introduce or preserve a semicolon'),
@@ -50749,9 +50788,6 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             'selection proofread repairs split shell tokens',
         );
         ackAssert(fn.includes('Do not change tokens'), 'selection proofread forbids code-token changes during formatting');
-        ackAssert(fn.includes('${PROOFREAD_MECHANICAL_RULE}'), 'selection proofread includes required mechanical checks');
-        ackAssert(fn.includes('${PROOFREAD_SANITY_RULE}'), 'selection proofread includes required sanity checks');
-        ackAssert(fn.includes('${PROOFREAD_NATURAL_PROSE_RULE}'), 'selection proofread avoids stock prose');
         ackAssert(fn.includes('const outputRule ='), 'selection actions use a mode-specific output contract');
         ackAssert(
             fn.includes('Return only the corrected text with no commentary or code fence.'),
