@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.331
+// @version      1.332
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -102,6 +102,11 @@
         '.ack-history-diff:not(.ack-show-native) ~ *{display:none!important}',
         '.ack-history-diff [hidden]{display:none!important}',
         '.ack-history-diff.ack-show-native{margin-bottom:12px;padding-bottom:4px}',
+        '[class*="EditHistoryDialogHeaderContainer"]:has(> .ack-history-nav){flex-wrap:wrap;gap:8px}',
+        '.ack-history-nav{display:flex;align-items:center;gap:8px;order:1;margin-inline-start:auto;font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}',
+        '.ack-history-nav button{background:var(--button-default-bgColor,#21262d);color:var(--fgColor-default,#c9d1d9);border:1px solid var(--borderColor-default,#30363d);border-radius:6px;padding:4px 8px;font:inherit;cursor:pointer}',
+        '.ack-history-nav button:disabled{opacity:.45;cursor:default}',
+        '.ack-history-nav button:enabled:hover{border-color:var(--fgColor-muted,#8b949e)}',
         // Compact markdown ActionBar (GitHub toolbar buttons are too wide for our extra tools)
         'markdown-toolbar.ack-compact-md-toolbar .ActionBar{justify-content:flex-start!important;column-gap:0!important}',
         'markdown-toolbar.ack-compact-md-toolbar .ActionBar-item-container{gap:0!important}',
@@ -14625,8 +14630,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     function countDiffLines(oldText, newText, options) {
-        const lines = Diff.diffLines(oldText, newText, options);
-        if (!lines) return null;
+        const lines = Diff.diffLines(oldText, newText, options)?.map(diffPart) || alignHistoryTokens(
+            Diff.lineDiff.tokenize(oldText, options), Diff.lineDiff.tokenize(newText, options),
+        );
         const countLines = (text) => {
             const normalized = String(text || '').replace(/\r\n/g, '\n');
             if (!normalized) return 0;
@@ -14637,8 +14643,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         let added = 0;
         let removed = 0;
         for (const part of lines) {
-            if (part.added) added += countLines(part.value);
-            else if (part.removed) removed += countLines(part.value);
+            if (part.type === 'add') added += countLines(part.text);
+            else if (part.type === 'del') removed += countLines(part.text);
         }
         return { added, removed };
     }
@@ -14892,21 +14898,85 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         });
     }
 
-    // A wholesale rewrite can make jsdiff spend seconds aligning unrelated
-    // words. History opens automatically, so bound each pass on the UI thread.
-    const HISTORY_DIFF_OPTIONS = { timeout: 40 };
+    // Bound Myers' search by edit distance, so machine speed and page load
+    // never decide whether a revision gets highlights.
+    const HISTORY_DIFF_OPTIONS = { maxEditLength: 128 };
+
+    // For extensive rewrites, pair occurrences of the same word and keep the
+    // longest increasing sequence of matches. This takes O(n log n) even
+    // for repetitive input. Keep whitespace with its neighboring words.
+    function alignHistoryTokens(before, after) {
+        // Keep repeated words in an inserted paragraph from taking matches
+        // away from the unchanged text on either side.
+        let start = 0, beforeEnd = before.length, afterEnd = after.length;
+        while (start < beforeEnd && before[start] === after[start]) start++;
+        while (beforeEnd > start && afterEnd > start && before[beforeEnd - 1] === after[afterEnd - 1]) {
+            beforeEnd--;
+            afterEnd--;
+        }
+        const positions = new Map();
+        for (let j = afterEnd - 1; j >= start; j--) {
+            const word = after[j];
+            if (!word.trim()) continue;
+            if (!positions.has(word)) positions.set(word, []);
+            positions.get(word).push(j);
+        }
+        const tails = [];
+        for (let i = start; i < beforeEnd; i++) {
+            const j = positions.get(before[i])?.pop();
+            if (j === undefined) continue;
+            let lo = 0, hi = tails.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (tails[mid].j < j) lo = mid + 1;
+                else hi = mid;
+            }
+            tails[lo] = { i, j, previous: tails[lo - 1] };
+        }
+        const matches = [{ i: before.length, j: after.length }];
+        for (let match = tails.at(-1); match; match = match.previous) matches.push(match);
+
+        const parts = [];
+        const append = (type, text) => {
+            if (!text) return;
+            if (parts.at(-1)?.type === type) parts.at(-1).text += text;
+            else parts.push({ type, text });
+        };
+        let oldStart = 0, newStart = 0;
+        for (const { i, j } of matches.reverse()) {
+            // Trim equal tokens on both sides of each changed stretch, including
+            // spaces, tabs and the original line endings.
+            while (oldStart < i && newStart < j && before[oldStart] === after[newStart]) {
+                append('same', before[oldStart++]);
+                newStart++;
+            }
+            let oldEnd = i, newEnd = j;
+            while (oldEnd > oldStart && newEnd > newStart && before[oldEnd - 1] === after[newEnd - 1]) {
+                oldEnd--;
+                newEnd--;
+            }
+            append('del', before.slice(oldStart, oldEnd).join(''));
+            append('add', after.slice(newStart, newEnd).join(''));
+            append('same', before.slice(oldEnd, i + 1).join(''));
+            oldStart = i + 1;
+            newStart = j + 1;
+        }
+        return parts;
+    }
+
+    function historyWordDiff(before, after) {
+        return wordDiff(before, after, HISTORY_DIFF_OPTIONS) || alignHistoryTokens(
+            Diff.wordsWithSpaceDiff.tokenize(before), Diff.wordsWithSpaceDiff.tokenize(after),
+        );
+    }
 
     // The edit-history viewer keeps GitHub's own dialog, header and close button.
-    function appendDiffView(dialog, original, corrected, diff, { readOnly, rejectDialog, historyScroll }) {
+    function appendDiffView(dialog, original, corrected, diff, { readOnly, rejectDialog, historyScroll, historyMenu }) {
         let ignoreWhitespace = !!GM_getValue('diff_dialog_ignore_whitespace', false);
         const options = historyScroll ? HISTORY_DIFF_OPTIONS : undefined;
-        const lineCounts = diff.length && countDiffLines(original, corrected, options);
+        const lineCounts = countDiffLines(original, corrected, options);
         const summary = document.createElement('div');
-        if (lineCounts) {
-            summary.innerHTML = `<span style="color:#3fb950;font-weight:600">+${lineCounts.added}</span> <span style="color:#f85149;font-weight:600">-${lineCounts.removed}</span>`;
-        } else if (!diff.length) {
-            summary.textContent = 'Large edit. Showing both versions without highlights.';
-        }
+        summary.innerHTML = `<span style="color:#3fb950;font-weight:600">+${lineCounts.added}</span> <span style="color:#f85149;font-weight:600">-${lineCounts.removed}</span>`;
         Object.assign(summary.style, {
             fontSize: '12px',
             margin: '-4px 0 12px 0',
@@ -14935,40 +15005,29 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         // Track revert state per diff entry
         const revertState = diff.map(() => false); // false = active (accept change), true = reverted
         let navIndex = -1;
-        let navPrevBtn = null;
-        let navNextBtn = null;
+        let navTargets = [];
 
-        function getDiffNavTargets() {
-            return [...contentEl.querySelectorAll('[data-ack-diff-nav-target="1"]')];
-        }
-
-        function clearDiffNavState() {
-            for (const el of getDiffNavTargets()) {
-                delete el.dataset.ackDiffNavActive;
-                el.style.boxShadow = '';
-            }
-        }
-
-        function markDiffNavTarget(el) {
+        function markDiffNavTarget(el, parts, i) {
+            // Order by edit, even when the two panes render in separate passes.
+            // A deletion and its immediate replacement are one stop.
+            const index = parts[i].type === 'add' && parts[i - 1]?.type === 'del' ? i - 1 : i;
+            (navTargets[index] ??= []).push(el);
             el.dataset.ackDiffNavTarget = '1';
             el.style.scrollMarginBlock = '35vh';
         }
 
-        function updateDiffNavButtons() {
-            const hasTargets = getDiffNavTargets().length > 0;
-            for (const btn of [navPrevBtn, navNextBtn]) {
-                if (!btn) continue;
-                btn.disabled = !hasTargets;
-                btn.style.opacity = hasTargets ? '1' : '0.45';
-                btn.style.cursor = hasTargets ? 'pointer' : 'default';
-            }
+        function updateNavCount() {
+            if (!historyScroll) return;
+            const total = navTargets.length;
+            navCount.textContent = navIndex < 0 ? `${total} change${total === 1 ? '' : 's'}` : `${navIndex + 1} / ${total}`;
         }
 
         function scrollTargetIntoDialog(target) {
             const targetRect = target.getBoundingClientRect();
             const scrollHost = historyScroll || dialog;
             const dialogRect = scrollHost.getBoundingClientRect();
-            const top = Math.max(0, scrollHost.scrollTop + targetRect.top - dialogRect.top - scrollHost.clientHeight / 2 + targetRect.height / 2);
+            const offset = Math.max(scrollHost.clientHeight / 4, (scrollHost.clientHeight - targetRect.height) / 2);
+            const top = Math.max(0, scrollHost.scrollTop + targetRect.top - dialogRect.top - offset);
             if (typeof scrollHost.scrollTo === 'function') {
                 scrollHost.scrollTo({ top, behavior: 'smooth' });
             } else if (typeof target.scrollIntoView === 'function') {
@@ -14979,20 +15038,31 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
 
         function scrollDiffNav(direction) {
-            const targets = getDiffNavTargets();
-            if (!targets.length) return false;
-            clearDiffNavState();
-            navIndex = navIndex < 0 ? (direction > 0 ? 0 : targets.length - 1) : (navIndex + direction + targets.length) % targets.length;
-            const target = targets[navIndex];
-            target.dataset.ackDiffNavActive = '1';
-            target.style.boxShadow = '0 0 0 2px #58a6ff';
-            scrollTargetIntoDialog(target);
+            const total = navTargets.length;
+            if (!total) return false;
+            for (const el of navTargets[navIndex] || []) {
+                delete el.dataset.ackDiffNavActive;
+                el.style.boxShadow = '';
+            }
+            navIndex = navIndex < 0 ? (direction > 0 ? 0 : total - 1) : (navIndex + direction + total) % total;
+            for (const el of navTargets[navIndex]) {
+                el.dataset.ackDiffNavActive = '1';
+                el.style.boxShadow = '0 0 0 2px #58a6ff';
+            }
+            updateNavCount();
+            scrollTargetIntoDialog(navTargets[navIndex][0]);
             return true;
         }
 
         function resetDiffNav() {
             navIndex = -1;
-            updateDiffNavButtons();
+            navTargets = navTargets.filter(Boolean);
+            updateNavCount();
+            for (const btn of [navPrevBtn, navNextBtn]) {
+                btn.disabled = !navTargets.length;
+                btn.style.opacity = navTargets.length ? '1' : '0.45';
+                btn.style.cursor = navTargets.length ? 'pointer' : 'default';
+            }
         }
 
         function lineAdvance(text) {
@@ -15095,7 +15165,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
 
         function renderWordView() {
-            contentEl.innerHTML = '';
+            const spans = [];
+            const fragment = document.createDocumentFragment();
             for (let i = 0; i < diff.length; i++) {
                 const d = diff[i];
                 const span = document.createElement('span');
@@ -15110,36 +15181,33 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         if (ignoreWhitespace && diffPartIsWhitespaceOnly(d)) return;
                         revertState[i] = !revertState[i];
                         renderSpan(span, d, i);
-                        refreshWordDiffNavTargets();
+                        refreshWordDiffNavTargets(spans);
                         // If all changes reverted, auto-close as reject
                         if (checkAllReverted()) {
                             rejectDialog();
                         }
                     });
                 }
-                contentEl.appendChild(span);
+                spans.push(span);
+                fragment.appendChild(span);
             }
-            refreshWordDiffNavTargets();
+            refreshWordDiffNavTargets(spans);
+            contentEl.replaceChildren(fragment);
         }
 
-        function refreshWordDiffNavTargets() {
+        function refreshWordDiffNavTargets(spans) {
+            navTargets = [];
             const markedLines = new Set();
-            const spans = [];
-            for (const span of contentEl.querySelectorAll('[data-ack-diff-index]')) {
-                spans[Number(span.dataset.ackDiffIndex)] ??= span;
-            }
             let line = 0;
             for (let i = 0; i < diff.length; i++) {
                 const d = diff[i];
                 const span = spans[i];
-                if (span) {
-                    delete span.dataset.ackDiffNavTarget;
-                    delete span.dataset.ackDiffNavActive;
-                    span.style.boxShadow = '';
-                }
-                if (span && d.type !== 'same' && !revertState[i] &&
-                    !(ignoreWhitespace && diffPartIsWhitespaceOnly(d)) && !markedLines.has(line)) {
-                    markDiffNavTarget(span);
+                delete span.dataset.ackDiffNavTarget;
+                delete span.dataset.ackDiffNavActive;
+                span.style.boxShadow = '';
+                if (d.type !== 'same' && !revertState[i] &&
+                    !(ignoreWhitespace && diffPartIsWhitespaceOnly(d)) && (historyScroll || !markedLines.has(line))) {
+                    markDiffNavTarget(span, diff, i);
                     markedLines.add(line);
                 }
                 line += lineAdvance(d.text);
@@ -15147,8 +15215,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             resetDiffNav();
         }
 
+        let historySideDiff;
         function renderSideBySideView() {
-            contentEl.innerHTML = '';
+            navTargets = [];
             const grid = document.createElement('div');
             grid.className = 'ack-diff-side-by-side';
             Object.assign(grid.style, {
@@ -15157,7 +15226,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 gap: '10px',
                 whiteSpace: 'normal',
             });
-            const currentDiff = diff.length ? sideBySideDiff(original, buildText(), options) || diff : [];
+            const currentDiff = historySideDiff || sideBySideDiff(original, buildText(), options) || diff;
+            if (historyScroll) historySideDiff = currentDiff;
             const panes = [
                 { label: 'Before', side: 'before', className: 'ack-diff-side-before' },
                 { label: 'After', side: 'after', className: 'ack-diff-side-after' },
@@ -15174,7 +15244,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 });
                 const pre = document.createElement('pre');
                 pre.className = pane.className;
-                if (!diff.length) pre.textContent = pane.side === 'before' ? original : corrected;
                 Object.assign(pre.style, {
                     background: '#0d1117',
                     border: '1px solid #30363d',
@@ -15203,16 +15272,16 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         !(ignoreWhitespace && diffPartIsWhitespaceOnly(d))) {
                         span.dataset.ackDiffChange = 'del';
                         Object.assign(span.style, { background: '#3d1f1f', color: '#f85149' });
-                        if (!markedLines.has(line)) {
-                            markDiffNavTarget(span);
+                        if (historyScroll || !markedLines.has(line)) {
+                            markDiffNavTarget(span, currentDiff, i);
                             markedLines.add(line);
                         }
                     } else if (pane.side === 'after' && d.type === 'add' &&
                         !(ignoreWhitespace && diffPartIsWhitespaceOnly(d))) {
                         span.dataset.ackDiffChange = 'add';
                         Object.assign(span.style, { background: '#1a3a1a', color: '#3fb950' });
-                        if (currentDiff[i - 1]?.type !== 'del' && !markedLines.has(line)) {
-                            markDiffNavTarget(span);
+                        if (historyScroll || (currentDiff[i - 1]?.type !== 'del' && !markedLines.has(line))) {
+                            markDiffNavTarget(span, currentDiff, i);
                             markedLines.add(line);
                         }
                     }
@@ -15223,7 +15292,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 wrap.appendChild(pre);
                 grid.appendChild(wrap);
             }
-            contentEl.appendChild(grid);
+            contentEl.replaceChildren(grid);
+            resetDiffNav();
         }
 
         const modes = [
@@ -15234,9 +15304,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             },
             { key: 'side', label: 'Before/After', title: 'Read both versions side by side with changed text colored' },
         ];
-        if (!diff.length) modes.shift();
         if (historyScroll) modes.push({ key: 'github', label: 'GitHub', title: 'Show the original GitHub diff' });
-        let activeMode = modes[0].key;
+        let activeMode = historyMenu?.mode || modes[0].key;
         const modeButtons = new Map();
 
         function renderActiveMode() {
@@ -15244,16 +15313,16 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 const native = activeMode === 'github';
                 dialog.classList.toggle('ack-show-native', native);
                 contentEl.hidden = native;
-                whitespaceLabel.hidden = navGroup.hidden = native || !diff.length;
+                whitespaceLabel.hidden = navGroup.hidden = native;
                 if (native) return;
             }
             if (activeMode === 'word') renderWordView();
             else renderSideBySideView();
-            resetDiffNav();
         }
 
         function setMode(mode) {
             activeMode = mode;
+            if (historyMenu) historyMenu.mode = mode;
             for (const [key, btn] of modeButtons) {
                 const active = key === mode;
                 btn.dataset.active = active ? '1' : '0';
@@ -15303,7 +15372,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         modeRow.appendChild(whitespaceLabel);
         const navGroup = document.createElement('div');
         navGroup.className = 'ack-diff-nav-group';
-        Object.assign(navGroup.style, { display: 'flex', gap: '6px', marginLeft: 'auto' });
+        Object.assign(navGroup.style, { display: 'flex', gap: '6px', alignItems: 'center', marginLeft: 'auto' });
         const makeNavButton = (label, title, direction, className) => {
             const btn = document.createElement('button');
             btn.type = 'button';
@@ -15322,9 +15391,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             btn.addEventListener('click', () => scrollDiffNav(direction));
             return btn;
         };
-        navPrevBtn = makeNavButton('↑ Diff', 'Previous changed section (Cmd/Ctrl+Up)', -1, 'ack-diff-nav-prev');
-        navNextBtn = makeNavButton('↓ Diff', 'Next changed section (Cmd/Ctrl+Down)', 1, 'ack-diff-nav-next');
+        const navPrevBtn = makeNavButton('↑ Diff', 'Previous change (Cmd/Ctrl+Up)', -1, 'ack-diff-nav-prev');
+        const navNextBtn = makeNavButton('↓ Diff', 'Next change (Cmd/Ctrl+Down)', 1, 'ack-diff-nav-next');
+        const navCount = document.createElement('span');
+        navCount.className = 'ack-diff-nav-count';
+        navCount.setAttribute('role', 'status');
+        navCount.style.cssText = 'font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:center;min-width:10ch';
         navGroup.appendChild(navPrevBtn);
+        if (historyScroll) navGroup.appendChild(navCount);
         navGroup.appendChild(navNextBtn);
         modeRow.appendChild(navGroup);
         dialog.appendChild(modeRow);
@@ -15339,17 +15413,72 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     const EDIT_HISTORY_SCROLL = '[class*="editHistoryContentScrollable"]';
     const EDIT_HISTORY_DIFF = `${EDIT_HISTORY_SCROLL} [class*="contentViewerContainer"] > div[class*="diffContainer"]`;
     const editHistoryNavigation = new WeakMap();
+    const editHistoryMenus = new WeakMap();
+
+    // Both the menu and the dialog are React portals. They share the same
+    // Edited control in the component tree even when several posts are open.
+    function editHistoryReact(element) {
+        try {
+            const node = Array.from(pageWindow.document.getElementsByClassName(element.classList[0]))
+                .find((el) => el.isSameNode(element));
+            const host = node?.wrappedJSObject || node;
+            if (!host) return {};
+            const keys = Object.keys(host);
+            const props = host[keys.find((name) => name.startsWith('__reactProps$'))];
+            let fiber = host[keys.find((name) => name.startsWith('__reactFiber$'))];
+            if (props && fiber?.alternate?.memoizedProps === props) fiber = fiber.alternate;
+            const children = props?.children;
+            return { children, fiber, revisionId: children?.[0]?.props?.userContentEditId };
+        } catch (_) {
+            return {};
+        }
+    }
+
+    function editHistoryOwner(fiber) {
+        for (; fiber; fiber = fiber.return) {
+            const el = fiber.stateNode;
+            if (el?.nodeType === 1 && el.matches('[class*="editHistoryContainer"]')) return el;
+        }
+        return null;
+    }
+
+    // Remember only the revision IDs and the native selection setter while
+    // GitHub's menu is still mounted. Never replay menu or dialog clicks.
+    function rememberEditHistoryMenu(event) {
+        if (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') return;
+        const list = event.target?.closest?.('[class*="scrollableEditHistoryList"]');
+        if (!list) return;
+        const { fiber } = editHistoryReact(list);
+        const owner = editHistoryOwner(fiber);
+        if (!owner) return;
+        editHistoryMenus.delete(owner);
+        let ids;
+        for (let f = fiber; f; f = f.return) {
+            const props = f.memoizedProps;
+            const group = props?.children?.props?.children;
+            if (Array.isArray(group) && props.className?.includes('scrollableEditHistoryList')) {
+                ids = group.flat().filter((item) => item?.props?.['data-telemetry-action'] === 'comments.edit_history.view_edit')
+                    .map((item) => item.key);
+            }
+            if (ids?.length > 1 && typeof props?.setSelectedId === 'function' && props.editHistoryId) {
+                if (ids.every((id) => typeof id === 'string' && id) && new Set(ids).size === ids.length) {
+                    editHistoryMenus.set(owner, { ids: ids.reverse(), select: props.setSelectedId });
+                }
+                return;
+            }
+        }
+    }
+
+    if (!onX) {
+        document.addEventListener('click', rememberEditHistoryMenu, true);
+        document.addEventListener('keydown', rememberEditHistoryMenu, true);
+    }
 
     function readEditHistoryVersions(container) {
         // The rendered words lose tabs, indentation and blank lines. Read the
         // current viewer's two Markdown strings when React exposes them.
-        const viewer = container.parentElement;
         try {
-            const node = Array.from(pageWindow.document.getElementsByClassName(viewer.classList[0]))
-                .find((el) => el.isSameNode(viewer));
-            const host = node?.wrappedJSObject || node;
-            const key = host && Object.keys(host).find((name) => name.startsWith('__reactProps$'));
-            const children = key && host[key]?.children;
+            const { children } = editHistoryReact(container.parentElement);
             for (const child of Array.isArray(children) ? children : [children]) {
                 const props = child?.props;
                 if (!props || !('before' in props && 'after' in props)) continue;
@@ -15388,17 +15517,70 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     function onEditHistoryKeydown(event) {
         if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
-        const direction = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
-        if (!direction) return;
-        const panel = event.currentTarget.querySelector('.ack-history-diff:not(.ack-show-native)');
-        const navigate = editHistoryNavigation.get(panel?.parentElement);
-        if (!navigate?.(direction)) return;
+        const revision = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
+        if (!revision && event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+        const direction = event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 1;
+        const dialog = event.currentTarget;
+        const scroll = dialog.matches(EDIT_HISTORY_SCROLL) ? dialog : dialog.querySelector(EDIT_HISTORY_SCROLL);
+        const state = editHistoryNavigation.get(scroll);
+        if (revision) {
+            if (!state?.changeEdit) return;
+            state.changeEdit(direction);
+        } else {
+            if (!scroll?.querySelector('.ack-history-diff:not(.ack-show-native)') || !state?.scrollDiffNav?.(direction)) return;
+        }
         event.preventDefault();
         event.stopPropagation();
     }
 
-    function renderEditHistoryDiff(container, historyScroll) {
-        editHistoryNavigation.set(container, null);
+    function addEditHistoryNavigation(scroll, state) {
+        const { revisionId, fiber } = editHistoryReact(scroll);
+        const owner = editHistoryOwner(fiber);
+        const menu = editHistoryMenus.get(owner);
+        state.id = revisionId;
+        const index = menu?.ids.indexOf(revisionId) ?? -1;
+        const header = scroll.querySelector('[class*="EditHistoryDialogHeaderContainer"]');
+        let nav = scroll.querySelector('.ack-history-nav');
+        if (index < 0 || !header) {
+            nav?.remove();
+            return;
+        }
+        state.changeEdit = (direction) => {
+            const next = menu.ids[index + direction];
+            if (!next || !scroll.isConnected || !owner.isConnected || editHistoryMenus.get(owner) !== menu) return;
+            if (editHistoryReact(scroll).revisionId !== revisionId) return;
+            menu.select(next);
+        };
+        if (!nav) {
+            nav = document.createElement('div');
+            nav.className = 'ack-history-nav';
+            const makeButton = (label, key, direction) => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.textContent = label;
+                button.title = `${label} (Cmd/Ctrl+${key})`;
+                button.addEventListener('click', () => editHistoryNavigation.get(scroll)?.changeEdit?.(direction));
+                return button;
+            };
+            const count = document.createElement('span');
+            count.setAttribute('role', 'status');
+            nav.append(makeButton('← Previous edit', 'Left', -1), count, makeButton('Next edit →', 'Right', 1));
+            header.appendChild(nav);
+        }
+        nav.firstElementChild.disabled = index === 0;
+        nav.lastElementChild.disabled = index === menu.ids.length - 1;
+        nav.querySelector('span').textContent = `${index + 1} / ${menu.ids.length}`;
+        return menu;
+    }
+
+    function renderEditHistoryDiff(historyScroll) {
+        const previous = editHistoryNavigation.get(historyScroll);
+        const state = {};
+        editHistoryNavigation.set(historyScroll, state);
+        const historyMenu = addEditHistoryNavigation(historyScroll, state);
+        if (previous && previous.id !== state.id) historyScroll.scrollTop = 0;
+        const container = historyScroll.querySelector(EDIT_HISTORY_DIFF);
+        if (!container) return;
         container.querySelector(':scope > .ack-history-diff')?.remove();
         const versions = readEditHistoryVersions(container);
         if (!versions || versions.before === versions.after) return;
@@ -15407,27 +15589,34 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         panel.className = 'ack-history-diff';
         panel.setAttribute('role', 'group');
         panel.setAttribute('aria-label', 'Edit comparison');
-        const diff = wordDiff(before, after, HISTORY_DIFF_OPTIONS) || [];
-        const { scrollDiffNav } = appendDiffView(panel, before, after, diff, { readOnly: true, historyScroll });
-        editHistoryNavigation.set(container, scrollDiffNav);
+        const diff = historyWordDiff(before, after);
+        const { scrollDiffNav } = appendDiffView(panel, before, after, diff, { readOnly: true, historyScroll, historyMenu });
+        state.scrollDiffNav = scrollDiffNav;
         if (versions.rendered) panel.title = 'Compared GitHub’s displayed text. Original spacing may be unavailable.';
         container.prepend(panel);
     }
 
     function addEditHistoryDiff(root = document) {
-        for (const container of qsa(root, EDIT_HISTORY_DIFF)) {
-            if (editHistoryNavigation.has(container)) continue;
-            const historyScroll = container.closest(EDIT_HISTORY_SCROLL);
+        for (const historyScroll of qsa(root, EDIT_HISTORY_SCROLL)) {
+            if (editHistoryNavigation.has(historyScroll)) continue;
             const dialog = historyScroll.closest('dialog, [role="dialog"]') || historyScroll;
             dialog.addEventListener('keydown', onEditHistoryKeydown, true);
-            // React can reuse the same container for a new revision. Watch
-            // only its native rows and ignore our own rendering and controls.
+            // React reuses this dialog across selections, including revisions
+            // with a deleted-content notice in place of the diff.
             new MutationObserver((records) => {
-                if (container.isConnected && records.some(mutationChangesGitHubContent)) {
-                    renderEditHistoryDiff(container, historyScroll);
+                if (!historyScroll.isConnected) return;
+                let native = false;
+                const changed = records.some((record) => {
+                    if (!mutationChangesGitHubContent(record)) return false;
+                    native = true;
+                    const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+                    return target === historyScroll || target?.closest('[class*="contentViewerContainer"]');
+                });
+                if (changed || (native && editHistoryReact(historyScroll).revisionId !== editHistoryNavigation.get(historyScroll)?.id)) {
+                    renderEditHistoryDiff(historyScroll);
                 }
-            }).observe(container, { subtree: true, childList: true, characterData: true, attributeFilter: ['class'] });
-            renderEditHistoryDiff(container, historyScroll);
+            }).observe(historyScroll, { subtree: true, childList: true, characterData: true, attributeFilter: ['class'] });
+            renderEditHistoryDiff(historyScroll);
         }
     }
 
@@ -22347,7 +22536,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     const FAST_EDITOR_AFFORDANCE_SELECTOR =
-        `${EDIT_HISTORY_DIFF}, ${EDIT_FORM_SELECTOR}, .is-comment-editing, .edit-comment-hide, ` +
+        `${EDIT_HISTORY_SCROLL}, ${EDIT_FORM_SELECTOR}, .is-comment-editing, .edit-comment-hide, ` +
         '[data-testid="markdown-editor"], [class*="MarkdownEditor-module__container"], ' +
         'markdown-toolbar, .toolbar-commenting, .js-previewable-comment-form md-header, ' +
         `${REACT_EDITOR_TOOLBAR_SELECTOR}, textarea`;
@@ -32763,7 +32952,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 `#${BUTTON_CONTAINER_ID}, #${ACK_PANEL_ID}, #${QUEUE_PANEL_ID}, #acktopus-analysis, ` +
                     '#ack-commit-nav, .ack-quick-actions, .ack-details-btn, .ack-toolbar-item, .ack-start-review-btn, .ack-submit-review-wrap, .ack-pr-size, .ack-jev-pr-list-toggle, .ack-jev-pr-list-refresh, ' +
                     '.ack-reactor-avatars, .ack-pr-title-proofread, .ack-commit-explain, .ack-commit-proofread, .ack-commit-badge, .ack-edit-diff-marker, .ack-toolbar-proofread, .ack-toolbar-suggest-reply, .ack-toolbar-actions, .ack-react-toolbar-actions, .ack-config-overlay, .ack-jev-badges, ' +
-                    '.ack-commit-explain-panel, .ack-explain-panel, .ack-expected-reply-panel, .ack-pgp-badge, .ack-changes-link, .ack-history-diff, ' +
+                    '.ack-commit-explain-panel, .ack-explain-panel, .ack-expected-reply-panel, .ack-pgp-badge, .ack-changes-link, .ack-history-diff, .ack-history-nav, ' +
                     `#${DIFF_SELECTION_TOOLBAR_ID}`,
             )
             .forEach((el) => el.remove());
@@ -40092,32 +40281,152 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         }
     });
 
-    ackTest('edit history keeps both full texts when jsdiff stops aligning a large rewrite', () => {
+    ackTest('edit history highlights rewrites in Words and Before/After even past the alignment budget', () => {
         const { dialog, container, viewer } = editHistoryFixture('');
-        const saved = { wordDiff, sideBySideDiff };
-        const before = 'Old text\n\n    x < y';
-        const after = 'Replacement\n\n\t<details>Text</details>';
+        const words = (label) => Array.from({ length: 280 }, (_, i) => label + i).join(' ');
+        const common = '\r\n\tKeep this paragraph intact.\n\n';
+        const before = 'Intro: ' + words('old') + common + '    x < y';
+        const after = 'Intro: ' + words('new') + common + '\t<details>Text</details>';
         viewer.__reactProps$fixture = { children: { props: { before, after } } };
-        const texts = () => [...container.querySelectorAll('pre')].map((el) => el.textContent);
         try {
-            sideBySideDiff = (_before, _after, options) => {
-                ackAssert(options?.timeout > 0, 'limits the character pass');
-                return undefined;
-            };
+            const parts = historyWordDiff(before, after);
+            ackAssert(parts.some((d) => d.type === 'same' && d.text.includes('Keep this paragraph intact.')),
+                'the unchanged middle is still plain');
+            ackEq(parts.filter((d) => d.type !== 'add').map((d) => d.text).join(''), before);
+            ackEq(parts.filter((d) => d.type !== 'del').map((d) => d.text).join(''), after);
             addEditHistoryDiff(dialog);
+            ackEq(container.querySelector('[data-ack-diff-mode="word"]').getAttribute('aria-pressed'), 'true');
+            ackAssert(container.querySelector('[data-ack-diff-nav-target]'), 'Words can navigate the changes');
+            ackAssert(!container.querySelector('.ack-diff-ignore-whitespace').hidden, 'whitespace control remains available');
             container.querySelector('[data-ack-diff-mode="side"]').click();
-            ackDeepEq(texts(), [before, after], 'word highlighting still has both versions');
-            ackAssert(container.querySelector('[data-ack-diff-change]'), 'uses the word diff for highlighting');
-            wordDiff = (_before, _after, options) => {
-                ackAssert(options?.timeout > 0, 'limits the word pass');
-                return undefined;
-            };
-            renderEditHistoryDiff(container, viewer.parentElement);
-            ackDeepEq(texts(), [before, after], 'without a word diff, shows both versions in full');
-            ackEq(container.querySelector('[data-ack-diff-mode="word"], [data-ack-diff-change], details'), null,
-                'no misleading highlights or interpreted markup');
+            ackDeepEq([...container.querySelectorAll('pre')].map((el) => el.textContent), [before, after]);
+            ackAssert(container.querySelector('[data-ack-diff-change="del"]').textContent.includes('old0'), 'old words highlighted');
+            ackAssert(container.querySelector('[data-ack-diff-change="add"]').textContent.includes('new0'), 'new words highlighted');
+            ackEq(container.querySelector('details'), null, 'Markdown is literal');
         } finally {
-            ({ wordDiff, sideBySideDiff } = saved);
+            dialog.remove();
+        }
+    });
+
+    ackTest('edit history distinguishes a long pasted paragraph from changes in repeated text', () => {
+        const original = 'The code verifies the input and writes the result.\r\n'.repeat(75);
+        const expanded = original.slice(0, 1753) + '\nMore context:\n' + original;
+        const insertion = historyWordDiff(original, expanded);
+        const deletion = historyWordDiff(expanded, original);
+        ackAssert(insertion.some((d) => d.type === 'add') && !insertion.some((d) => d.type === 'del'), 'only inserted text');
+        ackAssert(deletion.some((d) => d.type === 'del') && !deletion.some((d) => d.type === 'add'), 'only deleted text');
+        const reworded = original.replaceAll('verifies', 'checks');
+        const parts = historyWordDiff(original, reworded);
+        ackEq(parts.filter((d) => d.type === 'del' && d.text === 'verifies').length, 75);
+        ackEq(parts.filter((d) => d.type === 'add' && d.text === 'checks').length, 75);
+        ackDeepEq(countDiffLines(original, reworded, HISTORY_DIFF_OPTIONS), { added: 75, removed: 75 });
+    });
+
+    ackTest('edit history follows the selected post across revisions, including an unavailable one', async () => {
+        const { dialog, viewer } = editHistoryFixture('');
+        const scroll = viewer.parentElement;
+        const header = dialog.querySelector('header');
+        header.className = 'EditHistoryDialogHeaderContainer__test';
+        const owner = document.createElement('div');
+        owner.className = 'editHistoryContainer__test';
+        const list = document.createElement('div');
+        list.className = 'scrollableEditHistoryList__test';
+        document.body.append(owner, list);
+        const selected = [];
+        const show = (id) => {
+            scroll.__reactProps$test = { children: [{ props: { userContentEditId: id } }] };
+            viewer.__reactProps$test = { children: [{ props: { before: 'old', after: id } }] };
+            if (id === 'unavailable') {
+                viewer.textContent = 'Deleted';
+                return;
+            }
+            viewer.innerHTML = '<div class="diffContainer__fixture"><div></div></div>';
+        };
+        const ids = ['latest', 'middle', 'unavailable', 'first'];
+        const entries = ids.map((key) => ({ key, props: { 'data-telemetry-action': 'comments.edit_history.view_edit' } }));
+        const menuProps = {
+            editHistoryId: 'comment',
+            setSelectedId: (id) => { selected.push(id); show(id); },
+        };
+        const parent = { stateNode: owner };
+        list.__reactFiber$test = {
+            memoizedProps: { className: list.className, children: { props: { children: [null, entries] } } },
+            return: { memoizedProps: menuProps, return: parent },
+        };
+        scroll.__reactFiber$test = { return: parent };
+        const shortcut = (key) => dialog.dispatchEvent(new KeyboardEvent('keydown', {
+            key, metaKey: true, bubbles: true, cancelable: true,
+        }));
+        try {
+            list.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+            list.remove();
+            show('middle');
+            addEditHistoryDiff(dialog);
+            const nav = header.querySelector('.ack-history-nav');
+            ackEq(nav.querySelector('span').textContent, '3 / 4', 'oldest is first');
+            ackEq(selected.length, 0, 'no preload');
+            dialog.querySelector('[data-ack-diff-mode="side"]').click();
+            nav.lastElementChild.click();
+            await Promise.resolve();
+            ackEq(dialog.querySelector('.ack-diff-side-after').textContent, 'latest', 'view kept on next edit');
+            ackAssert(nav.lastElementChild.disabled, 'no newer edit');
+            shortcut('ArrowRight');
+            ackDeepEq(selected, ['latest'], 'newest boundary');
+            shortcut('ArrowLeft');
+            await Promise.resolve();
+            nav.firstElementChild.click();
+            await Promise.resolve();
+            ackEq(viewer.textContent, 'Deleted', 'native unavailable notice left alone');
+            nav.firstElementChild.click();
+            await Promise.resolve();
+            ackEq(dialog.querySelector('.ack-diff-side-after').textContent, 'first');
+            ackAssert(nav.firstElementChild.disabled, 'no older edit');
+            ackDeepEq(selected, ['latest', 'middle', 'unavailable', 'first']);
+            show('unknown');
+            await Promise.resolve();
+            ackEq(header.querySelector('.ack-history-nav'), null, 'unrecognized revision has no stale navigation');
+            ackAssert(shortcut('ArrowLeft'), 'no shortcut on unrelated revisions');
+            show('middle');
+            scroll.__reactFiber$test = { return: { stateNode: owner.cloneNode() } };
+            await Promise.resolve();
+            ackEq(header.querySelector('.ack-history-nav'), null, 'another post cannot reuse this menu');
+        } finally {
+            dialog.remove();
+            owner.remove();
+            list.remove();
+        }
+    });
+
+    ackTest('edit history visits each change in text order including same-line changes in both panes', () => {
+        const { dialog, container, viewer } = editHistoryFixture('');
+        const before = 'one alpha two beta three gamma';
+        const after = 'ONE alpha two BETA three GAMMA';
+        viewer.__reactProps$fixture = { children: { props: { before, after } } };
+        const click = (selector) => container.querySelector(selector).click();
+        const active = () => [...container.querySelectorAll('[data-ack-diff-nav-active]')].map((el) => el.textContent);
+        try {
+            addEditHistoryDiff(dialog);
+            for (const mode of ['word', 'side']) {
+                click(`[data-ack-diff-mode="${mode}"]`);
+                const count = container.querySelector('.ack-diff-nav-count');
+                ackEq(count.textContent, '3 changes');
+                click('.ack-diff-nav-prev');
+                ackEq(count.textContent, '3 / 3');
+                ackDeepEq(active(), ['gamma', 'GAMMA']);
+                click('.ack-diff-nav-next');
+                ackDeepEq(active(), ['one', 'ONE'], 'wraps around');
+                click('.ack-diff-nav-next');
+                ackDeepEq(active(), ['beta', 'BETA']);
+                ackEq(count.textContent, '2 / 3');
+            }
+            viewer.__reactProps$fixture.children.props = { before: 'A B C D', after: 'A X B C' };
+            renderEditHistoryDiff(viewer.parentElement);
+            click('[data-ack-diff-mode="side"]');
+            click('.ack-diff-nav-next');
+            ackEq(active()[0].trim(), 'X', 'earlier insertion precedes later deletion');
+            click('.ack-diff-nav-next');
+            ackEq(active()[0].trim(), 'D');
+        } finally {
             dialog.remove();
         }
     });
