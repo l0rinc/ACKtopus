@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.330
+// @version      1.331
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -97,6 +97,11 @@
         '.ack-tip { text-decoration: underline dotted #58a6ff; text-underline-offset: 2px; cursor: help; }',
         '.ack-description-actions > button{min-width:28px;min-height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px}',
         '.ack-description-actions > button:hover{background-color:var(--button-invisible-bgColor-hover,#818b981f)!important}',
+        // Keep the original revision mounted for GitHub's own view and React updates.
+        '.ack-history-diff{background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:8px;padding:16px;line-height:1.6}',
+        '.ack-history-diff:not(.ack-show-native) ~ *{display:none!important}',
+        '.ack-history-diff [hidden]{display:none!important}',
+        '.ack-history-diff.ack-show-native{margin-bottom:12px;padding-bottom:4px}',
         // Compact markdown ActionBar (GitHub toolbar buttons are too wide for our extra tools)
         'markdown-toolbar.ack-compact-md-toolbar .ActionBar{justify-content:flex-start!important;column-gap:0!important}',
         'markdown-toolbar.ack-compact-md-toolbar .ActionBar-item-container{gap:0!important}',
@@ -14514,19 +14519,16 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     // --- Proofread ---
 
-    function wordDiff(oldText, newText) {
-        // Uses jsdiff's Myers O(ND) algorithm (linear in edits, not O(N*M))
-        return Diff.diffWordsWithSpace(oldText, newText).map((d) => ({
-            type: d.added ? 'add' : d.removed ? 'del' : 'same',
-            text: d.value,
-        }));
+    function diffPart(part) {
+        return { type: part.added ? 'add' : part.removed ? 'del' : 'same', text: part.value };
     }
 
-    function sideBySideDiff(oldText, newText) {
-        return Diff.diffChars(String(oldText || ''), String(newText || '')).map((d) => ({
-            type: d.added ? 'add' : d.removed ? 'del' : 'same',
-            text: d.value,
-        }));
+    function wordDiff(oldText, newText, options) {
+        return Diff.diffWordsWithSpace(oldText, newText, options)?.map(diffPart);
+    }
+
+    function sideBySideDiff(oldText, newText, options) {
+        return Diff.diffChars(String(oldText || ''), String(newText || ''), options)?.map(diffPart);
     }
 
     function diffPartIsWhitespaceOnly(part) {
@@ -14622,7 +14624,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         return { text, conflicts: suggestionEdits.length - applicable.length };
     }
 
-    function countDiffLines(oldText, newText) {
+    function countDiffLines(oldText, newText, options) {
+        const lines = Diff.diffLines(oldText, newText, options);
+        if (!lines) return null;
         const countLines = (text) => {
             const normalized = String(text || '').replace(/\r\n/g, '\n');
             if (!normalized) return 0;
@@ -14632,7 +14636,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         };
         let added = 0;
         let removed = 0;
-        for (const part of Diff.diffLines(oldText, newText)) {
+        for (const part of lines) {
             if (part.added) added += countLines(part.value);
             else if (part.removed) removed += countLines(part.value);
         }
@@ -14691,10 +14695,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     function showDiffDialog(original, corrected, opts = {}) {
         const readOnly = !!opts.readOnly;
         const diff = wordDiff(original, corrected);
-        let ignoreWhitespace = !!GM_getValue('diff_dialog_ignore_whitespace', false);
         const hasChanges = diff.some((d) => d.type !== 'same');
         if (!hasChanges) return Promise.resolve({ action: 'unchanged', text: corrected });
-        const lineCounts = countDiffLines(original, corrected);
 
         return new Promise((resolve) => {
             const mount = opts.mount && document.body.contains(opts.mount) ? opts.mount : document.body;
@@ -14745,45 +14747,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             Object.assign(heading.style, { fontWeight: '600', fontSize: '14px', marginBottom: '12px' });
             dialog.appendChild(heading);
 
-            const summary = document.createElement('div');
-            summary.innerHTML = `<span style="color:#3fb950;font-weight:600">+${lineCounts.added}</span> <span style="color:#f85149;font-weight:600">-${lineCounts.removed}</span>`;
-            Object.assign(summary.style, {
-                fontSize: '12px',
-                margin: '-4px 0 12px 0',
-                fontFamily: 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace',
-            });
-            dialog.appendChild(summary);
-
-            const modeRow = document.createElement('div');
-            modeRow.className = 'ack-diff-mode-row';
-            Object.assign(modeRow.style, {
-                display: 'flex',
-                flexWrap: 'wrap',
-                gap: '6px',
-                margin: '0 0 12px 0',
-            });
-
-            const contentEl = document.createElement('div');
-            contentEl.className = 'ack-diff-view';
-            Object.assign(contentEl.style, {
-                fontFamily: 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace',
-                whiteSpace: 'pre-wrap',
-                fontSize: '12px',
-            });
-
-            // Track revert state per diff entry
-            const revertState = diff.map(() => false); // false = active (accept change), true = reverted
-            let navIndex = -1;
-            let navPrevBtn = null;
-            let navNextBtn = null;
-
             const focusDialogAtTop = () => {
                 dialog.scrollTop = 0;
                 focusElement(dialog, { preventScroll: true });
                 restorePageScroll();
                 ackRaf(() => {
                     if (!overlay.isConnected) return;
-                    if (navIndex < 0) dialog.scrollTop = 0;
+                    if (!hasNavigated()) dialog.scrollTop = 0;
                     restorePageScroll();
                 });
             };
@@ -14807,6 +14777,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             dialogLifetime.onAbort(() => {
                 if (!settled && !_ackTesting) rejectDialog();
             });
+            const { buildText, scrollDiffNav, hasNavigated } = appendDiffView(dialog, original, corrected, diff, {
+                readOnly, rejectDialog,
+            });
             const onDialogKeydown = (e) => {
                 if (!overlay.isConnected) return;
                 const isSubmit = !readOnly && e.key === 'Enter' && (e.metaKey || e.ctrlKey);
@@ -14823,382 +14796,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 else if (isPrevDiff) scrollDiffNav(-1);
             };
             window.addEventListener('keydown', onDialogKeydown, true);
-
-            function getDiffNavTargets() {
-                return [...contentEl.querySelectorAll('[data-ack-diff-nav-target="1"]')];
-            }
-
-            function clearDiffNavState() {
-                for (const el of getDiffNavTargets()) {
-                    delete el.dataset.ackDiffNavActive;
-                    el.style.boxShadow = '';
-                }
-            }
-
-            function markDiffNavTarget(el) {
-                el.dataset.ackDiffNavTarget = '1';
-                el.style.scrollMarginBlock = '35vh';
-            }
-
-            function updateDiffNavButtons() {
-                const hasTargets = getDiffNavTargets().length > 0;
-                for (const btn of [navPrevBtn, navNextBtn]) {
-                    if (!btn) continue;
-                    btn.disabled = !hasTargets;
-                    btn.style.opacity = hasTargets ? '1' : '0.45';
-                    btn.style.cursor = hasTargets ? 'pointer' : 'default';
-                }
-            }
-
-            function scrollTargetIntoDialog(target) {
-                const targetRect = target.getBoundingClientRect();
-                const dialogRect = dialog.getBoundingClientRect();
-                const top = Math.max(0, dialog.scrollTop + targetRect.top - dialogRect.top - dialog.clientHeight / 2 + targetRect.height / 2);
-                if (typeof dialog.scrollTo === 'function') {
-                    dialog.scrollTo({ top, behavior: 'smooth' });
-                } else if (typeof target.scrollIntoView === 'function') {
-                    target.scrollIntoView({ block: 'center', inline: 'nearest' });
-                } else {
-                    dialog.scrollTop = top;
-                }
-            }
-
-            function scrollDiffNav(direction) {
-                const targets = getDiffNavTargets();
-                if (!targets.length) return;
-                clearDiffNavState();
-                navIndex = navIndex < 0 ? (direction > 0 ? 0 : targets.length - 1) : (navIndex + direction + targets.length) % targets.length;
-                const target = targets[navIndex];
-                target.dataset.ackDiffNavActive = '1';
-                target.style.boxShadow = '0 0 0 2px #58a6ff';
-                scrollTargetIntoDialog(target);
-            }
-
-            function resetDiffNav() {
-                navIndex = -1;
-                updateDiffNavButtons();
-            }
-
-            function lineAdvance(text) {
-                return (String(text || '').match(/\n/g) || []).length;
-            }
-
-            // Build modified text from current revert state
-            function buildText() {
-                const parts = [];
-                for (let i = 0; i < diff.length; i++) {
-                    const d = diff[i];
-                    if (d.type === 'same') {
-                        parts.push(d.text);
-                        continue;
-                    }
-                    if (d.type === 'del') {
-                        // Include deleted text only if reverted (user wants to keep it)
-                        if (revertState[i]) parts.push(d.text);
-                    } else {
-                        // add
-                        // Include added text only if NOT reverted (user accepts the addition)
-                        if (!revertState[i]) parts.push(d.text);
-                    }
-                }
-                return parts.join('');
-            }
-
-            function renderSpan(span, d, idx) {
-                delete span.dataset.ackDiffWhitespaceIgnored;
-                Object.assign(span.style, {
-                    background: '', color: '', textDecoration: '', opacity: '', display: '',
-                });
-                if (ignoreWhitespace && diffPartIsWhitespaceOnly(d)) {
-                    span.dataset.ackDiffWhitespaceIgnored = '1';
-                    // Render the spacing that Accept will return after any
-                    // earlier per-change reverts, without a diff mark.
-                    span.textContent = d.type === 'del'
-                        ? revertState[idx] ? d.text : ''
-                        : revertState[idx] ? '' : d.text;
-                    span.style.cursor = 'default';
-                    span.title = 'Whitespace-only difference hidden';
-                    return;
-                }
-                if (d.type === 'same') {
-                    span.textContent = d.text;
-                    span.style.cursor = 'default';
-                    return;
-                }
-                const reverted = revertState[idx];
-                span.textContent = d.text;
-                span.style.cursor = readOnly ? 'default' : 'pointer';
-                span.title = readOnly
-                    ? ''
-                    : reverted
-                      ? d.type === 'del'
-                          ? 'Reverted: text kept. Click to re-apply deletion.'
-                          : 'Reverted: addition removed. Click to re-apply.'
-                      : d.type === 'del'
-                        ? 'Deleted text. Click to keep original.'
-                        : 'Added text. Click to remove.';
-
-                if (d.type === 'del') {
-                    if (reverted) {
-                        Object.assign(span.style, {
-                            background: '#1c2128',
-                            color: '#8b949e',
-                            textDecoration: 'none',
-                            opacity: '0.7',
-                        });
-                    } else {
-                        Object.assign(span.style, {
-                            background: '#3d1f1f',
-                            color: '#f85149',
-                            textDecoration: 'line-through',
-                            opacity: '',
-                        });
-                    }
-                } else {
-                    // add
-                    if (reverted) {
-                        Object.assign(span.style, {
-                            background: '#1c2128',
-                            color: '#8b949e',
-                            textDecoration: 'line-through',
-                            opacity: '0.5',
-                        });
-                    } else {
-                        Object.assign(span.style, {
-                            background: '#1a3a1a',
-                            color: '#3fb950',
-                            textDecoration: 'none',
-                            opacity: '',
-                        });
-                    }
-                }
-            }
-
-            function checkAllReverted() {
-                return buildText() === original;
-            }
-
-            function renderWordView() {
-                contentEl.innerHTML = '';
-                for (let i = 0; i < diff.length; i++) {
-                    const d = diff[i];
-                    const span = document.createElement('span');
-                    span.dataset.ackDiffIndex = String(i);
-                    renderSpan(span, d, i);
-                    if (d.type !== 'same' && !readOnly) {
-                        span.addEventListener('click', () => {
-                            if (ignoreWhitespace && diffPartIsWhitespaceOnly(d)) return;
-                            revertState[i] = !revertState[i];
-                            renderSpan(span, d, i);
-                            refreshWordDiffNavTargets();
-                            // If all changes reverted, auto-close as reject
-                            if (checkAllReverted()) {
-                                rejectDialog();
-                            }
-                        });
-                    }
-                    contentEl.appendChild(span);
-                }
-                refreshWordDiffNavTargets();
-            }
-
-            function refreshWordDiffNavTargets() {
-                const markedLines = new Set();
-                const spans = [];
-                for (const span of contentEl.querySelectorAll('[data-ack-diff-index]')) {
-                    spans[Number(span.dataset.ackDiffIndex)] ??= span;
-                }
-                let line = 0;
-                for (let i = 0; i < diff.length; i++) {
-                    const d = diff[i];
-                    const span = spans[i];
-                    if (span) {
-                        delete span.dataset.ackDiffNavTarget;
-                        delete span.dataset.ackDiffNavActive;
-                        span.style.boxShadow = '';
-                    }
-                    if (span && d.type !== 'same' && !revertState[i] &&
-                        !(ignoreWhitespace && diffPartIsWhitespaceOnly(d)) && !markedLines.has(line)) {
-                        markDiffNavTarget(span);
-                        markedLines.add(line);
-                    }
-                    line += lineAdvance(d.text);
-                }
-                resetDiffNav();
-            }
-
-            function renderSideBySideView() {
-                contentEl.innerHTML = '';
-                const grid = document.createElement('div');
-                grid.className = 'ack-diff-side-by-side';
-                Object.assign(grid.style, {
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
-                    gap: '10px',
-                    whiteSpace: 'normal',
-                });
-                const currentDiff = sideBySideDiff(original, buildText());
-                const panes = [
-                    { label: 'Before', side: 'before', className: 'ack-diff-side-before' },
-                    { label: 'After', side: 'after', className: 'ack-diff-side-after' },
-                ];
-                for (const pane of panes) {
-                    const wrap = document.createElement('div');
-                    const label = document.createElement('div');
-                    label.textContent = pane.label;
-                    Object.assign(label.style, {
-                        color: '#8b949e',
-                        fontSize: '11px',
-                        fontWeight: '600',
-                        margin: '0 0 4px 0',
-                    });
-                    const pre = document.createElement('pre');
-                    pre.className = pane.className;
-                    Object.assign(pre.style, {
-                        background: '#0d1117',
-                        border: '1px solid #30363d',
-                        borderRadius: '4px',
-                        color: '#c9d1d9',
-                        fontFamily: 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace',
-                        fontSize: '12px',
-                        lineHeight: '1.45',
-                        margin: '0',
-                        minHeight: '140px',
-                        overflow: 'auto',
-                        padding: '8px',
-                        whiteSpace: 'pre-wrap',
-                        overflowWrap: 'anywhere',
-                    });
-                    let line = 0;
-                    const markedLines = new Set();
-                    for (let i = 0; i < currentDiff.length; i++) {
-                        const d = currentDiff[i];
-                        if ((pane.side === 'before' && d.type === 'add') || (pane.side === 'after' && d.type === 'del')) {
-                            continue;
-                        }
-                        const span = document.createElement('span');
-                        span.textContent = d.text;
-                        if (pane.side === 'before' && d.type === 'del' &&
-                            !(ignoreWhitespace && diffPartIsWhitespaceOnly(d))) {
-                            span.dataset.ackDiffChange = 'del';
-                            Object.assign(span.style, { background: '#3d1f1f', color: '#f85149' });
-                            if (!markedLines.has(line)) {
-                                markDiffNavTarget(span);
-                                markedLines.add(line);
-                            }
-                        } else if (pane.side === 'after' && d.type === 'add' &&
-                            !(ignoreWhitespace && diffPartIsWhitespaceOnly(d))) {
-                            span.dataset.ackDiffChange = 'add';
-                            Object.assign(span.style, { background: '#1a3a1a', color: '#3fb950' });
-                            if (currentDiff[i - 1]?.type !== 'del' && !markedLines.has(line)) {
-                                markDiffNavTarget(span);
-                                markedLines.add(line);
-                            }
-                        }
-                        pre.appendChild(span);
-                        line += lineAdvance(d.text);
-                    }
-                    wrap.appendChild(label);
-                    wrap.appendChild(pre);
-                    grid.appendChild(wrap);
-                }
-                contentEl.appendChild(grid);
-            }
-
-            const modes = [
-                {
-                    key: 'word',
-                    label: 'Words',
-                    title: readOnly ? 'Word-level diff' : 'Word-level diff with click-to-revert changes',
-                },
-                { key: 'side', label: 'Before/After', title: 'Read both versions side by side with changed text colored' },
-            ];
-            let activeMode = 'word';
-            const modeButtons = new Map();
-
-            function renderActiveMode() {
-                if (activeMode === 'word') renderWordView();
-                else renderSideBySideView();
-                resetDiffNav();
-            }
-
-            function setMode(mode) {
-                activeMode = mode;
-                for (const [key, btn] of modeButtons) {
-                    const active = key === mode;
-                    btn.dataset.active = active ? '1' : '0';
-                    btn.style.background = active ? '#30363d' : '#21262d';
-                    btn.style.color = active ? '#fff' : '#c9d1d9';
-                    btn.style.borderColor = active ? '#8b949e' : '#30363d';
-                }
-                renderActiveMode();
-            }
-
-            for (const mode of modes) {
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = 'ack-diff-mode-btn';
-                btn.dataset.ackDiffMode = mode.key;
-                btn.textContent = mode.label;
-                btn.title = mode.title;
-                Object.assign(btn.style, {
-                    border: '1px solid #30363d',
-                    borderRadius: '6px',
-                    cursor: 'pointer',
-                    fontSize: '12px',
-                    padding: '4px 8px',
-                });
-                btn.addEventListener('click', () => setMode(mode.key));
-                modeButtons.set(mode.key, btn);
-                modeRow.appendChild(btn);
-            }
-            const whitespaceLabel = document.createElement('label');
-            whitespaceLabel.className = 'ack-diff-ignore-whitespace';
-            whitespaceLabel.title = 'Hide whitespace-only differences from highlighting and diff navigation';
-            Object.assign(whitespaceLabel.style, {
-                display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer',
-                color: '#8b949e', fontSize: '12px', padding: '0 4px', whiteSpace: 'nowrap',
-            });
-            const whitespaceInput = document.createElement('input');
-            whitespaceInput.type = 'checkbox';
-            whitespaceInput.checked = ignoreWhitespace;
-            whitespaceInput.style.margin = '0';
-            whitespaceInput.addEventListener('change', () => {
-                ignoreWhitespace = whitespaceInput.checked;
-                GM_setValue('diff_dialog_ignore_whitespace', ignoreWhitespace);
-                renderActiveMode();
-            });
-            whitespaceLabel.append(whitespaceInput, document.createTextNode('Ignore whitespace'));
-            modeRow.appendChild(whitespaceLabel);
-            const navGroup = document.createElement('div');
-            navGroup.className = 'ack-diff-nav-group';
-            Object.assign(navGroup.style, { display: 'flex', gap: '6px', marginLeft: 'auto' });
-            const makeNavButton = (label, title, direction, className) => {
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = className;
-                btn.textContent = label;
-                btn.title = title;
-                Object.assign(btn.style, {
-                    border: '1px solid #30363d',
-                    borderRadius: '6px',
-                    background: '#21262d',
-                    color: '#c9d1d9',
-                    cursor: 'pointer',
-                    fontSize: '12px',
-                    padding: '4px 8px',
-                });
-                btn.addEventListener('click', () => scrollDiffNav(direction));
-                return btn;
-            };
-            navPrevBtn = makeNavButton('↑ Diff', 'Previous changed section (Cmd/Ctrl+Up)', -1, 'ack-diff-nav-prev');
-            navNextBtn = makeNavButton('↓ Diff', 'Next changed section (Cmd/Ctrl+Down)', 1, 'ack-diff-nav-next');
-            navGroup.appendChild(navPrevBtn);
-            navGroup.appendChild(navNextBtn);
-            modeRow.appendChild(navGroup);
-            dialog.appendChild(modeRow);
-            dialog.appendChild(contentEl);
-            setMode(activeMode);
 
             const btnRow = document.createElement('div');
             Object.assign(btnRow.style, {
@@ -15293,6 +14890,545 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 focusDialogAtTop();
             });
         });
+    }
+
+    // A wholesale rewrite can make jsdiff spend seconds aligning unrelated
+    // words. History opens automatically, so bound each pass on the UI thread.
+    const HISTORY_DIFF_OPTIONS = { timeout: 40 };
+
+    // The edit-history viewer keeps GitHub's own dialog, header and close button.
+    function appendDiffView(dialog, original, corrected, diff, { readOnly, rejectDialog, historyScroll }) {
+        let ignoreWhitespace = !!GM_getValue('diff_dialog_ignore_whitespace', false);
+        const options = historyScroll ? HISTORY_DIFF_OPTIONS : undefined;
+        const lineCounts = diff.length && countDiffLines(original, corrected, options);
+        const summary = document.createElement('div');
+        if (lineCounts) {
+            summary.innerHTML = `<span style="color:#3fb950;font-weight:600">+${lineCounts.added}</span> <span style="color:#f85149;font-weight:600">-${lineCounts.removed}</span>`;
+        } else if (!diff.length) {
+            summary.textContent = 'Large edit. Showing both versions without highlights.';
+        }
+        Object.assign(summary.style, {
+            fontSize: '12px',
+            margin: '-4px 0 12px 0',
+            fontFamily: 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace',
+        });
+        dialog.appendChild(summary);
+
+        const modeRow = document.createElement('div');
+        modeRow.className = 'ack-diff-mode-row';
+        Object.assign(modeRow.style, {
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: '6px',
+            margin: '0 0 12px 0',
+        });
+
+        const contentEl = document.createElement('div');
+        contentEl.className = 'ack-diff-view';
+        Object.assign(contentEl.style, {
+            fontFamily: 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace',
+            whiteSpace: 'pre-wrap',
+            overflowWrap: 'anywhere',
+            fontSize: historyScroll ? '13px' : '12px',
+        });
+
+        // Track revert state per diff entry
+        const revertState = diff.map(() => false); // false = active (accept change), true = reverted
+        let navIndex = -1;
+        let navPrevBtn = null;
+        let navNextBtn = null;
+
+        function getDiffNavTargets() {
+            return [...contentEl.querySelectorAll('[data-ack-diff-nav-target="1"]')];
+        }
+
+        function clearDiffNavState() {
+            for (const el of getDiffNavTargets()) {
+                delete el.dataset.ackDiffNavActive;
+                el.style.boxShadow = '';
+            }
+        }
+
+        function markDiffNavTarget(el) {
+            el.dataset.ackDiffNavTarget = '1';
+            el.style.scrollMarginBlock = '35vh';
+        }
+
+        function updateDiffNavButtons() {
+            const hasTargets = getDiffNavTargets().length > 0;
+            for (const btn of [navPrevBtn, navNextBtn]) {
+                if (!btn) continue;
+                btn.disabled = !hasTargets;
+                btn.style.opacity = hasTargets ? '1' : '0.45';
+                btn.style.cursor = hasTargets ? 'pointer' : 'default';
+            }
+        }
+
+        function scrollTargetIntoDialog(target) {
+            const targetRect = target.getBoundingClientRect();
+            const scrollHost = historyScroll || dialog;
+            const dialogRect = scrollHost.getBoundingClientRect();
+            const top = Math.max(0, scrollHost.scrollTop + targetRect.top - dialogRect.top - scrollHost.clientHeight / 2 + targetRect.height / 2);
+            if (typeof scrollHost.scrollTo === 'function') {
+                scrollHost.scrollTo({ top, behavior: 'smooth' });
+            } else if (typeof target.scrollIntoView === 'function') {
+                target.scrollIntoView({ block: 'center', inline: 'nearest' });
+            } else {
+                scrollHost.scrollTop = top;
+            }
+        }
+
+        function scrollDiffNav(direction) {
+            const targets = getDiffNavTargets();
+            if (!targets.length) return false;
+            clearDiffNavState();
+            navIndex = navIndex < 0 ? (direction > 0 ? 0 : targets.length - 1) : (navIndex + direction + targets.length) % targets.length;
+            const target = targets[navIndex];
+            target.dataset.ackDiffNavActive = '1';
+            target.style.boxShadow = '0 0 0 2px #58a6ff';
+            scrollTargetIntoDialog(target);
+            return true;
+        }
+
+        function resetDiffNav() {
+            navIndex = -1;
+            updateDiffNavButtons();
+        }
+
+        function lineAdvance(text) {
+            return (String(text || '').match(/\n/g) || []).length;
+        }
+
+        // Build modified text from current revert state
+        function buildText() {
+            const parts = [];
+            for (let i = 0; i < diff.length; i++) {
+                const d = diff[i];
+                if (d.type === 'same') {
+                    parts.push(d.text);
+                    continue;
+                }
+                if (d.type === 'del') {
+                    // Include deleted text only if reverted (user wants to keep it)
+                    if (revertState[i]) parts.push(d.text);
+                } else {
+                    // add
+                    // Include added text only if NOT reverted (user accepts the addition)
+                    if (!revertState[i]) parts.push(d.text);
+                }
+            }
+            return parts.join('');
+        }
+
+        function renderSpan(span, d, idx) {
+            delete span.dataset.ackDiffWhitespaceIgnored;
+            Object.assign(span.style, {
+                background: '', color: '', textDecoration: '', opacity: '', display: '',
+            });
+            if (ignoreWhitespace && diffPartIsWhitespaceOnly(d)) {
+                span.dataset.ackDiffWhitespaceIgnored = '1';
+                // Render the spacing that Accept will return after any
+                // earlier per-change reverts, without a diff mark.
+                span.textContent = d.type === 'del'
+                    ? revertState[idx] ? d.text : ''
+                    : revertState[idx] ? '' : d.text;
+                span.style.cursor = 'default';
+                span.title = 'Whitespace-only difference hidden';
+                return;
+            }
+            if (d.type === 'same') {
+                span.textContent = d.text;
+                span.style.cursor = 'default';
+                return;
+            }
+            const reverted = revertState[idx];
+            span.textContent = d.text;
+            span.style.cursor = readOnly ? 'default' : 'pointer';
+            span.title = readOnly
+                ? ''
+                : reverted
+                  ? d.type === 'del'
+                      ? 'Reverted: text kept. Click to re-apply deletion.'
+                      : 'Reverted: addition removed. Click to re-apply.'
+                  : d.type === 'del'
+                    ? 'Deleted text. Click to keep original.'
+                    : 'Added text. Click to remove.';
+
+            if (d.type === 'del') {
+                if (reverted) {
+                    Object.assign(span.style, {
+                        background: '#1c2128',
+                        color: '#8b949e',
+                        textDecoration: 'none',
+                        opacity: '0.7',
+                    });
+                } else {
+                    Object.assign(span.style, {
+                        background: '#3d1f1f',
+                        color: '#f85149',
+                        textDecoration: 'line-through',
+                        opacity: '',
+                    });
+                }
+            } else {
+                // add
+                if (reverted) {
+                    Object.assign(span.style, {
+                        background: '#1c2128',
+                        color: '#8b949e',
+                        textDecoration: 'line-through',
+                        opacity: '0.5',
+                    });
+                } else {
+                    Object.assign(span.style, {
+                        background: '#1a3a1a',
+                        color: '#3fb950',
+                        textDecoration: 'none',
+                        opacity: '',
+                    });
+                }
+            }
+        }
+
+        function checkAllReverted() {
+            return buildText() === original;
+        }
+
+        function renderWordView() {
+            contentEl.innerHTML = '';
+            for (let i = 0; i < diff.length; i++) {
+                const d = diff[i];
+                const span = document.createElement('span');
+                span.dataset.ackDiffIndex = String(i);
+                renderSpan(span, d, i);
+                if (historyScroll && d.type === 'add' && diff[i - 1]?.type === 'del' &&
+                    !/\s$/.test(diff[i - 1].text) && !/^\s/.test(d.text)) {
+                    span.style.marginInlineStart = '0.35em';
+                }
+                if (d.type !== 'same' && !readOnly) {
+                    span.addEventListener('click', () => {
+                        if (ignoreWhitespace && diffPartIsWhitespaceOnly(d)) return;
+                        revertState[i] = !revertState[i];
+                        renderSpan(span, d, i);
+                        refreshWordDiffNavTargets();
+                        // If all changes reverted, auto-close as reject
+                        if (checkAllReverted()) {
+                            rejectDialog();
+                        }
+                    });
+                }
+                contentEl.appendChild(span);
+            }
+            refreshWordDiffNavTargets();
+        }
+
+        function refreshWordDiffNavTargets() {
+            const markedLines = new Set();
+            const spans = [];
+            for (const span of contentEl.querySelectorAll('[data-ack-diff-index]')) {
+                spans[Number(span.dataset.ackDiffIndex)] ??= span;
+            }
+            let line = 0;
+            for (let i = 0; i < diff.length; i++) {
+                const d = diff[i];
+                const span = spans[i];
+                if (span) {
+                    delete span.dataset.ackDiffNavTarget;
+                    delete span.dataset.ackDiffNavActive;
+                    span.style.boxShadow = '';
+                }
+                if (span && d.type !== 'same' && !revertState[i] &&
+                    !(ignoreWhitespace && diffPartIsWhitespaceOnly(d)) && !markedLines.has(line)) {
+                    markDiffNavTarget(span);
+                    markedLines.add(line);
+                }
+                line += lineAdvance(d.text);
+            }
+            resetDiffNav();
+        }
+
+        function renderSideBySideView() {
+            contentEl.innerHTML = '';
+            const grid = document.createElement('div');
+            grid.className = 'ack-diff-side-by-side';
+            Object.assign(grid.style, {
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))',
+                gap: '10px',
+                whiteSpace: 'normal',
+            });
+            const currentDiff = diff.length ? sideBySideDiff(original, buildText(), options) || diff : [];
+            const panes = [
+                { label: 'Before', side: 'before', className: 'ack-diff-side-before' },
+                { label: 'After', side: 'after', className: 'ack-diff-side-after' },
+            ];
+            for (const pane of panes) {
+                const wrap = document.createElement('div');
+                const label = document.createElement('div');
+                label.textContent = pane.label;
+                Object.assign(label.style, {
+                    color: '#8b949e',
+                    fontSize: '11px',
+                    fontWeight: '600',
+                    margin: '0 0 4px 0',
+                });
+                const pre = document.createElement('pre');
+                pre.className = pane.className;
+                if (!diff.length) pre.textContent = pane.side === 'before' ? original : corrected;
+                Object.assign(pre.style, {
+                    background: '#0d1117',
+                    border: '1px solid #30363d',
+                    borderRadius: '4px',
+                    color: '#c9d1d9',
+                    fontFamily: 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace',
+                    fontSize: 'inherit',
+                    lineHeight: '1.45',
+                    margin: '0',
+                    minHeight: '140px',
+                    overflow: 'auto',
+                    padding: '8px',
+                    whiteSpace: 'pre-wrap',
+                    overflowWrap: 'anywhere',
+                });
+                let line = 0;
+                const markedLines = new Set();
+                for (let i = 0; i < currentDiff.length; i++) {
+                    const d = currentDiff[i];
+                    if ((pane.side === 'before' && d.type === 'add') || (pane.side === 'after' && d.type === 'del')) {
+                        continue;
+                    }
+                    const span = document.createElement('span');
+                    span.textContent = d.text;
+                    if (pane.side === 'before' && d.type === 'del' &&
+                        !(ignoreWhitespace && diffPartIsWhitespaceOnly(d))) {
+                        span.dataset.ackDiffChange = 'del';
+                        Object.assign(span.style, { background: '#3d1f1f', color: '#f85149' });
+                        if (!markedLines.has(line)) {
+                            markDiffNavTarget(span);
+                            markedLines.add(line);
+                        }
+                    } else if (pane.side === 'after' && d.type === 'add' &&
+                        !(ignoreWhitespace && diffPartIsWhitespaceOnly(d))) {
+                        span.dataset.ackDiffChange = 'add';
+                        Object.assign(span.style, { background: '#1a3a1a', color: '#3fb950' });
+                        if (currentDiff[i - 1]?.type !== 'del' && !markedLines.has(line)) {
+                            markDiffNavTarget(span);
+                            markedLines.add(line);
+                        }
+                    }
+                    pre.appendChild(span);
+                    line += lineAdvance(d.text);
+                }
+                wrap.appendChild(label);
+                wrap.appendChild(pre);
+                grid.appendChild(wrap);
+            }
+            contentEl.appendChild(grid);
+        }
+
+        const modes = [
+            {
+                key: 'word',
+                label: 'Words',
+                title: readOnly ? 'Word-level diff' : 'Word-level diff with click-to-revert changes',
+            },
+            { key: 'side', label: 'Before/After', title: 'Read both versions side by side with changed text colored' },
+        ];
+        if (!diff.length) modes.shift();
+        if (historyScroll) modes.push({ key: 'github', label: 'GitHub', title: 'Show the original GitHub diff' });
+        let activeMode = modes[0].key;
+        const modeButtons = new Map();
+
+        function renderActiveMode() {
+            if (historyScroll) {
+                const native = activeMode === 'github';
+                dialog.classList.toggle('ack-show-native', native);
+                contentEl.hidden = native;
+                whitespaceLabel.hidden = navGroup.hidden = native || !diff.length;
+                if (native) return;
+            }
+            if (activeMode === 'word') renderWordView();
+            else renderSideBySideView();
+            resetDiffNav();
+        }
+
+        function setMode(mode) {
+            activeMode = mode;
+            for (const [key, btn] of modeButtons) {
+                const active = key === mode;
+                btn.dataset.active = active ? '1' : '0';
+                btn.setAttribute('aria-pressed', String(active));
+                btn.style.background = active ? '#30363d' : '#21262d';
+                btn.style.color = active ? '#fff' : '#c9d1d9';
+                btn.style.borderColor = active ? '#8b949e' : '#30363d';
+            }
+            renderActiveMode();
+        }
+
+        for (const mode of modes) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ack-diff-mode-btn';
+            btn.dataset.ackDiffMode = mode.key;
+            btn.textContent = mode.label;
+            btn.title = mode.title;
+            Object.assign(btn.style, {
+                border: '1px solid #30363d',
+                borderRadius: '6px',
+                cursor: 'pointer',
+                fontSize: '12px',
+                padding: '4px 8px',
+            });
+            btn.addEventListener('click', () => setMode(mode.key));
+            modeButtons.set(mode.key, btn);
+            modeRow.appendChild(btn);
+        }
+        const whitespaceLabel = document.createElement('label');
+        whitespaceLabel.className = 'ack-diff-ignore-whitespace';
+        whitespaceLabel.title = 'Hide whitespace-only differences from highlighting and diff navigation';
+        Object.assign(whitespaceLabel.style, {
+            display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer',
+            color: '#8b949e', fontSize: '12px', padding: '0 4px', whiteSpace: 'nowrap',
+        });
+        const whitespaceInput = document.createElement('input');
+        whitespaceInput.type = 'checkbox';
+        whitespaceInput.checked = ignoreWhitespace;
+        whitespaceInput.style.margin = '0';
+        whitespaceInput.addEventListener('change', () => {
+            ignoreWhitespace = whitespaceInput.checked;
+            GM_setValue('diff_dialog_ignore_whitespace', ignoreWhitespace);
+            renderActiveMode();
+        });
+        whitespaceLabel.append(whitespaceInput, document.createTextNode('Ignore whitespace'));
+        modeRow.appendChild(whitespaceLabel);
+        const navGroup = document.createElement('div');
+        navGroup.className = 'ack-diff-nav-group';
+        Object.assign(navGroup.style, { display: 'flex', gap: '6px', marginLeft: 'auto' });
+        const makeNavButton = (label, title, direction, className) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = className;
+            btn.textContent = label;
+            btn.title = title;
+            Object.assign(btn.style, {
+                border: '1px solid #30363d',
+                borderRadius: '6px',
+                background: '#21262d',
+                color: '#c9d1d9',
+                cursor: 'pointer',
+                fontSize: '12px',
+                padding: '4px 8px',
+            });
+            btn.addEventListener('click', () => scrollDiffNav(direction));
+            return btn;
+        };
+        navPrevBtn = makeNavButton('↑ Diff', 'Previous changed section (Cmd/Ctrl+Up)', -1, 'ack-diff-nav-prev');
+        navNextBtn = makeNavButton('↓ Diff', 'Next changed section (Cmd/Ctrl+Down)', 1, 'ack-diff-nav-next');
+        navGroup.appendChild(navPrevBtn);
+        navGroup.appendChild(navNextBtn);
+        modeRow.appendChild(navGroup);
+        dialog.appendChild(modeRow);
+        dialog.appendChild(contentEl);
+        setMode(activeMode);
+
+        return { buildText, scrollDiffNav, hasNavigated: () => navIndex >= 0 };
+    }
+
+    // GitHub loads the selected revision only after opening the Edited menu.
+    // This is the history viewer shared by descriptions and comments, not a file diff.
+    const EDIT_HISTORY_SCROLL = '[class*="editHistoryContentScrollable"]';
+    const EDIT_HISTORY_DIFF = `${EDIT_HISTORY_SCROLL} [class*="contentViewerContainer"] > div[class*="diffContainer"]`;
+    const editHistoryNavigation = new WeakMap();
+
+    function readEditHistoryVersions(container) {
+        // The rendered words lose tabs, indentation and blank lines. Read the
+        // current viewer's two Markdown strings when React exposes them.
+        const viewer = container.parentElement;
+        try {
+            const node = Array.from(pageWindow.document.getElementsByClassName(viewer.classList[0]))
+                .find((el) => el.isSameNode(viewer));
+            const host = node?.wrappedJSObject || node;
+            const key = host && Object.keys(host).find((name) => name.startsWith('__reactProps$'));
+            const children = key && host[key]?.children;
+            for (const child of Array.isArray(children) ? children : [children]) {
+                const props = child?.props;
+                if (!props || !('before' in props && 'after' in props)) continue;
+                const before = props.before ?? '';
+                const after = props.after ?? '';
+                if (typeof before === 'string' && typeof after === 'string') return { before, after };
+            }
+        } catch (_) {
+            // The userscript may have access only to the rendered DOM.
+        }
+
+        const before = [], after = [];
+        let index = 0;
+        for (const row of container.children) {
+            if (row.classList.contains('ack-history-diff')) continue;
+            const line = row.querySelector(':scope > [class*="diffLine"]');
+            if (!line) return null;
+            const added = row.className.includes('borderStylingAdded');
+            const removed = row.className.includes('borderStylingRemoved');
+            if (!added && !removed && !/borderStylingChanged|lineStylingUnchanged/.test(row.className)) return null;
+            // GitHub pairs lines by position. A missing side in the middle of
+            // the text is a blank line, while a missing tail is absent.
+            const parts = [...line.children].filter((part) => !part.classList.contains('sr-only'));
+            if (!parts.length || parts.some((part) => !part.matches('span, br'))) return null;
+            if (row.className.includes('borderStylingChanged') &&
+                !parts.some((part) => /wordStylingAdded|wordStylingRemoved/.test(part.className))) return null;
+            const side = (exclude) => parts.filter((part) => !part.className.includes(exclude))
+                .map((part, i) => i || part === parts[0] ? part.textContent : part.textContent.replace(/^ /, ''))
+                .join('');
+            if (!added) before[index] = side('wordStylingAdded');
+            if (!removed) after[index] = side('wordStylingRemoved');
+            index++;
+        }
+        return { before: before.join('\n'), after: after.join('\n'), rendered: true };
+    }
+
+    function onEditHistoryKeydown(event) {
+        if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+        const direction = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+        if (!direction) return;
+        const panel = event.currentTarget.querySelector('.ack-history-diff:not(.ack-show-native)');
+        const navigate = editHistoryNavigation.get(panel?.parentElement);
+        if (!navigate?.(direction)) return;
+        event.preventDefault();
+        event.stopPropagation();
+    }
+
+    function renderEditHistoryDiff(container, historyScroll) {
+        editHistoryNavigation.set(container, null);
+        container.querySelector(':scope > .ack-history-diff')?.remove();
+        const versions = readEditHistoryVersions(container);
+        if (!versions || versions.before === versions.after) return;
+        const { before, after } = versions;
+        const panel = document.createElement('div');
+        panel.className = 'ack-history-diff';
+        panel.setAttribute('role', 'group');
+        panel.setAttribute('aria-label', 'Edit comparison');
+        const diff = wordDiff(before, after, HISTORY_DIFF_OPTIONS) || [];
+        const { scrollDiffNav } = appendDiffView(panel, before, after, diff, { readOnly: true, historyScroll });
+        editHistoryNavigation.set(container, scrollDiffNav);
+        if (versions.rendered) panel.title = 'Compared GitHub’s displayed text. Original spacing may be unavailable.';
+        container.prepend(panel);
+    }
+
+    function addEditHistoryDiff(root = document) {
+        for (const container of qsa(root, EDIT_HISTORY_DIFF)) {
+            if (editHistoryNavigation.has(container)) continue;
+            const historyScroll = container.closest(EDIT_HISTORY_SCROLL);
+            const dialog = historyScroll.closest('dialog, [role="dialog"]') || historyScroll;
+            dialog.addEventListener('keydown', onEditHistoryKeydown, true);
+            // React can reuse the same container for a new revision. Watch
+            // only its native rows and ignore our own rendering and controls.
+            new MutationObserver((records) => {
+                if (container.isConnected && records.some(mutationChangesGitHubContent)) {
+                    renderEditHistoryDiff(container, historyScroll);
+                }
+            }).observe(container, { subtree: true, childList: true, characterData: true, attributeFilter: ['class'] });
+            renderEditHistoryDiff(container, historyScroll);
+        }
     }
 
     async function runProofreadOnComment(commentEl) {
@@ -22125,6 +22261,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     const onCommentPage = (ctx) => ctx.onToolbar && !ctx.onCompare;
     const onEditorPage = (ctx) => onCommentPage(ctx) || ctx.onCompose;
     const ROOT_INJECTORS = [
+        { name: 'editHistoryDiff', when: onCommentPage, fn: addEditHistoryDiff },
         { name: 'jevDescriptionUpdates', when: (ctx) => ctx.onPR && jevConfigured, fn: queueJevDescriptionUpdates },
         { name: 'jevCommentUpdates', when: (ctx) => ctx.onPR && jevConfigured, fn: queueJevCommentUpdates },
         { name: 'jevDiffUpdates', when: (ctx) => (ctx.onPR || ctx.onCompare) && jevConfigured, fn: queueJevDiffUpdates },
@@ -22210,11 +22347,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     const FAST_EDITOR_AFFORDANCE_SELECTOR =
-        `${EDIT_FORM_SELECTOR}, .is-comment-editing, .edit-comment-hide, ` +
+        `${EDIT_HISTORY_DIFF}, ${EDIT_FORM_SELECTOR}, .is-comment-editing, .edit-comment-hide, ` +
         '[data-testid="markdown-editor"], [class*="MarkdownEditor-module__container"], ' +
         'markdown-toolbar, .toolbar-commenting, .js-previewable-comment-form md-header, ' +
         `${REACT_EDITOR_TOOLBAR_SELECTOR}, textarea`;
-    const FAST_EDITOR_INJECTORS = ['detailsButtons', 'trackEditForms', 'editorErgonomics', 'quickActions'];
+    const FAST_EDITOR_INJECTORS = ['detailsButtons', 'trackEditForms', 'editorErgonomics', 'quickActions', 'editHistoryDiff'];
     let fastEditorAffordanceTimer = null;
     const pendingFastEditorRoots = new Set();
 
@@ -23765,6 +23902,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             return b instanceof HTMLButtonElement ? !!b.disabled : false;
         };
         for (const root of dialogRoots) {
+            // A revision may itself say "delete this comment". Its header
+            // offers Delete revision, which must never be an Enter shortcut.
+            if (root.querySelector(`${EDIT_HISTORY_SCROLL}, [data-telemetry-action="comments.edit_history.delete"]`)) continue;
             const buttons = [...root.querySelectorAll('button')].filter((b) => isVisible(b) && !isDisabledBtn(b));
             const danger = buttons.filter((b) => /\b(?:btn-danger|Button--danger)\b/.test(b.className));
             for (const b of danger.length ? danger : buttons) {
@@ -28947,7 +29087,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         return !!el.closest(
             'textarea, input, [contenteditable="true"], ' +
                 '#acktopus-analysis, #acktopus-queue, ' +
-                `#${DIFF_SELECTION_TOOLBAR_ID}, .ack-config-overlay`,
+                `#${DIFF_SELECTION_TOOLBAR_ID}, .ack-config-overlay, ${EDIT_HISTORY_SCROLL}`,
         );
     }
 
@@ -32623,7 +32763,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 `#${BUTTON_CONTAINER_ID}, #${ACK_PANEL_ID}, #${QUEUE_PANEL_ID}, #acktopus-analysis, ` +
                     '#ack-commit-nav, .ack-quick-actions, .ack-details-btn, .ack-toolbar-item, .ack-start-review-btn, .ack-submit-review-wrap, .ack-pr-size, .ack-jev-pr-list-toggle, .ack-jev-pr-list-refresh, ' +
                     '.ack-reactor-avatars, .ack-pr-title-proofread, .ack-commit-explain, .ack-commit-proofread, .ack-commit-badge, .ack-edit-diff-marker, .ack-toolbar-proofread, .ack-toolbar-suggest-reply, .ack-toolbar-actions, .ack-react-toolbar-actions, .ack-config-overlay, .ack-jev-badges, ' +
-                    '.ack-commit-explain-panel, .ack-explain-panel, .ack-expected-reply-panel, .ack-pgp-badge, .ack-changes-link, ' +
+                    '.ack-commit-explain-panel, .ack-explain-panel, .ack-expected-reply-panel, .ack-pgp-badge, .ack-changes-link, .ack-history-diff, ' +
                     `#${DIFF_SELECTION_TOOLBAR_ID}`,
             )
             .forEach((el) => el.remove());
@@ -39804,9 +39944,185 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
 
     // ============================================================================
-    // showDiffDialog -- no-changes shortcut
+    // Selected revisions in GitHub's edit history
     // ============================================================================
 
+    function editHistoryFixture(rows) {
+        const dialog = document.createElement('div');
+        dialog.setAttribute('role', 'dialog');
+        dialog.innerHTML = `<div class="editHistoryContentScrollable__fixture">
+            <header><button type="button">Close</button>Edited by reviewer</header>
+            <div class="contentViewerContainer__fixture">
+                <div class="diffContainer__fixture">${rows}</div>
+            </div>
+        </div>`;
+        document.body.appendChild(dialog);
+        const container = dialog.querySelector(EDIT_HISTORY_DIFF);
+        return { dialog, container, viewer: container.parentElement };
+    }
+
+    ackTest('edit history uses both original Markdown strings in one read-only comparison', async () => {
+        const { dialog, container, viewer } = editHistoryFixture(
+            '<div class="borderStylingChanged__x"><span class="diffLine__x">Flattened words</span></div>',
+        );
+        const before = 'A story with  spaces.\n\n\tif (a < b)\n    return false;';
+        const after = 'A story with more  spaces.\n\n\tif (a < b)\n    return true;';
+        viewer.__reactProps$fixture = { children: [{ props: { before, after } }, false, false] };
+        const nativeRow = container.firstElementChild;
+        try {
+            ackAssert(rootMayNeedFastEditorAffordances(dialog), 'history loads without waiting for an idle page');
+            runFastEditorAffordances(dialog);
+            addEditHistoryDiff(container);
+            const panel = container.querySelector('.ack-history-diff');
+            ackAssert(panel, 'opens when the selected edit loads');
+            ackEq(dialog.querySelectorAll('.ack-history-diff').length, 1, 'rescan is idempotent');
+            ackEq(dialog.querySelector('.ack-diff-dialog-overlay'), null, 'keeps a single dialog');
+            ackEq(getComputedStyle(nativeRow).display, 'none', 'hides the native words only after mounting');
+            ackAssert(!/Accept|Reject|Revert/.test(panel.textContent), 'no editing controls');
+            ackEq(panel.querySelector('.ack-diff-mode-btn[data-active="1"]').textContent, 'Words');
+            ackAssert(isNodeInsideTextInput(panel.querySelector('.ack-diff-view')), 'no automatic AI selection requests');
+            const key = (k, ctrlKey = false) => dialog.querySelector('button').dispatchEvent(
+                new KeyboardEvent('keydown', { key: k, ctrlKey, bubbles: true, cancelable: true }),
+            );
+            let clicks = 0;
+            dialog.addEventListener('click', () => clicks++);
+            ackEq(key('Escape'), true, 'Escape remains GitHub’s native close');
+            ackEq(key('Enter', true), true, 'no accept shortcut in the history viewer');
+            ackEq(key('ArrowDown', true), false, 'handles diff navigation from the native header');
+            ackAssert(panel.querySelector('[data-ack-diff-nav-active]'), 'moves to a change');
+            ackEq(clicks, 0, 'navigation never activates a button in the dialog');
+            panel.querySelector('[data-ack-diff-mode="side"]').click();
+            ackEq(panel.querySelector('.ack-diff-side-before').textContent, before, 'preserves repeated spaces and tabs');
+            ackEq(panel.querySelector('.ack-diff-side-after').textContent, after, 'keeps the selected revision');
+            panel.querySelector('[data-ack-diff-mode="github"]').click();
+            await Promise.resolve();
+            ackAssert(getComputedStyle(nativeRow).display !== 'none', 'can return to the original view');
+            ackEq(key('ArrowDown', true), true, 'GitHub mode leaves its shortcuts alone');
+            ackEq(panel, container.firstElementChild, 'own rendering does not restart the comparison');
+        } finally {
+            dialog.remove();
+        }
+    });
+
+    ackTest('edit history never treats Delete revision as a comment confirmation on Enter', () => {
+        const { dialog, container } = editHistoryFixture(
+            '<div class="borderStylingAdded__x"><span class="diffLine__x"><span>Delete this comment?</span></span></div>',
+        );
+        dialog.setAttribute('aria-modal', 'true');
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.dataset.telemetryAction = 'comments.edit_history.delete';
+        remove.textContent = 'Delete revision';
+        dialog.querySelector('header').appendChild(remove);
+        let clicks = 0;
+        remove.addEventListener('click', () => clicks++);
+        try {
+            addEditHistoryDiff(dialog);
+            const words = container.querySelector('[data-ack-diff-mode="word"]');
+            ackAssert(isVisible(remove) && isVisible(words), 'both buttons are visible');
+            words.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+            ackEq(clicks, 0, 'Enter on a view control does not activate Delete revision');
+            ackEq(findVisibleDeleteCommentConfirmButton(), null, 'revision text is not a delete prompt');
+        } finally {
+            dialog.remove();
+        }
+    });
+
+    ackTest('edit history can reconstruct positional GitHub rows without React access', () => {
+        const { dialog, container } = editHistoryFixture(`
+            <div class="borderStylingChanged__a"><span class="diffLine__a"><span class="sr-only">[+]</span><span class="wordStylingAdded__a">New long</span><span class="sr-only">[/+]</span><span class="sr-only">[-]</span><span class="wordStylingRemoved__a"> Old short</span><span class="sr-only">[/-]</span><span> story</span></span></div>
+            <div class="borderStylingRemoved__a"><span class="diffLine__a"><span class="sr-only">[-]</span><span>Removed</span><span class="sr-only">[/-]</span></span></div>
+            <div class="borderStylingAdded__a"><span class="diffLine__a"><span class="sr-only">[+]</span><span>Added</span><span class="sr-only">[/+]</span></span></div>
+            <div class="lineStylingUnchanged__a"><span class="diffLine__a"><br></span></div>
+            <div class="lineStylingUnchanged__a"><span class="diffLine__a"><span>    same</span></span></div>
+            <div class="borderStylingAdded__a"><span class="diffLine__a"><span>Last</span></span></div>`);
+        try {
+            ackDeepEq(readEditHistoryVersions(container), {
+                before: 'Old short story\nRemoved\n\n\n    same',
+                after: 'New long story\n\nAdded\n\n    same\nLast',
+                rendered: true,
+            });
+        } finally {
+            dialog.remove();
+        }
+    });
+
+    ackTest('edit history follows in-place revision changes and leaves unavailable edits alone', async () => {
+        const { dialog, container, viewer } = editHistoryFixture('');
+        try {
+            addEditHistoryDiff(dialog);
+            ackEq(container.children.length, 0, 'no panel while loading');
+            viewer.__reactProps$fixture = { children: { props: { before: undefined, after: 'First version' } } };
+            container.innerHTML = '<div class="borderStylingAdded__x"><span class="diffLine__x"><span>First version</span></span></div>';
+            await Promise.resolve();
+            const content = () => container.querySelector('.ack-diff-view')?.textContent;
+            ackEq(content(), 'First version', 'initial addition');
+            viewer.__reactProps$fixture.children.props = { before: 'Removed version', after: undefined };
+            container.querySelector('.diffLine__x span').firstChild.data = 'Removed version';
+            await Promise.resolve();
+            ackEq(content(), 'Removed version', 'reused rows show the new revision');
+            delete viewer.__reactProps$fixture;
+            container.innerHTML = '<div>Deleted</div>';
+            await Promise.resolve();
+            ackEq(content(), undefined, 'unknown or deleted rows never retain stale text');
+            ackEq(container.textContent, 'Deleted');
+        } finally {
+            dialog.remove();
+        }
+    });
+
+    ackTest('edit history leaves unrelated diffs and unrecognized rows visible', () => {
+        const { dialog, container, viewer } = editHistoryFixture(
+            '<div class="borderStylingChanged__x"><span class="diffLine__x"><span>Unknown format</span></span></div>',
+        );
+        try {
+            const scroll = viewer.parentElement;
+            scroll.className = 'fileDiff';
+            viewer.__reactProps$fixture = { children: { props: { before: 'old', after: 'new' } } };
+            addEditHistoryDiff(dialog);
+            ackEq(container.querySelector('.ack-history-diff'), null, 'does not mount on file diffs');
+            delete viewer.__reactProps$fixture;
+            scroll.className = 'editHistoryContentScrollable__x';
+            ackEq(readEditHistoryVersions(container), null, 'does not invent sides for unknown markup');
+            addEditHistoryDiff(dialog);
+            ackEq(container.textContent, 'Unknown format');
+            ackAssert(getComputedStyle(container.firstElementChild).display !== 'none', 'native content stays readable');
+        } finally {
+            dialog.remove();
+        }
+    });
+
+    ackTest('edit history keeps both full texts when jsdiff stops aligning a large rewrite', () => {
+        const { dialog, container, viewer } = editHistoryFixture('');
+        const saved = { wordDiff, sideBySideDiff };
+        const before = 'Old text\n\n    x < y';
+        const after = 'Replacement\n\n\t<details>Text</details>';
+        viewer.__reactProps$fixture = { children: { props: { before, after } } };
+        const texts = () => [...container.querySelectorAll('pre')].map((el) => el.textContent);
+        try {
+            sideBySideDiff = (_before, _after, options) => {
+                ackAssert(options?.timeout > 0, 'limits the character pass');
+                return undefined;
+            };
+            addEditHistoryDiff(dialog);
+            container.querySelector('[data-ack-diff-mode="side"]').click();
+            ackDeepEq(texts(), [before, after], 'word highlighting still has both versions');
+            ackAssert(container.querySelector('[data-ack-diff-change]'), 'uses the word diff for highlighting');
+            wordDiff = (_before, _after, options) => {
+                ackAssert(options?.timeout > 0, 'limits the word pass');
+                return undefined;
+            };
+            renderEditHistoryDiff(container, viewer.parentElement);
+            ackDeepEq(texts(), [before, after], 'without a word diff, shows both versions in full');
+            ackEq(container.querySelector('[data-ack-diff-mode="word"], [data-ack-diff-change], details'), null,
+                'no misleading highlights or interpreted markup');
+        } finally {
+            ({ wordDiff, sideBySideDiff } = saved);
+            dialog.remove();
+        }
+    });
+
+    // showDiffDialog -- no-changes shortcut
     ackTest('showDiffDialog returns unchanged immediately when texts are identical', async () => {
         const result = await showDiffDialog('same text', 'same text');
         ackDeepEq(result, { action: 'unchanged', text: 'same text' }, 'identical text = no dialog, returns unchanged');
@@ -39922,7 +40238,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             fn.includes("settle(readOnly ? 'close' : false, readOnly ? corrected : original)"),
             'Reject resolves with action false (close in read-only)',
         );
-        ackAssert(fn.includes('countDiffLines(original, corrected)'), 'computes line-based diff counts');
+        ackAssert(fn.includes('countDiffLines(original, corrected, options)'), 'computes line-based diff counts');
         ackAssert(
             fn.includes('+${lineCounts.added}') && fn.includes('-${lineCounts.removed}'),
             'renders + and - line counts in the dialog',
@@ -39934,7 +40250,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackAssert(!fn.includes('Paragraphs'), 'paragraph diff mode is not shown');
         ackAssert(fn.includes('Before/After'), 'has side-by-side mode');
         ackAssert(fn.includes('renderSideBySideView'), 'renders before/after view');
-        ackAssert(fn.includes('sideBySideDiff(original, buildText())'), 'side view uses exact diff ranges');
+        ackAssert(fn.includes('sideBySideDiff(original, buildText(), options)'), 'side view uses exact diff ranges');
         ackAssert(fn.includes('ack-diff-side-before'), 'marks before pane for side-by-side checks');
         ackAssert(fn.includes('ack-diff-side-after'), 'marks after pane for side-by-side checks');
         ackAssert(fn.includes('dataset.ackDiffChange'), 'marks colored side-by-side changes');
