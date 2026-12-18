@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.332
+// @version      1.333
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -102,6 +102,28 @@
         '.ack-history-diff:not(.ack-show-native) ~ *{display:none!important}',
         '.ack-history-diff [hidden]{display:none!important}',
         '.ack-history-diff.ack-show-native{margin-bottom:12px;padding-bottom:4px}',
+        '.ack-compare-focus:not(.ack-include-rebase) + #files_bucket,.ack-compare-focus.ack-include-rebase > .ack-compare-edits{display:none!important}',
+        '.ack-compare-focus{margin:16px auto;max-width:1280px;scroll-margin-top:76px}',
+        '.ack-compare-summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px}',
+        '.ack-compare-summary button{margin-left:auto}',
+        '.ack-compare-edits .file{margin-bottom:16px;border:1px solid var(--borderColor-default,#8886);border-radius:6px;overflow:hidden}',
+        '.ack-compare-edits .file-header{padding:8px 12px;overflow-wrap:anywhere;font:600 12px/20px var(--fontStack-monospace,monospace);background:var(--bgColor-muted,#8881)}',
+        '.ack-compare-edits .ack-compare-code{overflow:auto}',
+        '.ack-compare-code table{width:100%;border-collapse:collapse;font:12px/20px var(--fontStack-monospace,monospace);white-space:pre}',
+        '.ack-compare-code th{text-align:left;font-weight:400;padding:4px 12px;background:var(--bgColor-accent-muted,#388bfd20);white-space:normal;overflow-wrap:anywhere}',
+        '.ack-compare-code td{padding:0 10px;vertical-align:top}',
+        '.ack-compare-code col:first-child{width:68px}',
+        '.ack-compare-code td:first-child{text-align:right;color:var(--fgColor-muted,#848d97);user-select:none}',
+        '.ack-compare-code td:first-child:before{content:attr(data-line-number)}',
+        '.ack-compare-code table:has(.ack-jev-hunk-badges:not(:empty)) col:first-child{width:116px}',
+        '.ack-compare-code table:has(.ack-jev-hunk-badges:not(:empty)) td:first-child{padding-inline:20px 52px!important}',
+        '.ack-compare-code td:last-child{position:relative;padding-left:26px}',
+        '.ack-compare-code td:last-child:before{position:absolute;left:8px;content:attr(data-code-marker);user-select:none}',
+        '.ack-compare-code .ack-add{background:var(--diffBlob-addition-bgColor-line,#2ea04326)}',
+        '.ack-compare-code .ack-del{background:var(--diffBlob-deletion-bgColor-line,#f8514926)}',
+        '.ack-compare-code .ack-add mark{background:var(--diffBlob-addition-bgColor-word,#2ea04355);color:inherit}',
+        '.ack-compare-code .ack-del mark{background:var(--diffBlob-deletion-bgColor-word,#f8514955);color:inherit}',
+        '@media(max-width:760px){.ack-compare-code table{table-layout:fixed}.ack-compare-code td:last-child{white-space:pre-wrap;word-break:break-all}}',
         '[class*="EditHistoryDialogHeaderContainer"]:has(> .ack-history-nav){flex-wrap:wrap;gap:8px}',
         '.ack-history-nav{display:flex;align-items:center;gap:8px;order:1;margin-inline-start:auto;font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}',
         '.ack-history-nav button{background:var(--button-default-bgColor,#21262d);color:var(--fgColor-default,#c9d1d9);border:1px solid var(--borderColor-default,#30363d);border-radius:6px;padding:4px 8px;font:inherit;cursor:pointer}',
@@ -5986,8 +6008,8 @@
     let _compareWatchdogTimer = null;
     let _compareActive = false;
     let _comparePath = '';
-    // { key, visiblePaths, finalLineCounts } once the current compare route's
-    // file filter is ready. Until then no compare file is sent to Jev.
+    // The current route, eligible paths and lines, and the visible comparison
+    // root when two views coexist. Nothing is sent to Jev until this is ready.
     let _compareJevFilter = null;
 
     function normalizeComparePath(value) {
@@ -6057,9 +6079,229 @@
         return files;
     }
 
-    function finishCompareJevFilter(compareKey, visiblePaths = null, finalLineCounts = null) {
+    // A two-dot comparison includes upstream changes even inside files the PR
+    // touches. Compare each tip's patch relative to its own merge base with
+    // the same pinned target. Never substitute today's head for a historical tip.
+    async function fetchCompareRevisionPair(pr, before, after, isCurrent) {
+        const { owner, repo } = pr;
+        let base, head, changedFiles;
+        try {
+            const info = await gmFetch(`https://api.github.com/repos/${owner}/${repo}/pulls/${pr.pr}`, { freshForMs: 0 });
+            if (info?.merged || Number(info?.number) !== Number(pr.pr)) return null;
+            base = info.base?.sha;
+            head = info.head?.sha;
+            changedFiles = info.changed_files;
+        } catch (_) {
+            if (!isCurrent()) return null;
+            // The commits page embeds both revisions even when anonymous REST reads are rate-limited.
+            const html = await gmFetchPageText(`https://github.com/${owner}/${repo}/pull/${pr.pr}/commits`);
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            const data = JSON.parse(doc.querySelector(PR_SSR_SCRIPT_SELECTOR)?.textContent || 'null');
+            const info = embeddedPullRequestFor(data, pr);
+            if (!info || info.mergedTime || info.state === 'MERGED') return null;
+            base = info.baseSha;
+            head = info.headSha;
+        }
+        if (!isCurrent() || !isFullSha(base) || head !== after || base === before || base === after) return null;
+        const [earlier, current] = await Promise.all([
+            fetchExactCompareDiff(pr, base, before).catch(() => ''),
+            fetchExactCompareDiff(pr, base, after),
+        ]);
+        if (!isCurrent()) return null;
+        const latest = parseCompareRevision(current);
+        if (!latest || (changedFiles != null && latest.size !== changedFiles)) return null;
+        const focus = changedCompareHunks(parseCompareRevision(earlier), latest);
+        return { current, paths: [...latest.keys()], focus, base };
+    }
+
+    // Restrict automatic focusing to complete, ordinary text patches. Renames,
+    // mode-only changes, binaries and malformed/truncated responses need GitHub's view.
+    function parseCompareRevision(text) {
+        if (!text?.startsWith('diff --git ') || !text.endsWith('\n') || text.length > 512000) return null;
+        const sections = text.split(/(?=^diff --git )/m);
+        const files = new Map();
+        for (const section of sections) {
+            const meta = section.match(/^diff --git .+\n(?:(new file|deleted file) mode (100644|100755)\n)?index ([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})(?: (100644|100755))?\n--- (.+)\n\+\+\+ (.+)\n@@ /);
+            if (!meta) return null;
+            const [, kind, fileMode, baseBlob, , mode, left, right] = meta;
+            const path = (kind === 'deleted file' ? left : right).slice(2);
+            if (!path || files.has(path) || path !== normalizeComparePath(path) ||
+                !section.startsWith(`diff --git a/${path} b/${path}\n`) ||
+                left !== (kind === 'new file' ? '/dev/null' : 'a/' + path) ||
+                right !== (kind === 'deleted file' ? '/dev/null' : 'b/' + path)) return null;
+            let parsed;
+            try { parsed = Diff.parsePatch(section); } catch (_) { return null; }
+            const headings = [...section.matchAll(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@(.*)$/gm)];
+            if (parsed.length !== 1 || !headings.length || parsed[0].hunks.length !== headings.length) return null;
+            const hunks = parsed[0].hunks.map((hunk, i) => ({ ...hunk, header: headings[i][0], heading: headings[i][1] }));
+            // jsdiff accepts trailing non-patch text and adjusts start numbers
+            // for zero-length ranges. Keep the literal headers and check every line.
+            const body = hunks.map((hunk) => [hunk.header, ...hunk.lines].join('\n')).join('\n') + '\n';
+            if (section.slice(headings[0].index) !== body) return null;
+            files.set(path, { baseBlob, mode: fileMode || mode, kind, hunks });
+        }
+        return files;
+    }
+
+    function changedCompareHunks(previous, latest) {
+        if (!previous || !latest) return null;
+        let rebased = false;
+        let rows = 0;
+        const changes = [];
+        for (const [path, file] of latest) {
+            const old = previous.get(path);
+            if (old && (old.mode !== file.mode || old.kind !== file.kind)) return null;
+            const movedBase = old && !commitShaMatches(old.baseBlob, file.baseBlob);
+            if (movedBase) rebased = true;
+            // Keep the function and the context touching each edit as anchors.
+            // Ignore shifted line numbers only when the underlying blob changed.
+            const key = ({ oldStart, heading, lines }) => {
+                let start = 0, end = lines.length;
+                while (lines[start]?.startsWith(' ')) start++;
+                while (lines[end - 1]?.startsWith(' ')) end--;
+                return JSON.stringify([movedBase ? null : oldStart, heading, lines.slice(Math.max(0, start - 1), end + 1)]);
+            };
+            const before = old?.hunks || [];
+            const after = file.hunks;
+            const parts = Diff.diffArrays(before.map(key), after.map(key), { maxEditLength: 256 });
+            if (!parts) return null;
+            const change = { path, earlier: [], current: [] };
+            let i = 0, j = 0;
+            for (const part of parts) {
+                if (part.removed) change.earlier.push(...before.slice(i, i + part.count));
+                if (part.added) change.current.push(...after.slice(j, j + part.count));
+                if (!part.added) i += part.count;
+                if (!part.removed) j += part.count;
+            }
+            if (!change.earlier.length && !change.current.length) continue;
+            for (const hunk of [...change.earlier, ...change.current]) rows += hunk.lines.length;
+            if (rows > 1500) return null;
+            changes.push(change);
+        }
+        if (!rebased) return null;
+        return { changes, dropped: [...previous.keys()].filter((path) => !latest.has(path)) };
+    }
+
+    // Highlight within a replacement only when the two runs pair up line for line.
+    function markCompareReplacements(body) {
+        const rows = [...body.rows];
+        for (let i = 1; i < rows.length;) {
+            const start = i;
+            while (rows[i]?.className === 'ack-del') i++;
+            const middle = i;
+            while (rows[i]?.className === 'ack-add') i++;
+            if (start === i) { i++; continue; }
+            if (middle - start !== i - middle) continue;
+            for (let j = start; j < middle; j++) {
+                const left = rows[j].cells[1], right = rows[middle + j - start].cells[1];
+                if (left.textContent.length + right.textContent.length > 1000) continue;
+                const parts = wordDiff(left.textContent, right.textContent, { maxEditLength: 32 });
+                if (!parts?.some((part) => part.type === 'same' && part.text.trim())) continue;
+                left.replaceChildren();
+                right.replaceChildren();
+                for (const part of parts) {
+                    if (part.type === 'same') {
+                        left.append(part.text);
+                        right.append(part.text);
+                    } else {
+                        const mark = document.createElement('mark');
+                        mark.textContent = part.text;
+                        (part.type === 'add' ? right : left).append(mark);
+                    }
+                }
+            }
+        }
+    }
+
+    function appendCompareHunk(table, hunk, current) {
+        const body = table.createTBody();
+        const heading = document.createElement('th');
+        heading.colSpan = 2;
+        heading.textContent = `${current ? 'Current' : 'Earlier'} PR patch · ${hunk.header}`;
+        body.insertRow().append(heading);
+        let left = hunk.oldStart, right = hunk.newStart;
+        for (const line of hunk.lines) {
+            const marker = line[0];
+            const row = body.insertRow();
+            const number = row.insertCell();
+            const cell = row.insertCell();
+            if (marker === '\\') { cell.textContent = line; continue; }
+            const deleted = marker === '-';
+            const added = marker === '+';
+            number.dataset.lineNumber = String(deleted ? left : right);
+            number.dataset.diffSide = deleted ? 'left' : 'right';
+            if (!added) left++;
+            if (!deleted) right++;
+            cell.dataset.codeMarker = marker;
+            cell.textContent = line.slice(1);
+            if (added || deleted) row.className = added ? 'ack-add' : 'ack-del';
+            // Only current patch lines are targets for the reading guide.
+            if (current) cell.className = 'blob-code';
+        }
+        markCompareReplacements(body);
+    }
+
+    function buildCompareFocus(pr, before, after, { changes, dropped }, onToggle) {
+        const panel = document.createElement('section');
+        panel.className = 'ack-compare-focus';
+        const summary = document.createElement('div');
+        summary.className = 'ack-compare-summary';
+        const title = document.createElement('strong');
+        const count = changes.length;
+        title.textContent = `PR #${pr.pr} · ` + (count
+            ? `Patch changes in ${count} ${count === 1 ? 'file' : 'files'}`
+            : dropped.length ? 'Files dropped from the patch' : 'No changed patch hunks detected');
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'btn btn-sm';
+        toggle.textContent = 'Include rebase';
+        toggle.title = 'Switch between revised PR hunks and the full GitHub comparison for current PR files';
+        toggle.setAttribute('aria-controls', 'files_bucket');
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.addEventListener('click', () => {
+            const expanded = panel.classList.toggle('ack-include-rebase');
+            toggle.textContent = expanded ? 'Hide rebase' : 'Include rebase';
+            toggle.setAttribute('aria-expanded', String(expanded));
+            onToggle();
+        });
+        summary.append(title, `${before.slice(0, 7)} → ${after.slice(0, 7)}`, toggle);
+        const edits = document.createElement('div');
+        edits.className = 'ack-compare-edits';
+        panel.append(summary, edits);
+        for (const change of changes) {
+            const card = document.createElement('div');
+            card.className = 'file';
+            card.dataset.path = change.path;
+            const header = document.createElement('div');
+            header.className = 'file-header';
+            header.textContent = change.path;
+            const code = document.createElement('div');
+            code.className = 'ack-compare-code';
+            const table = document.createElement('table');
+            const columns = document.createElement('colgroup');
+            columns.append(document.createElement('col'), document.createElement('col'));
+            table.append(columns);
+            code.append(table);
+            card.append(header, code);
+            edits.append(card);
+            for (const hunk of change.earlier) appendCompareHunk(table, hunk, false);
+            for (const hunk of change.current) appendCompareHunk(table, hunk, true);
+        }
+        if (dropped.length) {
+            const details = document.createElement('details');
+            const label = document.createElement('summary');
+            label.textContent = `Files no longer in this PR (${dropped.length})`;
+            const paths = document.createElement('pre');
+            paths.textContent = dropped.join('\n');
+            details.append(label, paths);
+            edits.append(details);
+        }
+        return panel;
+    }
+
+    function finishCompareJevFilter(compareKey, visiblePaths = null, finalLineCounts = null, root = null) {
         if (compareKey !== `${location.pathname}${location.search}`) return;
-        _compareJevFilter = { key: compareKey, visiblePaths, finalLineCounts };
+        _compareJevFilter = { key: compareKey, visiblePaths, finalLineCounts, root };
         queueJevPageAnnotations();
     }
 
@@ -6069,7 +6311,8 @@
         if (_compareJevFilter?.key !== routeKey) {
             return { allowed: false, reason: 'comparison file filter still pending' };
         }
-        const { visiblePaths } = _compareJevFilter;
+        const { visiblePaths, root } = _compareJevFilter;
+        if (root && !root.contains(file)) return { allowed: false, reason: 'inactive comparison view' };
         const filePath = normalizeComparePath(readDiffFilePath(file));
         if (visiblePaths && !visiblePaths.has(filePath) && !visiblePaths.has(compareFileHeaderPath(file))) {
             return { allowed: false, reason: 'file is outside the current PR' };
@@ -6137,13 +6380,13 @@
         _comparePath = compareLocationKey;
         if (_compareActive) return;
 
-        const m = location.pathname.match(/\/([^/]+)\/([^/]+)\/compare\/([0-9a-f]+)\.{2,3}([0-9a-f]+)/);
+        const m = location.pathname.match(/^\/([^/]+)\/([^/]+)\/compare\/([0-9a-f]+)(\.{2,3})([0-9a-f]+)\/?$/i);
         if (!m) return;
         _compareActive = true;
         _compareJevFilter = null;
         const lifetime = ensureAckLifetime('compare-filter');
         const isCurrent = () => !lifetime.signal.aborted && compareLocationKey === `${location.pathname}${location.search}`;
-        const [, owner, repo, baseSha, headSha] = m;
+        const [, owner, repo, baseSha, separator, headSha] = m;
         const compareStartedAt = Date.now();
         const compareDiagnostics = {
             repository: `${owner}/${repo}`,
@@ -6286,10 +6529,27 @@
         compareDiagnostics.pr = prNum;
         setCompareStatus(`Compare: fetching files for PR #${prNum}...`);
 
+        const pr = { owner, repo, pr: prNum };
+        const twoDot = separator === '..';
+        const startScrollY = window.scrollY;
+        let revisions = null;
+        if (twoDot && isFullSha(baseSha) && isFullSha(headSha) &&
+            !location.hash && new URLSearchParams(location.search).get('w') !== '1') {
+            setCompareStatus(`Compare: checking PR #${prNum} for a rebase...`);
+            try {
+                revisions = await withTimeout(fetchCompareRevisionPair(pr, baseSha, headSha, isCurrent), 8000);
+            } catch (error) {
+                noteCompareError('compare PR revisions', error);
+            }
+            if (!isCurrent()) return;
+        }
+        const bucket = document.getElementById('files_bucket');
+        const focus = bucket && !location.hash && revisions?.focus;
+
         // The current PR file list is authoritative. Historical compare endpoints
         // can include files that existed before a force push but no longer exist
         // in the latest PR, which is exactly what this filter must hide.
-        const prFileSet = new Set();
+        const prFileSet = new Set(revisions?.paths);
         const addFiles = (files) => {
             for (const f of files) {
                 if (f.filename) prFileSet.add(f.filename);
@@ -6314,44 +6574,46 @@
             }
             if (shouldWarnOptionalGitHubApiError(error)) noteCompareError(stage, error);
         };
-        let triedPatchFileFallback = false;
-        const addPRPatchFallbackFiles = async () => {
-            if (triedPatchFileFallback) return;
-            triedPatchFileFallback = true;
+        // A verified current patch already supplies the latest file list and
+        // the reading guide's evidence. Share one download on the fallback too.
+        let finalDiffRequest = revisions && Promise.resolve(revisions.current);
+        if (revisions) {
+            compareDiagnostics.fileSources.revision = prFileSet.size;
+        } else {
             try {
-                const patchPaths = await fetchPRPatchFilePaths({ owner, repo, pr: prNum });
+                let page = 1;
+                let batch;
+                const before = prFileSet.size;
+                do {
+                    batch = await gmFetchTimeout(
+                        `https://api.github.com/repos/${owner}/${repo}/pulls/${prNum}/files?per_page=100&page=${page}`,
+                        10000,
+                        { freshForMs: 0 },
+                    );
+                    if (!isCurrent()) return;
+                    addFiles(batch);
+                    page++;
+                } while (batch.length === 100 && page <= 30); // up to 3000 files
+                if (batch.length === 100 && page > 30) currentPrFilesIncomplete = true;
+                compareDiagnostics.fileSources.currentPr = prFileSet.size - before;
+                compareDiagnostics.fileSources.currentPrPages = page - 1;
+            } catch (e) {
+                if (!isCurrent()) return;
+                currentPrFilesIncomplete = true;
+                noteCompareApiError('current PR files', e);
+            }
+        }
+
+        if (currentPrFilesIncomplete || prFileSet.size === 0) {
+            try {
+                finalDiffRequest = fetchPRDiffText(pr);
+                const patchPaths = extractPatchFilePaths(await finalDiffRequest);
                 for (const filename of patchPaths) prFileSet.add(filename);
                 compareDiagnostics.fileSources.patch = patchPaths.length;
             } catch (e) {
                 if (shouldWarnOptionalGitHubApiError(e)) noteCompareError('PR patch fallback', e);
             }
-        };
-
-        // Source 1: current PR files (paginated for large PRs)
-        try {
-            let page = 1;
-            let batch;
-            const before = prFileSet.size;
-            do {
-                batch = await gmFetchTimeout(
-                    `https://api.github.com/repos/${owner}/${repo}/pulls/${prNum}/files?per_page=100&page=${page}`,
-                    10000,
-                    { freshForMs: 0 },
-                );
-                if (!isCurrent()) return;
-                addFiles(batch);
-                page++;
-            } while (batch.length === 100 && page <= 30); // up to 3000 files
-            if (batch.length === 100 && page > 30) currentPrFilesIncomplete = true;
-            compareDiagnostics.fileSources.currentPr = prFileSet.size - before;
-            compareDiagnostics.fileSources.currentPrPages = page - 1;
-        } catch (e) {
-            if (!isCurrent()) return;
-            currentPrFilesIncomplete = true;
-            noteCompareApiError('current PR files', e);
         }
-
-        if (currentPrFilesIncomplete || prFileSet.size === 0) await addPRPatchFallbackFiles();
         if (!isCurrent()) return;
         if (prFileSet.size === 0) {
             finishCompareStatus(
@@ -6367,9 +6629,7 @@
         const normalizedPrFileSet = new Set([...prFileSet].map(normalizeComparePath).filter(Boolean));
         setCompareStatus(`Compare: filtering to ${normalizedPrFileSet.size} PR file paths...`);
 
-        // Only the Jev line filter reads the final diff, so collapsing does not
-        // wait for it. The filter becomes ready when the download settles.
-        const finalLineCountsRequest = fetchPRDiffText({ owner, repo, pr: prNum }).then((finalDiff) => {
+        const finalLineCountsRequest = (finalDiffRequest || fetchPRDiffText(pr)).then((finalDiff) => {
             const finalLineCounts = compareFinalDiffLineCounts(finalDiff);
             compareDiagnostics.finalDiffFiles = finalLineCounts.size;
             compareDiagnostics.finalDiffLines = [...finalLineCounts.values()]
@@ -6381,28 +6641,34 @@
         });
 
         let compareRangeFileSet = new Set();
-        try {
-            const cmpRange = await gmFetchTimeout(
-                `https://api.github.com/repos/${owner}/${repo}/compare/${baseSha}...${headSha}`,
-                5000,
-            );
-            compareRangeFileSet = addCompareRangeFiles(cmpRange.files);
-            compareDiagnostics.fileSources.compareRange = compareRangeFileSet.size;
-        } catch (e) {
-            noteCompareApiError('compare range files', e);
+        // REST's three-dot range is a different comparison from a two-dot
+        // force push and can include hundreds of unrelated upstream commits.
+        if (!twoDot) {
+            try {
+                const cmpRange = await gmFetchTimeout(
+                    `https://api.github.com/repos/${owner}/${repo}/compare/${baseSha}...${headSha}`,
+                    5000,
+                );
+                compareRangeFileSet = addCompareRangeFiles(cmpRange.files);
+                compareDiagnostics.fileSources.compareRange = compareRangeFileSet.size;
+            } catch (e) {
+                noteCompareApiError('compare range files', e);
+            }
         }
         if (!isCurrent()) return;
 
         // Auto-click "Files changed" tab if not already active
-        const filesTab =
-            document.querySelector('a[href="#files_bucket"]') ||
-            document.querySelector('#files_tab') ||
-            [...document.querySelectorAll('a, button')].find(
-                (el) => /files?\s*changed/i.test(el.textContent) && !el.closest('[data-tagsearch-path]'),
-            );
-        if (filesTab && compareFileElements().length === 0) {
-            compareDiagnostics.clickedFilesTab = true;
-            filesTab.click();
+        if (!focus) {
+            const filesTab =
+                document.querySelector('a[href="#files_bucket"]') ||
+                document.querySelector('#files_tab') ||
+                [...document.querySelectorAll('a, button')].find(
+                    (el) => /files?\s*changed/i.test(el.textContent) && !el.closest('[data-tagsearch-path]'),
+                );
+            if (filesTab && compareFileElements().length === 0) {
+                compareDiagnostics.clickedFilesTab = true;
+                filesTab.click();
+            }
         }
 
         // CSS-based collapse: inject a <style> with attribute selectors for non-PR paths.
@@ -6437,10 +6703,12 @@
         updateCollapseCSS();
 
         let lastActivityAt = Date.now();
+        let panel = null;
+        const focused = () => panel?.isConnected && !panel.classList.contains('ack-include-rebase');
 
         function collapseNewFiles() {
-            if (!isCurrent()) return false;
-            const fileEls = compareFileElements();
+            if (!isCurrent() || focused()) return false;
+            const fileEls = compareFileElements(panel?.isConnected ? bucket : document);
             if (fileEls.length === 0) return false;
 
             let newCollapsed = 0,
@@ -6495,7 +6763,7 @@
         }
 
         function scrollToFirstKeptFile() {
-            if (!isCurrent() || scrolledToFirstKeptFile) return false;
+            if (!isCurrent() || scrolledToFirstKeptFile || panel?.isConnected || location.hash) return false;
             for (const file of compareFileElements()) {
                 if (file.dataset.ackCompareHidden === '1') continue;
                 const path = readDiffFilePath(file);
@@ -6509,19 +6777,40 @@
             return false;
         }
 
-        // Try immediately
-        collapseNewFiles();
-        scrollToFirstKeptFile();
-        finalLineCountsRequest.then((finalLineCounts) => {
+        function updateCompareView() {
             if (!isCurrent()) return;
-            if (finalLineCounts) {
-                finishCompareJevFilter(compareLocationKey, normalizedPrFileSet, finalLineCounts);
-            } else {
-                logCompareOutcome('Jev line filtering unavailable', {
-                    action: 'no comparison lines sent to TypeSafe',
-                }, 'warn');
+            resetCompareFileNav();
+            if (!focused()) collapseNewFiles();
+            finalLineCountsRequest.then((counts) => {
+                if (!isCurrent()) return;
+                if (!counts) {
+                    logCompareOutcome('Jev line filtering unavailable', {
+                        action: 'no comparison lines sent to TypeSafe',
+                    }, 'warn');
+                    return;
+                }
+                if (panel) resetJevTrackers();
+                finishCompareJevFilter(compareLocationKey, normalizedPrFileSet, counts,
+                    panel?.isConnected ? (focused() ? panel : bucket) : null);
+            });
+        }
+
+        if (focus) {
+            panel = buildCompareFocus(pr, baseSha, headSha, focus, updateCompareView);
+            bucket.before(panel);
+            lifetime.onAbort(() => panel.remove());
+            statusPopup.remove();
+            if (window.scrollY === startScrollY && panel.getBoundingClientRect().top > window.innerHeight / 2) {
+                panel.scrollIntoView({ block: 'start' });
             }
-        });
+            logCompareOutcome('focused on revised PR hunks', {
+                target: revisions.base, changedFiles: focus.changes.length,
+                droppedFiles: focus.dropped.length,
+            });
+        }
+        // Try immediately
+        updateCompareView();
+        scrollToFirstKeptFile();
 
         // Keep watching for progressively loaded file diffs. Huge compares
         // can stream more file cards minutes later as the user scrolls; keep a
@@ -6555,6 +6844,7 @@
         _compareWatchdogTimer = setInterval(() => {
             const now = Date.now();
             if (now - startedAt >= HARD_MAX_MS) return stopWatching(`${HARD_MAX_MS / 1000}s max`);
+            if (focused()) return;
             runCompareCollapsePass();
             if (!quietStatusShown && now - lastActivityAt >= QUIET_STATUS_MS) {
                 quietStatusShown = true;
@@ -6568,7 +6858,7 @@
             }
         }, WATCHDOG_MS);
         _compareObserver = new MutationObserver((mutations) => {
-            if (_ackTesting) return;
+            if (_ackTesting || focused()) return;
             if (!mutationBatchMightContainCompareFiles(mutations)) return;
             if (_compareDebounceTimer) clearTimeout(_compareDebounceTimer);
             _compareDebounceTimer = setTimeout(() => {
@@ -9626,11 +9916,11 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return tracked;
     }
 
-    function exactCompareDiffUrl(pr, baseSha, headSha) {
-        if (!pr?.owner || !pr?.repo ||
-            !isFullSha(String(baseSha || '')) ||
-            !isFullSha(String(headSha || ''))) return '';
-        return `https://github.com/${pr.owner}/${pr.repo}/compare/${baseSha}...${headSha}.diff`;
+    function fetchExactCompareDiff(pr, baseSha, headSha) {
+        if (!isFullSha(baseSha) || !isFullSha(headSha)) throw new Error('Expected full comparison SHAs');
+        const url = `https://github.com/${pr.owner}/${pr.repo}/compare/${baseSha}...${headSha}.diff`;
+        const api = `https://api.github.com/repos/${pr.owner}/${pr.repo}/compare/${baseSha}...${headSha}`;
+        return fetchGithubDiffOrPatchText(url, api, 'diff');
     }
 
     function encodeGitRefSegments(ref) {
@@ -9674,9 +9964,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             // The base belongs in the cache identity because changing only the
             // PR base changes the aggregate diff while the head stays the same.
             if (!exactBase) throw new Error(`PR patch does not identify head ${exactHead} and its base is unknown`);
-            const exactUrl = exactCompareDiffUrl(pr, exactBase, exactHead);
-            const exactApiUrl = `https://api.github.com/repos/${pr.owner}/${pr.repo}/compare/${encodeGitRefSegments(exactBase)}...${encodeGitRefSegments(exactHead)}`;
-            return stripDeletedFileBodiesFromPatch(await fetchGithubDiffOrPatchText(exactUrl, exactApiUrl, 'diff'));
+            return stripDeletedFileBodiesFromPatch(await fetchExactCompareDiff(pr, exactBase, exactHead));
         });
         return key ? rememberExactPRPatch(pr, exactBase, exactHead, request) : request;
     }
@@ -9700,11 +9988,6 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             'diff',
             { freshForMs: 0 },
         );
-    }
-
-    async function fetchPRPatchFilePaths(pr) {
-        // Only the aggregate diff identifies files still changed in the final PR
-        return extractPatchFilePaths(await fetchPRDiffText(pr));
     }
 
     function comparePatchUrl(path = location.pathname) {
@@ -19326,7 +19609,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         return check;
     }
 
-    function jevPost(kind, state, questions = JEV_QUESTIONS[kind], attempt = 0, budgetPageKey = '') {
+    function jevPost(kind, state, questions = JEV_QUESTIONS[kind], attempt = 0, budgetPageKey = '', canRetry = null) {
+        if (attempt && canRetry && !canRetry()) return Promise.resolve(null);
         if (!jevEnabled()) return Promise.reject(new Error('Jev disabled or paused'));
         if (kind === 'stack' && jevStackRejected) return Promise.reject(new Error('Jev stack review paused after a rejected request'));
         if (kind === 'line' && jevLineRejected) return Promise.reject(new Error('Jev line guide paused after a rejected request'));
@@ -19351,7 +19635,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 timeout: 15000,
                 onload: (r) => {
                     if ((r.status === 429 || r.status === 529) && attempt < 2) {
-                        setTimeout(() => jevPost(kind, state, questions, attempt + 1, budgetPageKey).then(resolve, reject), 500 * 2 ** attempt);
+                        setTimeout(() => jevPost(kind, state, questions, attempt + 1, budgetPageKey, canRetry)
+                            .then(resolve, reject), 500 * 2 ** attempt);
                         return;
                     }
                     if (r.status === 429 || r.status === 529) {
@@ -19401,9 +19686,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     function jevEvaluate(pr, kind, state, questions = JEV_QUESTIONS[kind], id = jevCacheId(kind, state, questions)) {
         const epoch = jevEpoch;
         const readingRequest = kind === 'line' || kind === 'description' || kind === 'pr_list';
-        const readingEnabled = () => kind === 'line' ? jevLineReadingEnabled()
-            : kind === 'description' ? jevDescriptionReadingEnabled()
-                : kind === 'pr_list' ? jevEnabled() && jevLineReadingPreferred() : true;
+        const compareRoot = pr.compare && _compareJevFilter?.root;
+        const readingEnabled = () => {
+            if (compareRoot && (!compareRoot.isConnected || _compareJevFilter?.root !== compareRoot)) return false;
+            if (kind === 'line') return jevLineReadingEnabled();
+            if (kind === 'description') return jevDescriptionReadingEnabled();
+            return kind !== 'pr_list' || (jevEnabled() && jevLineReadingPreferred());
+        };
         if (!readingEnabled()) {
             jevDiagnostic('work skipped', { kind, reason: jevReadingUnavailableReason(kind) }, { key: kind, intervalMs: 2000 });
             return Promise.resolve(null);
@@ -19441,20 +19730,19 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         jevPageScheduled++;
         const routePath = location.pathname;
         const routeHref = location.href;
+        const stillCurrent = () => epoch === jevEpoch && location.pathname === routePath &&
+            (kind !== 'pr_list' || location.href === routeHref) && readingEnabled();
         const pending = new Promise((resolve) => {
             const run = async () => {
                 try {
-                    if (location.pathname !== routePath || (kind === 'pr_list' && location.href !== routeHref)) return resolve(null);
-                    if (!readingEnabled()) return resolve(null);
+                    if (!stillCurrent()) return resolve(null);
                     jevDiagnostic('work waiting for public check', {
                         kind,
                         active: jevActive,
                         waiting: jevJobs.length,
                     }, { key: kind, intervalMs: 2000 });
                     if (!jevEnabled() || !(await jevPublicRepository(pr))) return resolve(null);
-                    if (location.pathname !== routePath || (kind === 'pr_list' && location.href !== routeHref)) return resolve(null);
-                    if (epoch !== jevEpoch || !jevEnabled()) return resolve(null);
-                    if (!readingEnabled()) return resolve(null);
+                    if (!stillCurrent() || !jevEnabled()) return resolve(null);
                     if (jevPagePostAttempts >= JEV_MAX_REQUESTS_PER_PAGE) return resolve(null);
                     const started = jevDiagnosticCount('started', kind);
                     jevDiagnostic('request started', {
@@ -19463,10 +19751,10 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         active: jevActive,
                         waiting: jevJobs.length,
                     }, { key: kind, intervalMs: 2000 });
-                    const result = await jevPost(kind, state, questions, 0, pageKey);
-                    if (epoch !== jevEpoch || !jevEnabled()) return resolve(null);
+                    const result = await jevPost(kind, state, questions, 0, pageKey, stillCurrent);
+                    if (!result || epoch !== jevEpoch || !jevEnabled()) return resolve(null);
                     jevWriteCache(id, result, pullRequestKey(pr));
-                    if (location.pathname !== routePath || (kind === 'pr_list' && location.href !== routeHref) || !readingEnabled()) return resolve(null);
+                    if (!stillCurrent()) return resolve(null);
                     const completed = jevDiagnosticCount('completed', kind);
                     jevDiagnostic('request completed', {
                         kind,
@@ -20782,6 +21070,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     function queueJevDiffUpdates(root) {
         if (_ackTesting || !jevEnabled() || root === document) return;
+        if (_compareJevFilter?.root && !_compareJevFilter.root.contains(root)) return;
         const file = root.closest?.(DIFF_FILE_SELECTOR);
         if (file) {
             // Rows added inside a watched file (Load diff, expanded context)
@@ -21836,6 +22125,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     function queueJevVisibleHunk({ pr, path, head, group, signature, context = {} }) {
         if (!jevEnabled()) return;
         const first = group.find((line) => !line.deleted) || group[0];
+        if (pr.compare && !jevCompareFileEligibility(first.cell.closest(DIFF_FILE_SELECTOR)).allowed) return;
         const meta = getDiffSelectionLineMeta(first.cell);
         if (meta?.lineNum) {
             // Use the line-number cell the location was read from: in split view
@@ -22313,7 +22603,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             return;
         }
         const pr = jevReviewPageContext();
-        const files = [...document.querySelectorAll(DIFF_FILE_SELECTOR)];
+        const files = [...(_compareJevFilter?.root || document).querySelectorAll(DIFF_FILE_SELECTOR)];
         let newlyObservedFiles = 0;
         let immediatelyQueuedFiles = 0;
         jevDiagnostic('page trigger started', {
@@ -28182,7 +28472,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
 
     function gatherCompareFileElements() {
         const entries = [];
-        for (const file of compareFileElements()) {
+        for (const file of compareFileElements(_compareJevFilter?.root || document)) {
             if (file.dataset.ackCompareHidden === '1' || file.style.display === 'none') continue;
             if (!isVisible(file)) continue;
             const anchor = file.querySelector(`${DIFF_FILE_HEADER_SELECTOR}, .file-info`) || file;
@@ -34589,6 +34879,209 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         }
     });
 
+    // A reduced #36318. The same file contains a shifted edit, an upstream
+    // context change, and a new test with two actual replacements.
+    function compareRevisionFixture(path = 'src/test/txdownload_tests.cpp') {
+        const patch = (base, at, context) => [
+            `diff --git a/${path} b/${path}`, `index ${base}..c0ffee1234567 100644`,
+            `--- a/${path}`, `+++ b/${path}`, `@@ -${at},4 +${at},4 @@ handle_missing_inputs`,
+            ' TxValidationState state_orphan;', '-state_orphan.Invalid("");',
+            '+state_orphan.Invalid("dummy-reason");', ' // Same neighboring line', ' ' + context, '',
+        ].join('\n');
+        const earlier = patch('00d824f50c881', 190, 'assert(false);');
+        const rebased = patch('2f84373a05b97', 198, 'AssertUnreachable();');
+        const added = [
+            '@@ -493,3 +493,3 @@ orphan_parent_request_survives_reject_from_other_peer',
+            ' TxValidationState state_orphan, state_reconsiderable;',
+            '-state_orphan.Invalid("");', '-state_reconsiderable.Invalid("");',
+            '+state_orphan.Invalid("dummy-reason");', '+state_reconsiderable.Invalid("dummy-reason");', '',
+        ].join('\n');
+        return { path, earlier, rebased, current: rebased + added, added };
+    }
+
+    ackTest('comparison focus skips upstream drift inside PR files and keeps the new test in #36318', () => {
+        const { path, earlier, rebased, current } = compareRevisionFixture();
+        const old = parseCompareRevision(earlier);
+        const focus = changedCompareHunks(old, parseCompareRevision(current));
+        ackDeepEq(focus.changes.map((entry) => [entry.path, entry.earlier.length,
+            entry.current.map((hunk) => hunk.newStart)]), [[path, 0, [493]]],
+            'only the additional test hunk survives, even though one replacement also occurs in the unchanged test');
+        ackDeepEq(changedCompareHunks(old, parseCompareRevision(rebased)).changes, [],
+            'a pure rebase has a distinct empty result');
+        ackEq(changedCompareHunks(old, parseCompareRevision(earlier)), null,
+            'ordinary comparisons with no evidence of rebasing stay native');
+    });
+
+    ackTest('comparison focus preserves moved, removed, reordered and repeated edits', () => {
+        const { earlier, current, added, rebased } = compareRevisionFixture();
+        const old = parseCompareRevision(earlier + added);
+        const compare = (text) => changedCompareHunks(old, parseCompareRevision(text)).changes[0];
+        const removed = compare(rebased);
+        ackEq(removed.earlier[0].oldStart, 493, 'an edit removed from a retained file stays visible');
+        ackEq(removed.current.length, 0);
+        for (const changed of [
+            current.replace('handle_missing_inputs', 'other_test'),
+            current.replace('Same neighboring line', 'Different neighboring line'),
+            current.replace('dummy-reason', 'changed-reason'),
+            current.replace('dummy-reason', 'dummy-reason '),
+        ]) {
+            const delta = compare(changed);
+            ackDeepEq([delta.earlier.length, delta.current.length], [1, 1],
+                'a different location, replacement or whitespace shows both patch versions');
+        }
+        const repeated = compare(current + added.replaceAll('493', '600'));
+        ackEq(repeated.current.length, 1, 'one old hunk cannot consume two new hunks');
+        const reordered = compare(rebased.replace('@@ -198', added.replaceAll('493', '100') + '@@ -198'));
+        ackDeepEq([reordered.earlier.length, reordered.current.length], [1, 1],
+            'a change in hunk order cannot disappear through unordered matching');
+        const second = compareRevisionFixture('src/moved.cpp');
+        const moved = changedCompareHunks(parseCompareRevision(earlier + second.earlier),
+            parseCompareRevision(rebased + second.earlier.replaceAll('190', '210')));
+        ackEq(moved.changes[0].path, 'src/moved.cpp', 'an edit moved in an identical base blob remains visible');
+        const dropped = changedCompareHunks(parseCompareRevision(earlier + second.earlier), parseCompareRevision(rebased));
+        ackDeepEq(dropped.dropped, ['src/moved.cpp'], 'dropped paths are reported separately from current files');
+    });
+
+    ackTest('comparison focus falls back for incomplete, binary, renamed or unsupported patches', () => {
+        const { earlier, rebased } = compareRevisionFixture();
+        for (const text of [
+            '', '<html>Sign in</html>\n', rebased.slice(0, -8), rebased.replace('198,4', '198,7'),
+            rebased + 'Diff truncated\n',
+            rebased + rebased, rebased + 'diff --git a/missing b/missing\n',
+            rebased + 'diff --git a/icon b/icon\nBinary files a/icon and b/icon differ\n',
+            rebased.replace('index ', 'old mode 100644\nnew mode 100755\nindex '),
+            rebased.replace('b/src/test/', 'b/renamed/'),
+        ]) {
+            ackEq(changedCompareHunks(parseCompareRevision(earlier), parseCompareRevision(text)), null,
+                'uncertain comparisons keep the original file view');
+        }
+    });
+
+    ackTest('comparison focus renders added and deleted files as literal source with correct line numbers', () => {
+        const { earlier, rebased } = compareRevisionFixture();
+        const created = [
+            'diff --git a/new b/new', 'new file mode 100644', 'index 0000000..abcdef1',
+            '--- /dev/null', '+++ b/new', '@@ -0,0 +1 @@', '+<strong>literal</strong>', '',
+        ].join('\n');
+        const deleted = [
+            'diff --git a/old b/old', 'deleted file mode 100644', 'index abcdef1..0000000',
+            '--- a/old', '+++ /dev/null', '@@ -1 +0,0 @@', '-gone', '\\ No newline at end of file', '',
+        ].join('\n');
+        const focus = changedCompareHunks(parseCompareRevision(earlier), parseCompareRevision(rebased + created + deleted));
+        const panel = buildCompareFocus({ pr: 1 }, 'a'.repeat(40), 'b'.repeat(40), focus, () => {});
+        ackDeepEq(qsa(panel, 'th').map((el) => el.textContent.split(' · ')[1]), ['@@ -0,0 +1 @@', '@@ -1 +0,0 @@']);
+        ackDeepEq(qsa(panel, '[data-line-number]').map((el) => [el.dataset.diffSide, el.dataset.lineNumber]),
+            [['right', '1'], ['left', '1']], 'the empty side and newline note consume no numbers');
+        ackEq(panel.querySelector('.ack-add .blob-code').textContent, '<strong>literal</strong>');
+        ackEq(panel.querySelector('.ack-add strong'), null, 'source remains plain text');
+    });
+
+    ackTest('comparison focus verifies the repository and current head before reading exact patches', async () => {
+        const pr = { owner: 'audit', repo: 'review', pr: 8 };
+        const before = 'a'.repeat(40), after = 'b'.repeat(40), base = 'c'.repeat(40);
+        const { earlier, current } = compareRevisionFixture();
+        const oldFetch = gmFetch, oldPage = gmFetchPageText, oldText = gmFetchText;
+        const urls = [];
+        const load = () => fetchCompareRevisionPair(pr, before, after, () => true);
+        try {
+            const info = { number: 8, head: { sha: after }, base: { sha: base }, changed_files: 1 };
+            gmFetch = async () => ({ ...info, head: { sha: 'e'.repeat(40) } });
+            gmFetchText = async (url) => { urls.push(url); return url.endsWith(before + '.diff') ? earlier : current; };
+            ackEq(await load(), null, 'historical pairs never pick up a newer PR head');
+            gmFetch = async () => ({ ...info, merged: true });
+            ackEq(await load(), null, 'a merged base might already contain the PR');
+            gmFetch = async () => { throw new Error('rate limited'); };
+            const layout = { repository: { ownerLogin: 'other', name: pr.repo },
+                pullRequest: { number: 8, baseSha: base, headSha: after } };
+            gmFetchPageText = async () => '<react-app app-name="repo"><script type="application/json" data-target="react-app.embeddedData">' +
+                JSON.stringify({ payload: { pullRequestsLayoutRoute: layout } }) + '</script></react-app>';
+            ackEq(await load(), null, 'the HTML fallback must identify the same repo');
+            ackEq(urls.length, 0, 'no diff is requested before verification');
+            layout.repository.ownerLogin = pr.owner;
+            ackEq((await load()).focus.changes.length, 1, 'the commits page works during an API outage');
+            ackDeepEq(urls, [before, after].map((sha) => `https://github.com/audit/review/compare/${base}...${sha}.diff`),
+                'each patch uses the same pinned target and its own exact tip');
+            gmFetch = async () => ({ ...info, changed_files: 2 });
+            ackEq(await load(), null, 'a short current file list cannot replace the paginated fallback');
+        } finally {
+            gmFetch = oldFetch;
+            gmFetchPageText = oldPage;
+            gmFetchText = oldText;
+        }
+    });
+
+    ackTest('comparison focus switches between the two views without reloading files or classifying hidden lines', async () => {
+        const oldUrl = location.href;
+        const oldFetch = gmFetch, oldText = gmFetchText, oldLifetime = ensureAckLifetime;
+        const oldActive = _compareActive, oldPath = _comparePath, oldFilter = _compareJevFilter;
+        const lifetime = createAckLifetime(1, 'comparison fixture');
+        const before = 'a'.repeat(40), after = 'b'.repeat(40), base = 'c'.repeat(40);
+        const { path, earlier, current } = compareRevisionFixture();
+        const bucket = document.createElement('div');
+        bucket.id = 'files_bucket';
+        bucket.innerHTML = `<div class="file" data-tagsearch-path="unrelated.cpp"></div>` +
+            `<div class="file" data-tagsearch-path="${path}"></div>`;
+        const [other, original] = bucket.children;
+        const requests = [];
+        document.body.append(bucket);
+        try {
+            history.replaceState(null, '', `/audit/demo/compare/${before}..${after}?pr=36318`);
+            ensureAckLifetime = () => lifetime;
+            _compareActive = false;
+            _comparePath = '';
+            gmFetch = async (url) => {
+                requests.push(url);
+                return { number: 36318, head: { sha: after }, base: { sha: base }, changed_files: 1 };
+            };
+            gmFetchText = async (url) => {
+                requests.push(url);
+                return url.endsWith(before + '.diff') ? earlier : current;
+            };
+            await autoCollapseCompareFiles();
+            await Promise.resolve();
+            const panel = bucket.previousElementSibling;
+            ackAssert(panel?.matches('.ack-compare-focus'), 'a compact review is inserted before GitHub’s files');
+            const card = panel.querySelector('.file');
+            ackEq(readDiffFilePath(card), path);
+            const rows = qsa(card, 'tr').map(jevChangedRow).filter(Boolean);
+            ackDeepEq(rows.map(({ cell }) => {
+                const { side, lineNum } = getDiffSelectionLineMeta(cell);
+                return side + lineNum;
+            }), ['L494', 'L495', 'R494', 'R495'], 'the patch rows use the original code navigation and reading guide');
+            ackDeepEq(qsa(card, 'mark').map((el) => el.textContent), ['dummy-reason', 'dummy-reason']);
+            ackEq(jevComparisonRelevantChanged(card, path, rows).unrelatedSides, 0, 'word highlights preserve exact text');
+            ackAssert(jevCompareFileEligibility(card).allowed && !jevCompareFileEligibility(original).allowed,
+                'only the focused card is eligible, even when the native card has the same name');
+            const toggle = panel.querySelector('button');
+            toggle.click();
+            await Promise.resolve();
+            ackAssert(jevCompareFileEligibility(original).allowed && !jevCompareFileEligibility(card).allowed,
+                'including the rebase reverses eligibility');
+            ackEq(other.dataset.ackCompareHidden, '1', 'unrelated files still stay hidden');
+            toggle.click();
+            await Promise.resolve();
+            ackAssert(!jevCompareFileEligibility(original).allowed && jevCompareFileEligibility(card).allowed,
+                'only the compact comparison is eligible again');
+            await autoCollapseCompareFiles();
+            ackEq(requests.length, 3, 'one metadata read and two immutable diffs, including across repeat injections');
+            ackEq(document.querySelectorAll('.ack-compare-focus').length, 1);
+            lifetime.ac.abort();
+            ackAssert(!panel.isConnected, 'navigation restores the original comparison');
+        } finally {
+            lifetime.ac.abort();
+            clearCompareWatcher();
+            bucket.remove();
+            document.getElementById('ack-compare-collapse')?.remove();
+            history.replaceState(null, '', oldUrl);
+            gmFetch = oldFetch;
+            gmFetchText = oldText;
+            ensureAckLifetime = oldLifetime;
+            _compareActive = oldActive;
+            _comparePath = oldPath;
+            _compareJevFilter = oldFilter;
+        }
+    });
+
     ackTest('comparison fallback uses final files after an intermediate change is reverted', async () => {
         const originalText = gmFetchText;
         const calls = [];
@@ -34598,7 +35091,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 return url.endsWith('.diff') ? 'diff --git a/kept.cpp b/kept.cpp\n' :
                     'diff --git a/reverted.cpp b/reverted.cpp\ndiff --git a/kept.cpp b/kept.cpp\n';
             };
-            ackDeepEq(await fetchPRPatchFilePaths({ owner: 'audit', repo: 'compare', pr: '1' }), ['kept.cpp'],
+            ackDeepEq(extractPatchFilePaths(await fetchPRDiffText({ owner: 'audit', repo: 'compare', pr: '1' })), ['kept.cpp'],
                 'the reverted intermediate file does not become relevant');
             ackEq(calls.length, 1, 'one aggregate diff provides the final file set');
         } finally { gmFetchText = originalText; }
@@ -36414,6 +36907,35 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackAssert(docInjectors.includes("name: 'diffSelection', when: (ctx) => ctx.onPR || ctx.onCompare"),
             'compare pages retain the selection explanation UI');
         ackAssert(JEV_MAX_REQUESTS_PER_PAGE <= 40, 'batched Jev work has one bounded per-page account budget');
+    });
+
+    ackTest('Jev cancels a comparison retry if the user hid that view during backoff', async () => {
+        const original = { GM_getValue, GM_xmlhttpRequest, jevPublicRepository, jevConfigured, jevCacheMemory,
+            jevPageKey, jevPageScheduled, jevPagePostAttempts, _compareJevFilter };
+        const oldTimeout = window.setTimeout;
+        let posts = 0, retry;
+        try {
+            jevConfigured = true;
+            jevCacheMemory = [];
+            jevPublicRepository = async () => true;
+            GM_getValue = (key, fallback) => key === 'jev_api_key' ? 'synthetic-key' : fallback;
+            GM_xmlhttpRequest = ({ onload }) => onload({ status: ++posts === 1 ? 429 : 500 });
+            window.setTimeout = (run) => { retry = run; return 1; };
+            _compareJevFilter = { root: document.body };
+            const pr = { owner: 'audit', repo: 'retry', pr: '4', compare: true };
+            const pending = jevEvaluate(pr, 'hunk', { path: 'test.cpp' });
+            await Promise.resolve();
+            ackAssert(retry && posts === 1, 'the first request is waiting to retry');
+            _compareJevFilter = { root: document.head };
+            retry();
+            ackEq(await pending, null);
+            ackDeepEq([posts, jevPagePostAttempts, jevPageScheduled, jevCacheMemory.length], [1, 1, 0, 0],
+                'no second POST, extra charge to the budget or cancelled result in the cache');
+        } finally {
+            window.setTimeout = oldTimeout;
+            ({ GM_getValue, GM_xmlhttpRequest, jevPublicRepository, jevConfigured, jevCacheMemory,
+                jevPageKey, jevPageScheduled, jevPagePostAttempts, _compareJevFilter } = original);
+        }
     });
 
     ackTest('Jev applies the combined request cap before queueing new work', async () => {
@@ -48713,7 +49235,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackAssert(fn.includes('pulls/${prNum}/files'), 'fetches current PR files');
         ackAssert(!fn.includes('compare/${baseBranch}...${headSha}'), 'does not re-add files from an old compare head');
         ackAssert(!fn.includes('compare/${baseBranch}...${baseSha}'), 'does not re-add files from the old base version');
-        ackAssert(fn.includes('fetchPRPatchFilePaths'), 'falls back to the same-origin PR patch when REST API is unavailable');
+        ackAssert(fn.includes('extractPatchFilePaths(await finalDiffRequest)'), 'falls back to the same aggregate diff when REST API is unavailable');
         ackAssert(fn.includes('fileSources.patch'), 'records patch fallback path count');
         ackAssert(fn.includes('noteCompareApiError'), 'keeps optional compare API failures quiet when rate-limited');
         ackAssert(fn.includes('currentPrFilesIncomplete'), 'patch fallback supplements partial REST file lists');

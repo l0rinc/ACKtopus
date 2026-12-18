@@ -344,8 +344,13 @@ PR-list emojis identify topic and action evidence: 🧹 simple cleanup, 🚦 val
 
 ### Focused compare/diff views
 
+For a two-dot force-push link such as `/compare/<old>..<new>?pr=1234`, ACKtopus checks whether the second full commit ID is still the PR head. If a shared file changed upstream, ACKtopus compares each revision’s patch against its own merge base with the same target commit. This keeps a new edit visible even inside a file with hundreds of unrelated changes. **Earlier PR patch** and **Current PR patch** show the hunks that differ, with edits highlighted inside paired lines. Files dropped from the PR are listed separately.
+
+Use **Include rebase** to inspect GitHub’s comparison for the current PR files, then **Hide rebase** to return. Switching views reuses the downloaded patches. The focused view matches text and nearby context, so a rebase can still affect behavior even when no changed hunks are detected. Historical heads, direct line links, whitespace-filtered comparisons and unsupported or incomplete patches retain GitHub’s file view.
+
 On compare-style views, ACKtopus collapses files that are absent from the latest PR file list so an older force-push side cannot keep a stale file visible. If the file-list API is unavailable, the fallback uses the aggregate PR diff so intermediate changes that were later reverted cannot keep a file visible. Navigating away prevents an older filtering pass from modifying the new page. It recognizes both classic and current React diff cards, including cards GitHub replaces while streaming a large comparison. Force-push compare links are marked with 🔍 and get a `?pr=1234` parameter so the compare page keeps its PR context even if you edit the compared hashes manually. If ACKtopus cannot detect a PR for a compare range, it leaves an obvious warning popup and tells you to add `?pr=1234` to the URL. Selection explanations on an unlinked compare page use the compare patch directly and do not call PR-only endpoints with the range as a fake PR number.
-After collapsing unrelated files, it also scrolls to the first remaining open file.
+After collapsing unrelated files, it scrolls to the first remaining open file unless you followed a link to a specific location.
+
 On repository pages, ACKtopus rewrites one-sided or cross-fork compare links so new PRs target your fork’s base branch instead of GitHub’s upstream-parent default. An adjacent **Open upstream** button keeps the original upstream target available. In alternate toolbar mode, the main button targets upstream and the adjacent button becomes **Open fork**. ACKtopus reads the base branch from the compare URL or GitHub’s page metadata when available, and falls back to fetching and caching the repository default branch.
 
 ### GitHub layout compatibility
