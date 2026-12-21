@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.371
+// @version      1.372
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -12206,7 +12206,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         if (flags) meta.push(`* State: ${flags}`);
         const parts = [title, meta.join('\n')].filter(Boolean);
         const targetContext = getPendingReviewTargetContext(comment);
-        if (targetContext) parts.push(`### Target line context\n\`\`\`diff\n${targetContext}\n\`\`\``);
+        if (targetContext) parts.push(`### Target line context\n${fencedBlock(targetContext, 'diff')}`);
         parts.push(`### Pending comment\n${comment.markdown}`);
         if (comment.threadContext && comment.threadContext.includes('## Prior thread context')) {
             parts.push(`### Visible thread context\n${comment.threadContext}`);
@@ -12394,6 +12394,12 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return '`'.repeat(maxRun + 1);
     }
 
+    // A code block whose fence is longer than any run of backticks inside it.
+    function fencedBlock(text, lang = '') {
+        const fence = codeFenceForText(text);
+        return `${fence}${lang}\n${text}\n${fence}`;
+    }
+
     // --- Full PR Context Builder ---
     // Gathers everything about a PR into a single markdown document.
     // onProgress(msg) is called with status updates for the UI.
@@ -12529,7 +12535,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             if (permalinks.length === 1) threadMeta.push(`* Permalink: ${permalinks[0]}`);
             else if (permalinks.length > 1) threadMeta.push(`* Permalinks: ${permalinks.join(', ')}`);
             if (includeCodeContext && first.codeContext)
-                threadMeta.push(`* Code context:\n\`\`\`\n${first.codeContext}\n\`\`\``);
+                threadMeta.push(`* Code context:\n${fencedBlock(first.codeContext)}`);
             const threadLines = thread
                 .map((c) => {
                     const datePart = c.date ? ` (${c.date})` : '';
@@ -12640,7 +12646,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             try {
                 const patch = await fetchComparePatch();
                 onProgress('Done');
-                return patch ? `# Compare: ${location.href}\n\n## Patch\n\`\`\`patch\n${patch}\n\`\`\`` : '';
+                return patch ? `# Compare: ${location.href}\n\n## Patch\n${fencedBlock(patch, 'patch')}` : '';
             } catch (_) {
                 onProgress('Done');
                 return '';
@@ -12703,7 +12709,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         onProgress('Fetching commit patch...');
         try {
             const patch = await fetchCommitPatch(ctx, sha);
-            if (patch) parts.push(`## Commit Patch\n\`\`\`patch\n${patch}\n\`\`\``);
+            if (patch) parts.push(`## Commit Patch\n${fencedBlock(patch, 'patch')}`);
         } catch (_) {}
 
         onProgress('Done');
@@ -13116,9 +13122,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             '## Attached PR Patch',
             prUrl ? `Source PR: ${prUrl}` : '',
             'This patch was inserted after the prompt was generated. Use it as source evidence for the audio-guide investigation. Do not copy the raw patch back unless the user explicitly asks.',
-            '```patch',
-            text,
-            '```',
+            fencedBlock(text, 'patch'),
         ]
             .filter(Boolean)
             .join('\n');
@@ -13153,8 +13157,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         el._ackHighlightRestore = { orig, timer };
     }
 
-    // Replace [ref:N] markers in rendered HTML with clickable navigation links.
-    // Skips content inside <pre> and <code> blocks to avoid corrupting code.
     // The linkable items a reply cites, in a form that can be stored with it.
     // A sparse array keeps the numbers; storage needs null for the gaps.
     function citedPageItems(text, pageIndex) {
@@ -13168,6 +13170,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         return refs.length ? Array.from(refs, (item) => item || null) : null;
     }
 
+    // Replace [ref:N] markers in rendered HTML with clickable navigation links.
+    // Skips content inside <pre> and <code> blocks to avoid corrupting code.
     function linkifyRefs(html, pageIndex) {
         if (!pageIndex?.length) return html;
         // Split HTML into segments: code blocks (immutable) vs rest (mutable)
@@ -18705,7 +18709,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (isResolved) meta.push(`* Resolved: yes`);
         if (meta.length > 0) parts.push(`## Metadata\n${meta.join('\n')}`);
         const codeContext = getCommentCodeContext(root, threadRoot, loc) || getEmbeddedDiffLineContext(file, line, commitSha);
-        if (codeContext) parts.push(`## Target line context\n\`\`\`diff\n${codeContext}\n\`\`\``);
+        if (codeContext) parts.push(`## Target line context\n${fencedBlock(codeContext, 'diff')}`);
 
         const selectedMeta = [`* Author: ${author}`, date ? `* Date: ${date}` : '', `* Permalink: ${permalink}`].filter(
             Boolean,
