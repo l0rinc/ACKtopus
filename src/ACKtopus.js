@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.375
+// @version      1.376
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -10922,7 +10922,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         if (!body) return null;
         const htmlUrl = raw.html_url || raw._links?.html?.href || '';
         const path = raw.path || '';
-        const line = raw.line || raw.original_line || raw.position || '';
+        // `position` counts lines within the diff, so it is not a line number.
+        const line = raw.line || raw.original_line || '';
         const commitSha = raw.commit_id || raw.original_commit_id || '';
         const isReply = !!raw.in_reply_to_id;
         return {
@@ -11939,7 +11940,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         const body = String(raw.body || raw.bodyText || raw.markdown || raw.text || '').trim();
         if (!body) return null;
         const path = raw.path || raw.file || thread?.path || '';
-        const line = raw.line || raw.originalLine || raw.original_line || raw.position || thread?.line || '';
+        const line = raw.line || raw.originalLine || raw.original_line || thread?.line || '';
         const commitSha = String(raw.commit?.oid || raw.commit_id || raw.commitId || raw.originalCommit?.oid || '')
             .trim()
             .slice(0, 12);
