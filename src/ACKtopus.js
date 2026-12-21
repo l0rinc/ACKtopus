@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.380
+// @version      1.381
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -32894,6 +32894,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         let jumpDiffSearchTimer = null;
         let jumpDiffSearchToken = 0;
         let jumpDiffSearchRunning = false;
+        let jumpDiffFailures = 0;
         let jumpDiffSearchQuery = '';
         const commitDiffSearchText = new Map(); // sha -> lowercased commit patch
         const visibleJumpItems = () => jumpItems.filter((item) => item.style.display !== 'none');
@@ -32917,7 +32918,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 ? `Searching diffs ${loaded}/${commits.length}${diffMatches ? `, ${diffMatches} hit${diffMatches === 1 ? '' : 's'}` : ''}`
                 : loaded === commits.length
                   ? `Diff search complete${diffMatches ? `, ${diffMatches} hit${diffMatches === 1 ? '' : 's'}` : ''}`
-                  : 'Type to search commit diffs';
+                  : jumpDiffFailures
+                    ? `Diff search incomplete, ${jumpDiffFailures} could not be loaded`
+                    : 'Type to search commit diffs';
         };
         const paintJumpItem = (item) => {
             const idx = Number(item.dataset.ackIndex || '-1');
@@ -33002,6 +33005,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 return;
             }
             jumpDiffSearchRunning = true;
+            jumpDiffFailures = 0;
             updateJumpDiffStatus(query);
             let loaded = loadedDiffCount();
             const workers = Array.from({ length: Math.min(4, pending.length) }, async () => {
@@ -33012,7 +33016,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                         const patch = await fetchCommitPatch(pr, commit.sha);
                         commitDiffSearchText.set(commit.sha, String(patch || '').toLowerCase());
                     } catch (_) {
-                        commitDiffSearchText.set(commit.sha, '');
+                        // Leave it unset, so the next search tries again.
+                        if (token === jumpDiffSearchToken) jumpDiffFailures++;
                     }
                     loaded++;
                     if (token !== jumpDiffSearchToken) return;
