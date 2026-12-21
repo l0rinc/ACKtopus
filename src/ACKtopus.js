@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.351
+// @version      1.352
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -22397,18 +22397,18 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             declarations.push(`$n${index}:Int!`);
             variables[`n${index}`] = Number(entry.pr.pr);
             return `p${index}:pullRequest(number:$n${index}) {
-                number title body author { login } authorAssociation headRefOid updatedAt
+                number title body author { login __typename } authorAssociation headRefOid updatedAt
                 additions deletions changedFiles mergeable mergeStateStatus isDraft
                 labels(first:30) { nodes { name } }
                 files(first:100) { nodes { path } pageInfo { hasNextPage } }
                 commits(last:1) { nodes { commit { statusCheckRollup { state } } } }
-                comments(last:100) { nodes { author { login } body createdAt } pageInfo { hasPreviousPage } }
+                comments(last:100) { nodes { author { login __typename } body createdAt } pageInfo { hasPreviousPage } }
                 reviews(last:100,states:[APPROVED,COMMENTED,CHANGES_REQUESTED,DISMISSED]) {
-                    nodes { author { login } body state submittedAt commit { oid } }
+                    nodes { author { login __typename } body state submittedAt commit { oid } }
                     pageInfo { hasPreviousPage }
                 }
                 reviewThreads(last:100) { nodes { isResolved comments(last:100) {
-                    nodes { author { login } body createdAt state }
+                    nodes { author { login __typename } body createdAt state }
                     pageInfo { hasPreviousPage }
                 } } pageInfo { hasPreviousPage } }
             }`;
@@ -22421,6 +22421,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const login = String(viewer || '').toLowerCase();
         const author = String(data.author?.login || data.user?.login || '').toLowerCase();
         const own = !!login && login === author;
+        // GraphQL marks bots by type and returns their login without "[bot]".
+        const isBot = (actor) => actor?.__typename === 'Bot' || /\[bot\]$/i.test(actor?.login || '');
         const comments = data.comments?.nodes || [];
         const reviews = (data.reviews?.nodes || []).filter((r) => r.state !== 'PENDING' && r.submittedAt);
         const threads = data.reviewThreads?.nodes || [];
@@ -22456,11 +22458,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const replies = (t.comments?.nodes || []).filter((c) => c.state === 'SUBMITTED');
             const last = replies[replies.length - 1];
             return !t.isResolved && last && String(last.author?.login || '').toLowerCase() !== author &&
-                !/\[bot\]$/i.test(last.author?.login || '');
+                !isBot(last.author);
         }).length;
         if (unanswered) actions.push(['💬', `${unanswered} unresolved review thread(s) end with another author's published comment.`]);
         if (own) {
-            const conversation = [...comments, ...reviews].filter((c) => c.author?.login && !/\[bot\]$/i.test(c.author.login))
+            const conversation = [...comments, ...reviews].filter((c) => c.author?.login && !isBot(c.author))
                 .sort((a, b) => String(b.submittedAt || b.createdAt).localeCompare(String(a.submittedAt || a.createdAt)));
             if (conversation[0] && conversation[0].author.login.toLowerCase() !== author) {
                 actions.push(['📬', 'The latest fetched conversation comment or review is from someone else. Check whether it needs a reply.']);
@@ -48628,6 +48630,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const facts = jevPullListFacts(data, 'viewer');
         ackDeepEq(facts.actions.map((a) => a[0]), ['🔀', '❌', '💬']);
         ackAssert(facts.actions[2][1].startsWith('1 unresolved'), 'resolved and author-replied threads are excluded');
+        data.reviewThreads.nodes[0].comments.nodes[0].author.__typename = 'Bot';
+        ackDeepEq(jevPullListFacts(data, 'viewer').actions.map((a) => a[0]), ['🔀', '❌'], 'bot replies need no answer');
         ackEq(jevPullListFacts({ author: { login: 'viewer' } }, 'viewer').actions[0][0], '❔', 'missing evidence is not all-clear');
     });
 
