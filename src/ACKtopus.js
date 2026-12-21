@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.415
+// @version      1.416
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -388,22 +388,22 @@
         return document.querySelector(PR_SSR_SCRIPT_SELECTOR);
     }
 
-    let _prSSRDataCache = null;
+    const _prSSRDataCache = new WeakMap();
 
     // Hot paths read the embedded PR payload (often megabytes) many times per
     // page, so parse it once per script element and exact content.
-    function readPRSSRDataRecord() {
-        const element = prSSRScriptElement();
+    function readPRSSRDataRecord(element = prSSRScriptElement()) {
         const text = element?.textContent || '';
         if (!text) return null;
-        if (_prSSRDataCache?.element === element && _prSSRDataCache.text === text) return _prSSRDataCache;
+        const cached = _prSSRDataCache.get(element);
+        if (cached?.text === text) return cached;
         const record = { element, text, data: null, error: '', pendingReview: undefined };
         try {
             record.data = JSON.parse(text);
         } catch (error) {
             record.error = error?.message || String(error);
         }
-        _prSSRDataCache = record;
+        _prSSRDataCache.set(element, record);
         return record;
     }
 
@@ -5559,39 +5559,42 @@
     }
 
     function pullRequestListMetadata(root, repo) {
-        const metadata = new Map();
-        if (!repo) return metadata;
+        if (!repo) return new Map();
+        let metadata;
         const doc = root?.ownerDocument || document;
         const scripts = new Set([
             ...qsa(root, 'script[type="application/json"][data-target="react-app.embeddedData"]'),
             ...(root === doc ? [] : qsa(doc, 'script[type="application/json"][data-target="react-app.embeddedData"]')),
         ]);
         for (const script of scripts) {
-            let data;
-            try { data = JSON.parse(script.textContent || ''); } catch (_) { continue; }
-            const results = data?.payload?.repoPullsDashboardContentRoute?.results;
+            const record = readPRSSRDataRecord(script);
+            const results = record?.data?.payload?.repoPullsDashboardContentRoute?.results;
             if (!Array.isArray(results)) continue;
-            for (const item of results) {
-                if (item?.repoNameWithOwner !== repo.repoKey || !Number.isInteger(Number(item?.number))) continue;
-                const pr = { owner: repo.owner, repo: repo.repo, pr: String(item.number) };
-                const revision = pullRequestSizeRevisionFields(item);
-                if (revision) metadata.set(pullRequestSizeIdentity(pr), revision);
+            if (record.list?.repoKey !== repo.repoKey) {
+                const revisions = new Map();
+                for (const item of results) {
+                    if (item?.repoNameWithOwner !== repo.repoKey || !Number.isInteger(Number(item?.number))) continue;
+                    const revision = pullRequestSizeRevisionFields(item);
+                    if (revision) revisions.set(pullRequestSizeIdentity({ ...repo, pr: String(item.number) }), revision);
+                }
+                record.list = { repoKey: repo.repoKey, revisions };
             }
+            metadata = metadata ? new Map([...metadata, ...record.list.revisions]) : record.list.revisions;
         }
-        return metadata;
+        return metadata || new Map();
     }
 
-    function findPullRequestListEntries(root, repo) {
+    const PULL_REQUEST_LIST_LINK_SELECTOR =
+        'a[data-testid="listitem-title-link"][href*="/pull/"], a[data-hovercard-type="pull_request"][href], ' +
+        'a[data-hovercard-url*="/pull/"][href], a[id^="issue_"][href*="/pull/"]';
+
+    function findPullRequestListEntries(root, repo, links = null) {
         if (!repo) return [];
         const entries = [];
         const seen = new Set();
         // Parsed only once a row is found: most injector roots hold no PR links.
         let metadata = null;
-        for (const link of qsa(
-            root,
-            'a[data-testid="listitem-title-link"][href*="/pull/"], a[data-hovercard-type="pull_request"][href], ' +
-                'a[data-hovercard-url*="/pull/"][href], a[id^="issue_"][href*="/pull/"]',
-        )) {
+        for (const link of links || qsa(root, PULL_REQUEST_LIST_LINK_SELECTOR)) {
             let url;
             try {
                 url = new URL(link.getAttribute('href') || '', location.origin);
@@ -19882,6 +19885,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const routeHref = location.href;
         const stillCurrent = () => epoch === jevEpoch && location.pathname === routePath &&
             (kind !== 'pr_list' || location.href === routeHref) && readingEnabled();
+        const canSend = () => stillCurrent() && jevEnabled() && pr.targetsCurrent?.() !== false;
         const pending = new Promise((resolve) => {
             const run = async () => {
                 try {
@@ -19892,7 +19896,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         waiting: jevJobs.length,
                     }, { key: kind, intervalMs: 2000 });
                     if (!jevEnabled() || !(await jevPublicRepository(pr))) return resolve(null);
-                    if (!stillCurrent() || !jevEnabled()) return resolve(null);
+                    if (!canSend()) return resolve(null);
                     if (jevPagePostAttempts >= JEV_MAX_REQUESTS_PER_PAGE) {
                         jevDiagnostic('page request cap reached', {
                             kind,
@@ -19908,7 +19912,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         active: jevActive,
                         waiting: jevJobs.length,
                     }, { key: kind, intervalMs: 2000 });
-                    const result = await jevPost(kind, state, questions, 0, pageKey, stillCurrent);
+                    const result = await jevPost(kind, state, questions, 0, pageKey, canSend);
                     if (!result || epoch !== jevEpoch || !jevEnabled()) return resolve(null);
                     jevWriteCache([{ id, result, prKey: pullRequestKey(pr) }]);
                     if (!stillCurrent()) return resolve(null);
@@ -22672,15 +22676,21 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const current = () => generation === jevPullListGeneration && location.href === href &&
             (getCurrentGitHubLogin(document) || '') === viewer && hashPrompt(patAuthHeaderValue() || 'anonymous') === auth &&
             jevEnabled() && jevLineReadingPreferred();
-        const render = (entry, record) => {
-            if (!current() || !entry.link.isConnected) return;
-            const latest = findPullRequestListEntries(scanRoot, repo).find((e) => e.identity === entry.identity);
-            if (latest && keyFor(latest) === inputKeys.get(entry.identity)) renderJevPullList(latest, record);
+        // GitHub can recycle a link or replace its revision while the requests are in flight.
+        // Re-read only this batch's links, using the same row parser as the initial scan.
+        const currentRows = (batch) => {
+            const links = batch.map((entry) => entry.link)
+                .filter((link) => link.isConnected && scanRoot.contains(link) && link.matches(PULL_REQUEST_LIST_LINK_SELECTOR));
+            const latest = findPullRequestListEntries(scanRoot, repo, links);
+            return new Map(latest.filter((entry) => keyFor(entry) === inputKeys.get(entry.identity))
+                .map((entry) => [entry.identity, entry]));
         };
         jevDiagnostic('PR list started', { rows: pending.length, authenticated: !!patAuthHeaderValue(), viewer });
         (async () => {
             for (let offset = 0; offset < pending.length && current(); offset += 5) {
-                const batch = pending.slice(offset, offset + 5);
+                const slice = pending.slice(offset, offset + 5);
+                const batch = offset ? [...currentRows(slice).values()] : slice;
+                if (!batch.length) continue;
                 let dataRows;
                 try {
                     if (patAuthHeaderValue()) {
@@ -22695,14 +22705,17 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         ).catch(() => null)));
                     }
                 } catch (error) {
+                    if (!current()) break;
                     jevDiagnostic('PR list metadata failed', { message: String(error.message || error), rows: batch.length }, { level: 'warn' });
                     for (const entry of batch) jevPullListRecords.set(inputKeys.get(entry.identity), { at: Date.now() });
                     continue;
                 }
                 if (!current()) break;
-                const uncached = [];
+                let uncached = [];
+                const latest = currentRows(batch);
                 for (let index = 0; index < batch.length; index++) {
-                    const entry = batch[index];
+                    const entry = latest.get(batch[index].identity);
+                    if (!entry) continue;
                     const data = dataRows[index];
                     if (!data) {
                         jevPullListRecords.set(inputKeys.get(entry.identity), { at: Date.now() });
@@ -22711,7 +22724,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     const head = data.headRefOid || data.head?.sha;
                     const updated = data.updatedAt || data.updated_at;
                     const normalizeTitle = (text) => String(text || '').replace(/`/g, '').replace(/\s+/g, ' ').trim();
-                    if (keyFor(entry) !== inputKeys.get(entry.identity) ||
+                    if ((data.number != null && String(data.number) !== entry.pr.pr) ||
                         (entry.pr.headSha && entry.pr.headSha !== head) ||
                         (entry.pr.updatedAt && updated && updated < entry.pr.updatedAt) ||
                         normalizeTitle(entry.link.textContent) !== normalizeTitle(data.title)) {
@@ -22724,13 +22737,29 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     const result = jevReadCache(id);
                     const record = { data, viewer, result, at: Date.now() };
                     jevPullListRecords.set(inputKeys.get(entry.identity), record);
-                    render(entry, record);
+                    renderJevPullList(entry, record);
                     if (!result) uncached.push({ entry, record, state, id });
                 }
-                if (uncached.length && current()) {
+                while (uncached.length && current()) {
+                    // A queued request can wait for the public check or a rate-limit retry.
+                    // If any targets disappeared, rebuild the numbered questions for the rest.
+                    let remaining;
+                    const targetsCurrent = () => {
+                        if (!current()) return false;
+                        const rows = currentRows(batch);
+                        if (uncached.every((item) => rows.has(item.entry.identity))) return true;
+                        remaining = uncached.filter((item) => rows.has(item.entry.identity));
+                        return false;
+                    };
                     const questions = jevReadingQuestions('pr_list', uncached.length, repo);
-                    const result = await jevEvaluate({ owner: repo.owner, repo: repo.repo, pr: 'list' },
+                    const result = await jevEvaluate({ owner: repo.owner, repo: repo.repo, pr: 'list', targetsCurrent },
                         'pr_list', { targets: uncached.map((item) => item.state) }, questions);
+                    if (remaining) {
+                        uncached = remaining;
+                        continue;
+                    }
+                    if (!result || !current()) break;
+                    const visible = currentRows(batch);
                     const updates = [];
                     for (let index = 0; index < uncached.length; index++) {
                         const item = uncached[index];
@@ -22738,9 +22767,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         if (!classification) continue;
                         updates.push({ id: item.id, result: classification, prKey: item.entry.identity });
                         item.record.result = classification;
-                        render(item.entry, item.record);
+                        const entry = visible.get(item.entry.identity);
+                        if (entry) renderJevPullList(entry, item.record);
                     }
                     jevWriteCache(updates);
+                    break;
                 }
                 jevDiagnostic('PR list batch completed', { rows: batch.length, uncached: uncached.length });
             }
@@ -48826,6 +48857,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             login: getCurrentGitHubLogin, evaluate: jevEvaluate, read: jevReadCache, write: jevWriteCache };
         const host = document.createElement('div');
         const rows = Array.from({ length: 5 }, (_, index) => 981234 + index);
+        const queryAll = host.querySelectorAll.bind(host);
+        let fullScans = 0;
+        host.querySelectorAll = (selector) => {
+            if (selector.includes('listitem-title-link')) fullScans++;
+            return queryAll(selector);
+        };
         host.innerHTML = rows.map((n) =>
             `<div class="js-issue-row"><a id="issue_${n}_link" href="/bitcoin/bitcoin/pull/${n}">coins cleanup</a></div>`).join('');
         const unrelated = document.createElement('div');
@@ -48865,6 +48902,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(host.querySelectorAll('.ack-jev-pr-list-badges').length, rows.length, 'GraphQL data envelope produces badges');
             ackEq(writes.length, 1, 'updates the cache index once for all row classifications');
             ackDeepEq(writes[0].map((item) => item.prKey), rows.map((n) => `bitcoin/bitcoin#${n}`), 'each row remains independently cached');
+            ackEq(fullScans, 1, 'per-row updates never rescan the list');
             queueJevPullRequestList(options);
             ackEq(fetches, 1, 'fresh metadata is reused');
             ackEq(calls, 1, 'fresh subject result is reused');
@@ -48889,7 +48927,17 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const old = { testing: _ackTesting, enabled: jevEnabled, auth: patAuthHeaderValue, graphql: patGraphQL,
             login: getCurrentGitHubLogin, evaluate: jevEvaluate, read: jevReadCache };
         const host = document.createElement('div');
-        host.innerHTML = '<li role="listitem"><a data-testid="listitem-title-link" href="/bitcoin/bitcoin/pull/981235">original title</a></li>';
+        const rows = [981235, 981236, 981237, 981238];
+        host.innerHTML = rows.map((n) =>
+            `<li role="listitem"><a data-testid="listitem-title-link" href="/bitcoin/bitcoin/pull/${n}">original title</a></li>`).join('');
+        const metadata = document.createElement('script');
+        metadata.type = 'application/json';
+        metadata.dataset.target = 'react-app.embeddedData';
+        const revision = (headSha) => JSON.stringify({ payload: { repoPullsDashboardContentRoute: { results: [
+            { number: rows[3], repoNameWithOwner: 'bitcoin/bitcoin', headSha, updatedAt: '2026-09-01T12:00:00Z' },
+        ] } } });
+        metadata.textContent = revision('a'.repeat(40));
+        host.appendChild(metadata);
         document.body.appendChild(host);
         let release;
         let paid = 0;
@@ -48902,10 +48950,17 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             patGraphQL = () => new Promise((resolve) => { release = resolve; });
             jevEvaluate = async () => { paid++; return null; };
             queueJevPullRequestList({ path: '/bitcoin/bitcoin/pulls', scanRoot: host, testRun: true });
-            host.querySelector('a').textContent = 'edited title';
-            release({ data: { repository: { p0: { title: 'original title', author: { login: 'author' }, headRefOid: 'a'.repeat(40) } } } });
+            const links = host.querySelectorAll('a');
+            links[0].textContent = 'edited title';
+            links[1].parentElement.remove();
+            links[2].href = '/bitcoin/bitcoin/pull/981239';
+            metadata.textContent = revision('b'.repeat(40));
+            const repository = Object.fromEntries(rows.map((number, i) => [`p${i}`, {
+                number, title: 'original title', author: { login: 'author' }, headRefOid: 'a'.repeat(40),
+            }]));
+            release({ data: { repository } });
             for (let n = 0; n < 15 && jevPullListRunning; n++) await new Promise((resolve) => setTimeout(resolve, 0));
-            ackEq(paid, 0, 'changed row does not classify the stale metadata');
+            ackEq(paid, 0, 'a changed title, removed row, reused link or new revision invalidates the pending work');
             ackEq(host.querySelector('.ack-jev-pr-list-badges'), null, 'changed row is not painted with old facts');
             const query = jevPullListQuery([{ identity: 'bitcoin/bitcoin#981235', link: host.querySelector('a'), pr: { owner: 'bitcoin', repo: 'bitcoin', pr: '981235' } }]).query;
             const prior = _githubHttpPrGenerations.get('bitcoin/bitcoin#981235');
@@ -48924,6 +48979,47 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             getCurrentGitHubLogin = old.login;
             jevEvaluate = old.evaluate;
             jevReadCache = old.read;
+            clearJevPullRequestList(host);
+            host.remove();
+        }
+    });
+
+    ackTest('Jev PR list rechecks the targets after waiting for public access', async () => {
+        const original = { jevEnabled, patAuthHeaderValue, patGraphQL, jevPublicRepository, jevPost, jevReadCache,
+            jevWriteCache, jevPageKey, jevPageScheduled, jevPagePostAttempts };
+        const host = document.createElement('div');
+        const rows = [981240, 981241];
+        host.innerHTML = rows.map((n) =>
+            `<li><a data-testid="listitem-title-link" href="/octo/demo/pull/${n}">PR ${n}</a></li>`).join('');
+        document.body.appendChild(host);
+        const sent = [];
+        let fetches = 0;
+        try {
+            jevEnabled = () => true;
+            patAuthHeaderValue = () => 'fixture';
+            jevReadCache = () => null;
+            jevWriteCache = () => {};
+            patGraphQL = async () => {
+                fetches++;
+                return { data: { repository: Object.fromEntries(rows.map((number, i) =>
+                    [`p${i}`, { number, title: `PR ${number}`, author: { login: 'author' } }])) } };
+            };
+            jevPublicRepository = async () => {
+                host.querySelector('a[href$="/981240"]')?.closest('li').remove();
+                return true;
+            };
+            jevPost = async (_kind, state) => {
+                sent.push(state.targets.map((item) => item.identity));
+                return { model: 'test', answers: { target_1: { choice: 'essence_refactor', probability: .9 } } };
+            };
+            queueJevPullRequestList({ path: '/octo/demo/pulls', scanRoot: host, testRun: true });
+            for (let n = 0; n < 15 && jevPullListRunning; n++) await new Promise((resolve) => setTimeout(resolve, 0));
+            ackDeepEq(sent, [['octo/demo#981241']], 'only the remaining PR reaches the model');
+            ackEq(fetches, 1, 'reuses the valid metadata');
+            ackAssert(host.querySelector('.ack-jev-pr-list-badges')?.textContent.includes('🧹'), 'maps the first answer to the remaining row');
+        } finally {
+            ({ jevEnabled, patAuthHeaderValue, patGraphQL, jevPublicRepository, jevPost, jevReadCache,
+                jevWriteCache, jevPageKey, jevPageScheduled, jevPagePostAttempts } = original);
             clearJevPullRequestList(host);
             host.remove();
         }
