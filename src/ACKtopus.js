@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.400
+// @version      1.401
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -24795,7 +24795,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
     }
 
-    async function applyPRTitleEdit(newTitle, submit) {
+    // Fill in GitHub's title editor and leave saving to the user.
+    async function applyPRTitleEdit(newTitle) {
         const { headerRoot, titleHost } = findPRTitleDom();
         const scope = headerRoot || document;
         const host = titleHost || scope;
@@ -24829,20 +24830,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
         focusElement(input);
         setTextareaValue(input, newTitle);
-
-        if (submit) {
-            const form = input.form;
-            const saveBtn =
-                scope.querySelector('button[data-telemetry-action="pull_requests.title.save"], button[data-dd-action-name="pull_requests.title.save"]') ||
-                form?.querySelector(
-                    'button[type="submit"], button.btn-primary, button[data-testid*="save" i], button[data-testid*="update" i]',
-                ) ||
-                [...(form?.querySelectorAll?.('button') || [])].find((b) =>
-                    /^(save|update)$/i.test(b.textContent.trim()),
-                );
-            if (!saveBtn) return false;
-            saveBtn.click();
-        }
         return true;
     }
 
@@ -24913,35 +24900,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     .find(Boolean) || '';
             if (!cleaned) throw new Error('empty title result');
 
-            const prefixRe = /^([A-Za-z0-9_-]+):\s*/;
-            const origPrefix = original.match(prefixRe)?.[1]?.toLowerCase() || null;
-            const newPrefix = cleaned.match(prefixRe)?.[1]?.toLowerCase() || null;
-            const tokenSet = (s) =>
-                new Set(
-                    String(s || '')
-                        .toLowerCase()
-                        .replace(/[^a-z0-9]+/g, ' ')
-                        .split(/\s+/)
-                        .map((t) => t.trim())
-                        .filter(Boolean),
-                );
-            const a = tokenSet(original);
-            const b = tokenSet(cleaned);
-            let inter = 0;
-            for (const t of a) if (b.has(t)) inter++;
-            const union = a.size + b.size - inter;
-            const sim = union ? inter / union : 1;
-            const suspicious =
-                (!generateTitle && origPrefix && (!newPrefix || newPrefix !== origPrefix)) ||
-                (!generateTitle && sim < 0.25);
-            if (suspicious) {
-                console.warn('ACKtopus: PR title proofread result looks unrelated', {
-                    sim: Number(sim.toFixed(3)),
-                    original,
-                    cleaned,
-                });
-            }
-
             const { action, text } = await showDiffDialog(original, cleaned);
             if (action === 'unchanged') {
                 btn.textContent = '✅';
@@ -24957,13 +24915,12 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const finalTitle = (text || '').trim();
             if (!finalTitle) return;
 
-            // Fill in the editor and leave saving to the user.
-            const ok = await applyPRTitleEdit(finalTitle, false);
+            const ok = await applyPRTitleEdit(finalTitle);
             if (!ok) throw new Error('could not apply PR title');
 
             btn.textContent = '✅';
             setTimeout(() => resetPRTitleProofreadButton(btn), 2000);
-            // React may re-render the header after submit; ensure our button comes back.
+            // React may re-render the header around the editor; ensure our button comes back.
             setTimeout(() => addPRTitleProofreadButton(document), 1500);
         } catch (e) {
             stopSpin('❌');
@@ -41882,9 +41839,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             input.setAttribute('aria-label', 'Pull request title');
             host.querySelector('[data-telemetry-action]').addEventListener('click', () => host.firstElementChild.replaceChildren(input));
             ackEq(getPRTitleText(), 'Fix', 'the screen-reader number cannot displace a short title');
-            ackEq(await applyPRTitleEdit('Fixed', false), true, 'opens the title editor without submitting');
+            ackEq(await applyPRTitleEdit('Fixed'), true, 'opens the title editor without submitting');
             ackEq(input.value, 'Fixed');
-            ackEq(await applyPRTitleEdit('Final', true), false, 'no matching title save button');
             ackEq(unrelated, 0, 'other actions untouched');
         } finally {
             host.remove();
