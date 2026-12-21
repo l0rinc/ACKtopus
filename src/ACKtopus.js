@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.349
+// @version      1.350
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -20032,7 +20032,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         // for the visible comment to update before annotating it. GitHub also
         // rewrites plain text: full commit SHAs render as 7-character links,
         // PR URLs as #N, :shortcodes: as emoji, and &entities; as characters.
-        if (/[`*_~\[\]<>#|\\:&]/.test(source) || /\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/i.test(source)) return false;
+        // List markers and heading underlines disappear as well.
+        if (/[`*_~\[\]<>#|\\:&]/.test(source) || /\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/i.test(source) ||
+            /^\s*(?:[-+]|\d+[.)])\s/m.test(source) || /^\s*(?:-+|=+)\s*$/m.test(source)) return false;
         const normalized = (text) => String(text || '').replace(/\s+/g, ' ').trim();
         return normalized(source) !== normalized(visible);
     }
@@ -35987,6 +35989,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackEq(jevPlainCommentTextDiffers('see https://github.com/bitcoin/bitcoin/pull/1', 'see #1'), false,
             'PR URLs render as references');
         ackEq(jevPlainCommentTextDiffers('Thanks :+1:', 'Thanks 👍'), false, 'emoji shortcodes render as emoji');
+        ackEq(jevPlainCommentTextDiffers('- first\n- second', 'first second'), false, 'list markers are not rendered as text');
+        ackEq(jevPlainCommentTextDiffers('1. first\n2. second', 'first second'), false, 'neither are list numbers');
         ackEq(jevPlainCommentTextDiffers('Please add a test', 'Please add a regression test'), true,
             'a real edit of plain prose is still detected');
         ackEq(jevPlainCommentTextDiffers('This was defaced', 'This was repaired'), true,
