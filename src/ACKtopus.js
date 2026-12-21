@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.398
+// @version      1.399
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -11762,11 +11762,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                 .replace(/\u00a0/g, ' ')
                 .replace(/[ \t\r\f\v]+/g, ' ');
 
-        const wrapFencedCode = (text, lang = '') => {
-            const raw = String(text || '').replace(/\n+$/, '');
-            const fence = codeFenceForText(raw);
-            return `${fence}${lang}\n${raw}\n${fence}`;
-        };
+        const wrapFencedCode = (text, lang = '') => fencedBlock(String(text || '').replace(/\n+$/, ''), lang);
 
         const blockTags = new Set(['P', 'DIV', 'BLOCKQUOTE', 'PRE', 'UL', 'OL', 'LI', 'TABLE', 'HR', 'DETAILS', 'SUMMARY', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
         const hasBlockChildren = (el) => [...(el?.children || [])].some((child) => blockTags.has(child.tagName));
@@ -12501,10 +12497,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             onProgress('Fetching patch...');
             try {
                 const patch = await fetchPatch(pr);
-                if (patch) {
-                    const fence = codeFenceForText(patch);
-                    parts.push(`## Patch\n${fence}\n${patch}\n${fence}`);
-                }
+                if (patch) parts.push(`## Patch\n${fencedBlock(patch)}`);
             } catch (_) {}
         }
 
@@ -12643,10 +12636,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             onProgress('Fetching commit patch...');
             try {
                 const patch = await fetchCommitPatch(ctx, sha);
-                if (patch) {
-                    const fence = codeFenceForText(patch);
-                    parts.push(`## Commit Patch\n${fence}patch\n${patch}\n${fence}`);
-                }
+                if (patch) parts.push(`## Commit Patch\n${fencedBlock(patch, 'patch')}`);
             } catch (_) {}
         }
 
