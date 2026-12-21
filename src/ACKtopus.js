@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.340
+// @version      1.341
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -24529,17 +24529,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     function getPRTitleText() {
-        const { titleHost, titleTextEl, titleInputEl } = findPRTitleDom();
-        let text = (titleInputEl?.value || (titleTextEl ? textWithoutAcktopusDecorations(titleTextEl) : '') || '').trim();
-        if (titleHost) {
-            const numEl = [...titleHost.querySelectorAll('span, bdi')].find((el) =>
-                /^#\d+$/.test(el.textContent.trim()),
-            );
-            const numText = numEl?.textContent?.trim();
-            if (numText && text.endsWith(numText)) text = text.slice(0, -numText.length).trim();
-        }
-        // Fallback: strip trailing "#123" if we had to use an <h1> container.
-        return text.replace(/\s*#\d+\s*$/, '').trim();
+        const { titleTextEl, titleInputEl } = findPRTitleDom();
+        if (titleInputEl?.value) return titleInputEl.value.trim();
+        const text = (titleTextEl ? textWithoutAcktopusDecorations(titleTextEl) : '').trim();
+        // An <h1> container also holds this page's number. Any other trailing
+        // "#123" belongs to the title.
+        const number = parsePageContext()?.pr;
+        return number ? text.replace(new RegExp(`\\s*#${number}$`), '') : text;
     }
 
     // Idle content is fixed, so status icons restore to it instead of to a
@@ -41696,6 +41692,21 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             addFn.indexOf('rootMayAffectPRTitle(root)') < addFn.indexOf('findPRTitleDom()'),
             'checks the mutation root before scanning the page header',
         );
+    });
+
+    ackTest('PR title text drops only the number of the current page', () => {
+        const orig = { findPRTitleDom, parsePageContext };
+        const title = document.createElement('h1');
+        try {
+            parsePageContext = () => ({ owner: 'o', repo: 'r', pr: '7' });
+            findPRTitleDom = () => ({ headerRoot: null, titleHost: title, titleTextEl: title, titleInputEl: null });
+            title.innerHTML = '<bdi>Backport #123</bdi> <span>#7</span>';
+            ackEq(getPRTitleText(), 'Backport #123', 'drops the page number and keeps the reference');
+            title.textContent = 'Backport #123';
+            ackEq(getPRTitleText(), 'Backport #123', 'keeps a reference at the end of the title');
+        } finally {
+            ({ findPRTitleDom, parsePageContext } = orig);
+        }
     });
 
     ackTest('PR title proofread stays off compare-page draft forms', () => {
