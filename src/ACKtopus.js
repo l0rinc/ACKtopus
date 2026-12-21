@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.364
+// @version      1.365
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -10471,6 +10471,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             }
             break;
         }
+        // Git encodes non-ASCII subjects. The caller asks the API for those.
+        if (/=\?utf-8\?/i.test(subject)) return '';
         subject = subject.replace(/^\[PATCH[^\]]*\]\s*/i, '').trim();
         const diffStart = patch.search(/^diff --git /m);
         const messageRegion = patch.slice(headerEnd + 2, diffStart < 0 ? patch.length : diffStart);
@@ -51498,6 +51500,8 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
                 'legacy bounded-context callers still receive the stripped patch');
             ackEq(commitMessageFromPatch(patch), 'remove obsolete code\n\nExplain the removal.',
                 'the mbox fallback recovers the full subject and body');
+            ackEq(commitMessageFromPatch(patch.replace('remove obsolete code', '=?UTF-8?q?caf=C3=A9?=')), '',
+                'an encoded subject is left to the API');
         } finally {
             gmFetchText = original;
             clearCommitPatchCache();
