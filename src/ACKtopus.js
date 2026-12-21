@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.383
+// @version      1.384
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -4979,10 +4979,12 @@
         };
     }
 
+    // Identifies the newest push. Older ones can appear later, when hidden timeline
+    // items are revealed, and the page shortens hashes that the API returns in full.
     function forcePushSignature(pushes) {
-        return (pushes || [])
-            .map((push) => `${forcePushRangeEndpoint(push, 'from')}->${forcePushRangeEndpoint(push, 'to')}`)
-            .join('|');
+        const last = pushes?.[pushes.length - 1];
+        if (!last) return '';
+        return ['from', 'to'].map((side) => forcePushRangeEndpoint(last, side).slice(0, 7)).join('->');
     }
 
     // --- Force-Push Compare Enhancement ---
@@ -32065,16 +32067,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         if (pushes.length > 0) {
             lastForcePush = pushes[pushes.length - 1];
             lastForcePushRange = getForcePushRange(pushes);
-            // The parsers return ALL historical pushes, so only wipe the persistent LLM caches
-            // when the signature differs from the last handled one for this PR -- otherwise
-            // every navigation would delete caches generated after the latest push. Compare on
-            // 7-char SHA prefixes so DOM-parsed (sometimes short) and API (full) sigs match.
-            const normalizedSig = pushes
-                .map((p) => `${(p.fromFull || p.from || '').slice(0, 7)}->${(p.toFull || p.to || '').slice(0, 7)}`)
-                .join('|');
+            // Only wipe the persistent LLM caches when the newest push differs from the last
+            // handled one for this PR -- otherwise every navigation would delete caches
+            // generated after it. Older versions stored all pushes, joined with |.
             const sigKey = pr ? `forcepush_sig_${pr.owner}_${pr.repo}_${pr.pr}` : null;
-            const handledSig = sigKey ? GM_getValue(sigKey, '') : '';
-            if (!sigKey || normalizedSig !== handledSig) {
+            const handledSig = sigKey ? String(GM_getValue(sigKey, '')).split('|').pop() : '';
+            if (!sigKey || lastForcePushSignature !== handledSig) {
                 invalidatePRContext();
                 commitListCache.clear();
                 if (pr) {
@@ -32090,7 +32088,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                             GM_deleteValue(k);
                         }
                     });
-                    GM_setValue(sigKey, normalizedSig);
+                    GM_setValue(sigKey, lastForcePushSignature);
                 }
             }
         }
@@ -49963,6 +49961,15 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         );
         const matches = editSaveSection.match(/invalidatePRContext/g) || [];
         ackAssert(matches.length >= 3, `invalidated in edit save submit/click paths (found ${matches.length})`);
+    });
+
+    ackTest('forcePushSignature depends only on the newest push', () => {
+        const older = { from: 'aaaaaaaaaa', to: 'bbbbbbbbbb' };
+        const newest = { from: 'cccccccccc', to: 'dddddddddd' };
+        ackEq(forcePushSignature([older, newest]), forcePushSignature([newest]), 'revealing an older push changes nothing');
+        ackEq(forcePushSignature([{ from: 'ccccccc', to: 'ddddddd' }]), forcePushSignature([newest]), 'short hashes match');
+        ackAssert(forcePushSignature([newest, older]) !== forcePushSignature([newest]), 'a new push is noticed');
+        ackEq(forcePushSignature([]), '', 'no push has no signature');
     });
 
     ackTest('compareHeadCommit ignores branch names', () => {
