@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.413
+// @version      1.414
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -32818,7 +32818,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         let jumpDiffSearchTimer = null;
         let jumpDiffSearchToken = 0;
         let jumpDiffSearchRunning = false;
-        let jumpDiffSearchQuery = '';
+        let jumpQuery = '';
+        let diffMatches = 0;
         const commitDiffSearchText = new Map(); // sha -> lowercased commit patch
         const commitDiffFailedAt = new Map(); // sha -> time of the last failed load
         const COMMIT_DIFF_RETRY_MS = 60000;
@@ -32830,19 +32831,25 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             if (!commit) return false;
             return (commitDiffSearchText.get(commit.sha) || '').includes(query);
         };
-        const loadedDiffCount = () => commits.filter((commit) => commitDiffSearchText.has(commit.sha)).length;
-        const updateJumpDiffStatus = (query, loaded = loadedDiffCount()) => {
-            if (!query) {
+        const updateJumpDiffStatus = () => {
+            emptyJumpSearch.style.display = activeJumpIdx < 0 ? 'block' : 'none';
+            if (activeJumpIdx < 0) {
+                emptyJumpSearch.textContent = jumpDiffSearchRunning
+                    ? 'No matching commits yet, still searching diffs'
+                    : 'No matching commits';
+            }
+            if (!jumpQuery) {
                 jumpDiffStatus.style.display = 'none';
                 jumpDiffStatus.textContent = '';
                 return;
             }
-            const diffMatches = jumpItems.filter((item) => itemDiffMatches(item, query)).length;
+            const loaded = commitDiffSearchText.size;
+            const hits = diffMatches ? `, ${diffMatches} hit${diffMatches === 1 ? '' : 's'}` : '';
             jumpDiffStatus.style.display = 'block';
             jumpDiffStatus.textContent = jumpDiffSearchRunning
-                ? `Searching diffs ${loaded}/${commits.length}${diffMatches ? `, ${diffMatches} hit${diffMatches === 1 ? '' : 's'}` : ''}`
+                ? `Searching diffs ${loaded}/${commits.length}${hits}`
                 : loaded === commits.length
-                  ? `Diff search complete${diffMatches ? `, ${diffMatches} hit${diffMatches === 1 ? '' : 's'}` : ''}`
+                  ? `Diff search complete${hits}`
                   : commitDiffFailedAt.size
                     ? `Diff search incomplete, ${commitDiffFailedAt.size} could not be loaded`
                     : 'Type to search commit diffs';
@@ -32856,53 +32863,41 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             item.setAttribute('aria-selected', isActive ? 'true' : 'false');
         };
         const setActiveJumpItem = (idx, { scroll = false } = {}) => {
+            const previous = jumpItems[activeJumpIdx];
             activeJumpIdx = idx;
-            for (const item of jumpItems) paintJumpItem(item);
-            const active = jumpItems.find((item) => Number(item.dataset.ackIndex || '-1') === activeJumpIdx);
+            const active = jumpItems[idx];
+            if (previous && previous !== active) paintJumpItem(previous);
+            if (active) paintJumpItem(active);
             if (scroll && active) active.scrollIntoView({ block: 'nearest' });
         };
         const moveActiveJumpItem = (dir) => {
             const visible = visibleJumpItems();
             if (!visible.length) return;
-            const curVisibleIdx = visible.findIndex(
-                (item) => Number(item.dataset.ackIndex || '-1') === activeJumpIdx,
-            );
+            const curVisibleIdx = visible.indexOf(jumpItems[activeJumpIdx]);
             const nextVisibleIdx =
                 curVisibleIdx === -1 ? (dir > 0 ? 0 : visible.length - 1) : (curVisibleIdx + dir + visible.length) % visible.length;
             setActiveJumpItem(Number(visible[nextVisibleIdx].dataset.ackIndex || '-1'), { scroll: true });
         };
         const openActiveJumpItem = () => {
-            const active = jumpItems.find(
-                (item) => item.style.display !== 'none' && Number(item.dataset.ackIndex || '-1') === activeJumpIdx,
-            );
-            if (active) active.click();
+            const active = jumpItems[activeJumpIdx];
+            if (active && active.style.display !== 'none') active.click();
         };
-        const applyJumpFilter = () => {
-            const query = normalizeCommitSearchQuery(jumpSearch.value);
-            let visible = 0;
-            for (const item of jumpItems) {
-                const textMatches = !query || item.dataset.ackSearch.includes(query);
-                const diffMatches = itemDiffMatches(item, query);
-                const matches = textMatches || diffMatches;
-                item.style.display = matches ? 'block' : 'none';
-                if (item._ackDiffBadge) item._ackDiffBadge.style.display = diffMatches ? 'inline-block' : 'none';
-                if (matches) visible++;
-                paintJumpItem(item);
-            }
-            emptyJumpSearch.textContent = jumpDiffSearchRunning
-                ? 'No matching commits yet, still searching diffs'
-                : 'No matching commits';
-            emptyJumpSearch.style.display = visible ? 'none' : 'block';
-            updateJumpDiffStatus(query);
-            const activeStillVisible = jumpItems.some(
-                (item) => item.style.display !== 'none' && Number(item.dataset.ackIndex || '-1') === activeJumpIdx,
-            );
-            if (!activeStillVisible) {
-                const firstVisible = visibleJumpItems()[0] || null;
-                setActiveJumpItem(firstVisible ? Number(firstVisible.dataset.ackIndex || '-1') : -1);
-            }
+        const filterJumpItem = (item, query) => {
+            const hit = itemDiffMatches(item, query);
+            if (hit) diffMatches++;
+            const matches = !query || hit || item.dataset.ackSearch.includes(query);
+            item.style.display = matches ? 'block' : 'none';
+            item._ackDiffBadge.style.display = hit ? 'inline-block' : 'none';
+            return matches;
+        };
+        const cancelJumpDiffSearch = () => {
+            if (jumpDiffSearchTimer) clearTimeout(jumpDiffSearchTimer);
+            jumpDiffSearchTimer = null;
+            jumpDiffSearchToken++;
+            jumpDiffSearchRunning = false;
         };
         const closeJumpMenu = () => {
+            cancelJumpDiffSearch();
             jumpMenu.style.display = 'none';
             currentPill.setAttribute('aria-expanded', 'false');
             removeJumpCloseListeners();
@@ -32916,73 +32911,66 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 document.addEventListener('pointerdown', onJumpOutsidePointer, true);
                 document.addEventListener('keydown', onJumpKeydown, true);
             }
-            applyJumpFilter();
+            jumpQuery = normalizeCommitSearchQuery(jumpSearch.value);
+            if (!jumpQuery) cancelJumpDiffSearch();
+            diffMatches = 0;
+            let first = -1;
+            for (const [idx, item] of jumpItems.entries()) {
+                if (filterJumpItem(item, jumpQuery) && first < 0) first = idx;
+            }
+            if (activeJumpIdx < 0 || jumpItems[activeJumpIdx].style.display === 'none') setActiveJumpItem(first);
+            updateJumpDiffStatus();
             if (focusSearch) focusElement(jumpSearch);
             if (select) {
                 if (test) jumpSearch.setSelectionRange(0, jumpSearch.value.length);
                 else jumpSearch.select();
             }
         };
-        const runJumpDiffSearch = async (query, token) => {
+        const runJumpDiffSearch = async () => {
+            jumpDiffSearchTimer = null;
+            if (!bar.isConnected || !jumpQuery) return;
+            const token = ++jumpDiffSearchToken;
             // Do not request a failing patch again for every typed query.
-            const retryBefore = Date.now() - COMMIT_DIFF_RETRY_MS;
-            const pending = commits.filter((commit) => !commitDiffSearchText.has(commit.sha) &&
-                (commitDiffFailedAt.get(commit.sha) || 0) <= retryBefore);
-            jumpDiffSearchRunning = pending.length > 0;
-            if (!pending.length) {
-                applyJumpFilter();
-                return;
-            }
-            updateJumpDiffStatus(query);
-            let loaded = commits.length - pending.length;
+            const retryBefore = window.Date.now() - COMMIT_DIFF_RETRY_MS;
+            const pending = jumpItems.filter((item) => {
+                const { sha } = commitForJumpItem(item);
+                return !commitDiffSearchText.has(sha) && (commitDiffFailedAt.get(sha) || 0) <= retryBefore;
+            });
+            if (!pending.length) return;
+            jumpDiffSearchRunning = true;
+            updateJumpDiffStatus();
+            let cursor = 0;
             const workers = Array.from({ length: Math.min(4, pending.length) }, async () => {
-                // Stop fetching patches once navigation replaced this bar.
-                while (pending.length && token === jumpDiffSearchToken && bar.isConnected) {
-                    const commit = pending.shift();
+                while (cursor < pending.length && token === jumpDiffSearchToken && bar.isConnected) {
+                    const item = pending[cursor++];
+                    const commit = commitForJumpItem(item);
                     try {
                         const patch = await fetchCommitPatch(pr, commit.sha);
+                        if (token !== jumpDiffSearchToken || !bar.isConnected) return;
                         commitDiffSearchText.set(commit.sha, String(patch || '').toLowerCase());
                         commitDiffFailedAt.delete(commit.sha);
                     } catch (_) {
-                        commitDiffFailedAt.set(commit.sha, Date.now());
+                        if (token !== jumpDiffSearchToken || !bar.isConnected) return;
+                        commitDiffFailedAt.set(commit.sha, window.Date.now());
+                        continue;
                     }
-                    loaded++;
-                    if (token !== jumpDiffSearchToken) return;
-                    applyJumpFilter();
-                    updateJumpDiffStatus(query, loaded);
+                    // Only this previously unloaded patch can add a hit for the current query.
+                    if (filterJumpItem(item, jumpQuery) && activeJumpIdx < 0) setActiveJumpItem(Number(item.dataset.ackIndex));
+                    updateJumpDiffStatus();
                 }
             });
             await Promise.all(workers);
-            if (token !== jumpDiffSearchToken) return;
+            if (token !== jumpDiffSearchToken || !bar.isConnected) return;
             jumpDiffSearchRunning = false;
-            applyJumpFilter();
+            updateJumpDiffStatus();
         };
-        const scheduleJumpDiffSearch = () => {
-            const query = normalizeCommitSearchQuery(jumpSearch.value);
-            if (jumpDiffSearchTimer) clearTimeout(jumpDiffSearchTimer);
-            if (!query) {
-                jumpDiffSearchToken++;
-                jumpDiffSearchRunning = false;
-                jumpDiffSearchQuery = '';
-                applyJumpFilter();
-                return;
-            }
-            if (loadedDiffCount() === commits.length) {
-                applyJumpFilter();
-                return;
-            }
-            jumpDiffSearchTimer = window.setTimeout(() => {
-                const latest = normalizeCommitSearchQuery(jumpSearch.value);
-                if (!latest || latest === jumpDiffSearchQuery) return;
-                jumpDiffSearchQuery = latest;
-                const token = ++jumpDiffSearchToken;
-                runJumpDiffSearch(latest, token);
-            }, 250);
-        };
-        const filterJumpItems = () => {
+        const filterJumpItems = (e) => {
+            if (e.isComposing) return;
             openJumpMenu();
-            applyJumpFilter();
-            scheduleJumpDiffSearch();
+            // Patches are independent of the search term. Keep one loader across keystrokes.
+            if (!jumpQuery || jumpDiffSearchRunning || commitDiffSearchText.size === commits.length) return;
+            if (jumpDiffSearchTimer) clearTimeout(jumpDiffSearchTimer);
+            jumpDiffSearchTimer = window.setTimeout(runJumpDiffSearch, 250);
         };
         jumpSearch.addEventListener('focus', () => {
             jumpSearch.style.borderColor = '#58a6ff';
@@ -32999,6 +32987,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             setActiveJumpItem(currentIdx >= 0 ? currentIdx : 0, { scroll: currentIdx >= 0 });
         });
         jumpSearch.addEventListener('input', filterJumpItems);
+        jumpSearch.addEventListener('compositionend', filterJumpItems);
         jumpSearch.addEventListener('keydown', (e) => {
             if (e.isComposing) return;
             if (e.key === 'ArrowDown') {
@@ -33039,6 +33028,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 `${commit.sha} ${idx + 1}/${commits.length} ${commitLine(commit)}`.toLowerCase();
             item.dataset.ackIndex = String(idx);
             item.setAttribute('role', 'option');
+            paintJumpItem(item);
             Object.assign(item.style, {
                 display: 'block',
                 padding: '6px 8px',
@@ -33047,8 +33037,6 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 whiteSpace: 'nowrap',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
-                background: idx === currentIdx ? '#1f2937' : 'transparent',
-                fontWeight: idx === currentIdx ? '600' : '400',
             });
             item.addEventListener('mouseenter', () => {
                 setActiveJumpItem(idx);
@@ -33088,7 +33076,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             if (!jumpWrap.contains(e.target)) closeJumpMenu();
         };
         const onJumpKeydown = (e) => {
-            if (e.key !== 'Escape') return;
+            if (e.key !== 'Escape' || e.isComposing) return;
             // A bar replaced while its chooser was open must not swallow later Escapes.
             if (!jumpWrap.isConnected) {
                 removeJumpCloseListeners();
@@ -60208,30 +60196,112 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         );
     });
 
-    ackTest('replaced floating commit nav does not swallow later Escape presses', async () => {
+    async function withCommitChooser(run) {
         const oldUrl = location.href;
         const originalFetchCommitList = fetchCommitList;
+        const originalPatch = fetchCommitPatch;
+        const originalTimeout = window.setTimeout;
+        const originalNow = window.Date.now;
         try {
             history.replaceState(null, '', '/octo/demo/pull/1');
-            fetchCommitList = async () => [
-                { sha: 'a'.repeat(40), commit: { message: 'first' } },
-                { sha: 'b'.repeat(40), commit: { message: 'second' } },
-            ];
+            fetchCommitList = async () => Array.from('abcdef', (letter) => ({
+                sha: letter.repeat(40), commit: { message: letter },
+            }));
             await _addFloatingCommitNavInner();
             const bar = document.getElementById('ack-commit-nav');
             ackAssert(bar, 'renders the floating commit nav');
             bar.querySelector('button[aria-haspopup="listbox"]').click();
-            bar.remove();
-            const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
-            document.body.dispatchEvent(escape);
-            ackEq(escape.defaultPrevented, false, 'the detached chooser leaves Escape to the page');
+            const input = bar.querySelector('input[type="search"]');
+            const escape = (isComposing = false) => {
+                const event = new KeyboardEvent('keydown', { key: 'Escape', isComposing, bubbles: true, cancelable: true });
+                (input.isConnected ? input : document.body).dispatchEvent(event);
+                return event.defaultPrevented;
+            };
+            window.setTimeout = (fn, delay, ...args) => originalTimeout(fn, delay === 250 ? 0 : delay, ...args);
+            const tick = () => new Promise((resolve) => originalTimeout(resolve, 0));
+            const search = (value, isComposing = false) => {
+                input.value = value;
+                input.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing }));
+                return tick();
+            };
+            await run({ bar, search, escape, tick });
+            if (bar.isConnected) escape();
         } finally {
+            window.Date.now = originalNow;
+            window.setTimeout = originalTimeout;
+            fetchCommitPatch = originalPatch;
             fetchCommitList = originalFetchCommitList;
             history.replaceState(null, '', oldUrl);
             document.querySelectorAll('#ack-commit-nav').forEach((el) => el.remove());
             hideNativeCommitNav(false);
         }
-    });
+    }
+
+    ackTest('replaced floating commit nav does not swallow later Escape presses', () =>
+        withCommitChooser(({ bar, escape }) => {
+            bar.remove();
+            ackEq(escape(), false, 'the detached chooser leaves Escape to the page');
+        }));
+
+    ackTest('commit chooser retries the same query after cooldown and keeps successful hits', () =>
+        withCommitChooser(async ({ bar, search }) => {
+            let now = Date.now();
+            window.Date.now = () => now;
+            let calls = 0;
+            fetchCommitPatch = async () => {
+                if (++calls === 1) throw new Error('offline');
+                return '+needle';
+            };
+            await search('needle');
+            ackEq(calls, 6, 'checked every patch');
+            ackAssert(bar.textContent.includes('1 could not be loaded'), 'reports missing coverage');
+            await search('other');
+            await search('needle');
+            ackEq(calls, 6, 'changing terms respects the cooldown');
+            now += 60001;
+            bar.querySelector('button[aria-haspopup="listbox"]').click();
+            await search('Needle');
+            ackEq(calls, 7, 'reopening the same search retries only the failed patch');
+            ackAssert(bar.textContent.includes('Diff search complete, 6 hits'), 'all results available');
+        }));
+
+    ackTest('commit chooser stops requesting patches on dismissal and leaves IME input alone', () =>
+        withCommitChooser(async ({ bar, search, escape, tick }) => {
+            let finish;
+            const pending = new Promise((resolve) => { finish = resolve; });
+            let calls = 0;
+            fetchCommitPatch = () => { calls++; return pending; };
+            await search('needle');
+            ackEq(calls, 4, 'bounded workers');
+            escape();
+            finish('+needle');
+            await tick();
+            ackEq(calls, 4, 'closing stops the remaining downloads');
+            bar.querySelector('button[aria-haspopup="listbox"]').click();
+            await search('other', true);
+            ackEq(escape(true), false, 'IME may dismiss its own popup');
+            ackEq(calls, 4, 'no search while composing');
+        }));
+
+    ackTest('commit chooser updates only the matching row as each patch arrives', () =>
+        withCommitChooser(async ({ bar, search, tick }) => {
+            let finish;
+            const pending = new Promise((resolve) => { finish = resolve; });
+            let calls = 0;
+            fetchCommitPatch = () => { calls++; return pending; };
+            await search('other');
+            await search('needle');
+            let updates = 0;
+            const observer = new MutationObserver((records) => { updates += records.length; });
+            observer.observe(bar, { subtree: true, attributeFilter: ['aria-selected'] });
+            finish('+needle');
+            await tick();
+            observer.disconnect();
+            ackEq(calls, 6, 'changing the query reuses the running search');
+            ackAssert(bar.textContent.includes('Diff search complete, 6 hits'), 'uses the current query');
+            ackEq(bar.querySelectorAll('[role="option"][aria-selected="true"]').length, 1, 'one active result');
+            ackAssert(updates <= 6, 'patches do not repaint the entire menu on every arrival');
+        }));
 
     ackTest('floating commit nav jump dropdown searches commit diffs asynchronously', () => {
         const source = _ackSource;
