@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.396
+// @version      1.397
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -38872,7 +38872,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('renderMarkdown code block takes precedence over inline code', () => {
         const r = renderMarkdown('```\n`not inline`\n```');
         ackAssert(r.includes('<pre'));
-        // The backticks inside the code block should be inside the <pre>, not rendered as inline code
+        ackAssert(r.includes('`not inline`'), 'keeps the backticks inside the block');
     });
 
     // --- wordDiff ---
@@ -38994,10 +38994,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     // --- getFormat rdiff fallback ---
 
     ackTest('getFormat falls back to ACK when rdiff selected without force-push', () => {
-        // rdiff is already the default selected in some test scenarios
-        // but since lastForcePush is null, getFormat should not return rdiff
-        const fmt = getFormat();
-        ackNeq(fmt.key, 'rdiff', 'should not return rdiff when no force-push');
+        const previous = [selectedFormat, lastForcePush, userAckSha];
+        try {
+            [selectedFormat, lastForcePush, userAckSha] = ['rdiff', null, null];
+            ackEq(getFormat().key, 'ack', 'there is nothing to compare');
+        } finally {
+            [selectedFormat, lastForcePush, userAckSha] = previous;
+        }
     });
 
     // --- SHA_FORMATS range-diff ---
@@ -41822,8 +41825,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
 
     ackTest('cleanResult strips markdown fences from LLM response', () => {
-        ackAssert(_ackSource.includes('cleanResult'), 'cleanResult function exists');
-        ackAssert(_ackSource.includes('```'), 'cleanResult handles markdown fences');
+        ackAssert(sourceSection(_ackSource, 'async function runProofreadOnComment', '// --- Start a review')
+            .includes('stripWholeReplyFence(r)'), 'cleanResult removes a fence around the whole reply');
+        ackEq(stripWholeReplyFence('```markdown\nFixed text\n```').trim(), 'Fixed text');
     });
 
     ackTest('proofread replies unwrap a whole-reply fence but keep a trailing code block', () => {
@@ -42196,8 +42200,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
 
     ackTest('parsePR handles URL with trailing hash fragment', () => {
-        // parsePR only looks at pathname, fragments are separate
-        const r = parsePR('/bitcoin/bitcoin/pull/100');
+        const r = parsePR('/bitcoin/bitcoin/pull/100#issuecomment-1');
         ackAssert(r);
         ackEq(r.pr, '100');
     });
@@ -42686,21 +42689,21 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     // ============================================================================
 
     ackTest('instructions are stored per active provider', () => {
-        // When active=claude, instructions come from llm_instr_claude_*
-        setActiveProvider('claude');
-        const cfgC = getLLMConfig();
-        setActiveProvider('openai');
-        const cfgO = getLLMConfig();
-        setActiveProvider('gemini');
-        const cfgG = getLLMConfig();
-        // Both should have all 4 instruction keys
-        ackAssert('pr' in cfgC.instructions);
-        ackAssert('commits' in cfgC.instructions);
-        ackAssert('commit' in cfgC.instructions);
-        ackAssert('proofread' in cfgC.instructions);
-        ackAssert('pr' in cfgO.instructions);
-        ackAssert('pr' in cfgG.instructions);
-        setActiveProvider('claude'); // restore
+        const saved = GM_getValue('llm_instr_claude_pr', '');
+        try {
+            GM_setValue('llm_instr_claude_pr', 'only for Claude');
+            setActiveProvider('claude');
+            ackEq(getLLMConfig().instructions.pr, 'only for Claude');
+            for (const key of ['commits', 'commit', 'proofread']) ackAssert(key in getLLMConfig().instructions, key);
+            for (const other of ['openai', 'gemini']) {
+                setActiveProvider(other);
+                ackNeq(getLLMConfig().instructions.pr, 'only for Claude', `${other} has its own instructions`);
+            }
+        } finally {
+            if (saved) GM_setValue('llm_instr_claude_pr', saved);
+            else GM_deleteValue('llm_instr_claude_pr');
+            setActiveProvider('claude');
+        }
     });
 
     // ============================================================================
@@ -52701,7 +52704,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         ackAssert(execCmdCount <= 1, 'at most 1 execCommand for contentEditable path, found ' + execCmdCount);
         // No raw HTMLTextAreaElement.prototype.value.set outside setTextareaValue
         ackAssert(
-            !stripped.includes('Object.getOwnPropertyDescriptor(\n                    HTMLTextAreaElement'),
+            !/getOwnPropertyDescriptor\(\s*HTMLTextAreaElement/.test(stripped),
             'no raw native setter outside helper',
         );
     });
@@ -54166,7 +54169,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
 
     ackTest('async waits are lifetime-aware (no raw await setTimeout Promises)', () => {
         const source = _ackSource;
-        const rawSleeps = (source.match(/await new Promise\(r => setTimeout/g) || []).length;
+        const rawSleeps = (source.match(/await new Promise\(\(?\w+\)? => setTimeout/g) || []).length;
         ackEq(rawSleeps, 0, 'use ackSleep(...) instead of await new Promise(setTimeout)');
     });
 
@@ -54687,7 +54690,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                 );
             }, 60);
             const ta = await tryOpenEditFormFromFragment(container, lt, 'unit test', {
-                allowGM: false,
+                allowGM: true,
                 nativeWaitMs: 220,
             });
             ackAssert(ta, 'finds delayed native textarea');
@@ -55954,7 +55957,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         ackAssert(fn.includes('currentCommitRepoContext()'), 'uses PR or standalone repo context');
         ackAssert(fn.includes('fetchCommitPatch(ctx, sha)'), 'fetches only the current commit patch');
         ackAssert(
-            !fn.includes('gatherFullPRContext(onProgress, {includePatch: true, includeComments: false})'),
+            !fn.includes('gatherFullPRContext'),
             'does not fall back to full PR patch context',
         );
         ackAssert(!fn.includes('## Commits ('), 'does not include full PR commit list');
@@ -61938,7 +61941,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             'applies file categories as soon as they resolve',
         );
         ackAssert(
-            !fn.includes('applyFileCategories(await fileCategoriesPromise)'),
+            !fn.includes('applyFileCategories(await fileCategoriesPromise'),
             'does not apply the same API categories again after ACK loading',
         );
         ackAssert(
@@ -61956,7 +61959,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     ackTest('copyPRContext is a standalone async function used by the context copy group', () => {
         ensureSelfSource();
         ackAssert(_ackSource.includes('async function copyPRContext(btn)'), 'copyPRContext function exists');
-        ackAssert(_ackSource.includes('copyPRContext(btn)'), 'context copy group calls copyPRContext');
+        ackAssert(_ackSource.includes('run: (btn) => copyPRContext(btn)'), 'context copy group calls copyPRContext');
     });
 
     // =========================================================================
