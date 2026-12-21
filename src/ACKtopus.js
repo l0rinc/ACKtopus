@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.355
+// @version      1.356
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -4230,7 +4230,9 @@
                 }
 
                 if (!popup) popup = makeStatusPopup('Opening collapsed sections to find linked review comment...');
-                popup.textContent = `Opening collapsed sections to find linked review comment... ${state.total} remaining`;
+                const remaining = [state.paginationBtns, state.timelineLoadMore, state.resolved, state.minimized,
+                    state.outdated, state.loadDiffs].reduce((count, items) => count + items.length, 0);
+                popup.textContent = `Opening collapsed sections to find linked review comment... ${remaining} remaining`;
                 const result = openReviewCommentRevealState(state, attempted);
                 if (await ackSleep(result.loader ? 1200 : result.opened ? 350 : 500)) return false;
                 if (result.loader || result.opened === 0) state = null;
