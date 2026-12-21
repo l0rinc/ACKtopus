@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.390
+// @version      1.391
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -567,7 +567,7 @@
             hotkey: 's',
             emoji: '🔀',
             label: 'git fetch & switch',
-            tip: 'Copy command to fetch and checkout this PR locally',
+            tip: 'Copy command to fetch and check out this PR locally',
             fmt: (sha, _pr) => `git fetch origin ${sha} && git switch --detach FETCH_HEAD`,
         },
         {
@@ -584,7 +584,7 @@
             emoji: '⏮️',
             label: 'checkout parent',
             alternateLabel: 'parent hash',
-            tip: 'Copy command to fetch and checkout the parent of the first commit in this PR',
+            tip: 'Copy command to fetch and check out the parent of the first commit in this PR',
             alternateTip: 'Copy only the parent commit hash',
             alternateHint: '🔢',
             fmt: (_sha, _pr) => null,
@@ -4307,11 +4307,11 @@
     }
 
     const TYPE_META = {
-        ACK: { emoji: '👍', short: 'ACK', tip: 'ACK: reviewed and tested the code, approve for merge' },
+        ACK: { emoji: '👍', short: 'ACK', tip: 'ACK: reviewed and tested the code, approves it for merge' },
         'Concept ACK': {
             emoji: '💡',
             short: 'cACK',
-            tip: 'Concept ACK: agrees with the approach, but has not fully reviewed or tested the code',
+            tip: 'Concept ACK: agrees with the goal, but has not necessarily agreed with the approach or reviewed the code',
         },
         NACK: {
             emoji: '👎',
@@ -7631,7 +7631,7 @@ Return only the corrected text. If nothing needs fixing, return the original tex
             key: 'chat',
             emoji: '🤖',
             label: 'Chat',
-            tip: 'Open an LLM chat about this page, using cached analyses as context',
+            tip: 'Open an LLM chat about this page',
         },
         {
             key: 'reimplementation',
