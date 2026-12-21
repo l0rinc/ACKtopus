@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.352
+// @version      1.353
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -19787,7 +19787,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     }, { key: kind, intervalMs: 2000 });
                     if (!jevEnabled() || !(await jevPublicRepository(pr))) return resolve(null);
                     if (!stillCurrent() || !jevEnabled()) return resolve(null);
-                    if (jevPagePostAttempts >= JEV_MAX_REQUESTS_PER_PAGE) return resolve(null);
+                    if (jevPagePostAttempts >= JEV_MAX_REQUESTS_PER_PAGE) {
+                        jevDiagnostic('page request cap reached', {
+                            kind,
+                            used: jevPagePostAttempts,
+                            limit: JEV_MAX_REQUESTS_PER_PAGE,
+                        }, { key: kind, intervalMs: 0, repeatMs: 60000, level: 'warn' });
+                        return resolve(null);
+                    }
                     const started = jevDiagnosticCount('started', kind);
                     jevDiagnostic('request started', {
                         kind,
