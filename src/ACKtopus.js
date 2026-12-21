@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.348
+// @version      1.349
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -19683,18 +19683,20 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         jevSchedulePauseRetry();
                     }
                     if (r.status === 401) jevRejectedKey = key;
-                    if (r.status === 422) {
+                    // An oversized body says nothing about the next request.
+                    const oversized = body.length > 40000;
+                    if (r.status === 422 && !oversized) {
                         if (kind === 'stack') jevStackRejected = true;
                         else if (kind === 'line') jevLineRejected = true;
                         else if (kind === 'description') jevDescriptionRejected = true;
-                        else if (body.length <= 40000) jevSchemaRejected = true;
+                        else jevSchemaRejected = true;
                     }
                     if (r.status < 200 || r.status >= 300) {
                         const reason = r.status === 422
-                            ? kind === 'stack' ? ' (stack review paused)'
-                                : kind === 'line' ? ' (line guide paused)'
+                            ? oversized ? ' (request payload too large for Jev)'
+                                : kind === 'stack' ? ' (stack review paused)'
+                                    : kind === 'line' ? ' (line guide paused)'
                                     : kind === 'description' ? ' (description guide paused)'
-                                    : body.length > 40000 ? ' (request payload too large for Jev)'
                                     : ' (request shape rejected; annotations paused)'
                             : '';
                         return reject(new Error(`Jev HTTP ${r.status}${reason}: ${String(r.responseText || '').slice(0, 160)}`));
