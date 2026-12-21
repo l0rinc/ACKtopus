@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.377
+// @version      1.378
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -34067,7 +34067,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             if (document.hidden || !settings.live || route.day !== today()) return;
             const path = route.path;
             try {
-                const record = await fetchDay(path);
+                // The copy saved by the previous tick is still just under a minute old.
+                const record = await fetchDay(path, { force: true });
                 if (route.path === path && !window.getSelection()?.toString()) render(record);
             } catch (_) { fetchError = 'cached copy, refresh failed'; updateStatus(); }
         }, 60000);
