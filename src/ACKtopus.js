@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.394
+// @version      1.395
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -31298,7 +31298,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
 
             const remaining = getRevealAllState().total;
             if (remaining === 0) return finish('Revealed everything needed for context copy', true);
-            return finish(`${remaining} items still appear collapsed`, false);
+            return finish(`Items still collapsed: ${remaining}`, false);
         } catch (e) {
             console.error('ACKtopus: reveal all context failed:', e);
             return finish(`Error: ${e.message}`, false);
@@ -31383,7 +31383,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 });
                 if (state.total === 0) {
                     if (fallbackFailures > 0) {
-                        return finish(`${fallbackFailures} review threads could not be checked`, false);
+                        return finish(`Review threads not checked: ${fallbackFailures}`, false);
                     }
                     return finish('Revealed your comments and review threads', true);
                 }
@@ -31397,7 +31397,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 }
                 if (state.hiddenCount > 0) {
                     if (++hiddenWaitRounds >= 20) {
-                        return finish(`${state.hiddenCount} hidden comments could not be loaded`, false);
+                        return finish(`Hidden comments not loaded: ${state.hiddenCount}`, false);
                     }
                     popup.textContent = `Waiting for hidden comments... ${state.hiddenCount} remaining`;
                     if (await ackSleep(500, lt)) return finish(REVEAL_PAGE_CHANGED_MESSAGE, false);
@@ -31407,7 +31407,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     stalledTargetRounds = state.targets.length === lastTargetCount ? stalledTargetRounds + 1 : 0;
                     lastTargetCount = state.targets.length;
                     if (stalledTargetRounds >= 8) {
-                        return finish(`${state.targets.length} review threads could not be opened`, false);
+                        return finish(`Review threads not opened: ${state.targets.length}`, false);
                     }
                     const batch = state.targets.slice(0, REVEAL_MINE_BATCH_SIZE);
                     popup.textContent = `Opening your review threads... ${state.targets.length} remaining`;
@@ -31432,7 +31432,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 checkedScopes: checkedFallbackScopes,
             }).total;
             if (remaining === 0) return finish('Revealed your comments and review threads', true);
-            return finish(`${remaining} items still appear hidden or collapsed`, false);
+            return finish(`Items still hidden or collapsed: ${remaining}`, false);
         } catch (e) {
             console.error('ACKtopus: reveal mine failed:', e);
             return finish(`Error: ${e.message}`, false);
@@ -31470,7 +31470,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             }
             const remaining = getReviewThreadToggleItems({ mineOnly, login }).filter((item) => item.isOpen()).length;
             if (remaining === 0) return finish(`Closed ${label}`, true);
-            return finish(`${remaining} review threads still appear open`, false);
+            return finish(`Review threads still open: ${remaining}`, false);
         } catch (e) {
             console.error(`ACKtopus: close ${mineOnly ? 'mine' : 'all'} failed:`, e);
             return finish(`Error: ${e.message}`, false);
@@ -31500,7 +31500,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             }
             const remaining = getPendingReviewRevealTargets().length;
             if (remaining === 0) return finish('Pending comments are open or loaded', true);
-            return finish(`${remaining} pending comments still appear collapsed`, false);
+            return finish(`Pending comments still collapsed: ${remaining}`, false);
         } catch (e) {
             console.error('ACKtopus: reveal pending review comments failed:', e);
             return finish(`Error: ${e.message}`, false);
