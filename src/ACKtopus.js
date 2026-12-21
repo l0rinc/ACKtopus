@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.341
+// @version      1.342
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -27236,7 +27236,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             .map((line, idx) => {
                 const next = rewriteLine(line);
                 const delta = next.length - line.length;
-                if (idx === 0 && start > blockStart) startDelta = delta;
+                // A bare caret moves with its text even at the line start.
+                if (idx === 0 && (start > blockStart || start === end)) startDelta = delta;
                 endDelta += delta;
                 return next;
             })
@@ -44298,6 +44299,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ta.selectionStart = ta.selectionEnd = 0;
         ackEq(indentTextareaSelection(ta, false), true, 'indent changed the caret line');
         ackEq(ta.value, '    \nbeta', 'indents the empty first line without duplicating its newline');
+        ackDeepEq([ta.selectionStart, ta.selectionEnd], [4, 4], 'moves the caret past the indentation without selecting it');
     });
 
     ackTest('sticky edit toolbars preserve native scroll viewports', () => {
