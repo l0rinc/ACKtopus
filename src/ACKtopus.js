@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.388
+// @version      1.389
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -24939,7 +24939,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 .replace(/^```[a-z]*\n?|\n?```$/g, '')
                 .trim();
             cleaned = cleaned.replace(/^title:\s*/i, '').trim();
-            cleaned = cleaned.replace(/^\"|\"$/g, '').trim();
+            // Unwrap a quoted answer, but keep titles such as: Revert "net: ..."
+            cleaned = cleaned.replace(/^"([^"]*)"$/, '$1').trim();
             cleaned =
                 cleaned
                     .split('\n')
