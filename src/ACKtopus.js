@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.343
+// @version      1.344
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -28018,7 +28018,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             btn.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                if (Date.now() - pointerHandledAt < 1000) return;
+                // A real pointer click always follows the handled pointerdown,
+                // however long the button was held.
+                if (Date.now() - pointerHandledAt < 1000 || (pointerHandledAt && e.detail > 0)) return;
                 handler(btn);
             });
         };
