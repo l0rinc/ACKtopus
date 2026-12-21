@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.382
+// @version      1.383
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -31023,7 +31023,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             let resolvedMap = new Map(); // name|email -> { login, avatarUrl }
 
             if (stackAvatars.length > 1) {
-                const coAvatars = [...stackAvatars].slice(1).map(commitStackAvatarIdentity);
+                // An earlier pass may have linked some trailers already. Their avatars
+                // must not be matched to the ones that are still unresolved.
+                const linked = new Set(
+                    [...desc.querySelectorAll('[data-ack-coauthor]')].map((link) => link.dataset.ackCoauthor.toLowerCase()),
+                );
+                const coAvatars = [...stackAvatars].slice(1).map(commitStackAvatarIdentity)
+                    .filter((avatar) => !linked.has(String(avatar?.login || '').toLowerCase()));
                 resolvedMap = mapCoAuthorsToAvatars(coAuthors, coAvatars);
             }
 
@@ -31049,7 +31055,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     const resolved = resolvedMap.get(key);
                     if (!resolved) return match;
                     const avatarImg = `<img src="${escapeHTML(resolved.avatarUrl)}" alt="${escapeHTML(resolved.login)}" style="width:16px;height:16px;border-radius:50%;vertical-align:middle;margin-right:3px;display:inline">`;
-                    const profileLink = `<a href="https://github.com/${escapeHTML(resolved.login)}" style="color:#58a6ff;text-decoration:none" title="${escapeHTML(name)}">${escapeHTML(resolved.login)}</a>`;
+                    const profileLink = `<a href="https://github.com/${escapeHTML(resolved.login)}" style="color:#58a6ff;text-decoration:none" title="${escapeHTML(name)}" data-ack-coauthor="${escapeHTML(resolved.login)}">${escapeHTML(resolved.login)}</a>`;
                     return `Co-authored-by: ${avatarImg}${profileLink}`;
                 },
             );
@@ -50437,6 +50443,20 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         addCoAuthorAvatars(root);
         ackAssert(desc.querySelector('a[href="https://github.com/achow101"]'), 'resolves once the stack hydrates');
         ackEq(desc.dataset.ackCoauthorProcessed, 'true', 'stops reprocessing after chips are rendered');
+    });
+
+    ackTest('addCoAuthorAvatars does not reuse a linked avatar on the next pass', () => {
+        const root = document.createElement('div');
+        root.innerHTML = `<div class="commit"><div class="commit-desc"><pre>Co-authored-by: Alice &lt;alice@example.com&gt;
+Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
+            ${['l0rinc', 'bob'].map((login) =>
+                `<a href="/${login}"><img data-test-selector="commits-avatar-stack-avatar-image" alt="@${login}" src="${testAvatarDataUrl}"></a>`).join('')}
+        </div>`;
+        addCoAuthorAvatars(root);
+        addCoAuthorAvatars(root);
+        const desc = root.querySelector('.commit-desc pre');
+        ackEq(desc.querySelectorAll('a[href="https://github.com/bob"]').length, 1, 'links Bob once');
+        ackAssert(desc.textContent.includes('Alice <alice@example.com>'), 'leaves Alice unresolved');
     });
 
     ackTest('addCoAuthorAvatars replaces Co-authored-by text with avatar chips', () => {
