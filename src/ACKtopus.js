@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.387
+// @version      1.388
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -7296,7 +7296,7 @@ For a requested commit message, use a concise component prefix and imperative su
 - Use short references such as \`#123\` for the same repository. Use the full owner/repository form only for cross-repository references.
 - Do not use short commit hashes as reviewer-facing evidence. Prefer a GitHub link or a full 40-character hash.
 - Recheck file names, symbols, behavior claims, and commit counts against the supplied patch and commit list.
-- Return only the PR body. The title has a separate proofreading control.`;
+- Do not add the PR title to the output. It has a separate proofreading control.`;
 
     const BITCOIN_CORE_COMMIT_MESSAGE_RULES = `Bitcoin Core commit-message rules:
 - Use a subject in the form \`component: lowercase imperative summary\` unless the first word must be a proper noun, acronym, option, RPC, or code identifier.
