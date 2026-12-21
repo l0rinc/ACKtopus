@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.381
+// @version      1.382
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -4937,6 +4937,12 @@
             if (shouldWarnOptionalGitHubApiError(e)) console.warn('ACKtopus: timeline fetch failed', e);
         }
         return [];
+    }
+
+    // A compare page can also end in a branch or tag name.
+    function compareHeadCommit(pr) {
+        const head = String(pr?.compareHead || '');
+        return /^[0-9a-f]{7,40}$/i.test(head) ? head : '';
     }
 
     function forcePushRangeEndpoint(push, side) {
@@ -21494,7 +21500,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             file: meta.fileName || '',
             startLabel: label,
             endLabel: label,
-            commitSha: pathCommitSha() || pr?.compareHead || '',
+            commitSha: pathCommitSha() || compareHeadCommit(pr),
             pr,
             rect: marker.getBoundingClientRect(),
             contextLines: nearby.join('\n'),
@@ -29927,7 +29933,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             range.commonAncestorContainer?.nodeType === 1
                 ? range.commonAncestorContainer
                 : range.commonAncestorContainer?.parentElement;
-        const commitSha = pathCommitSha() || pr?.compareHead || findCommitShaNearSelection(rootEl) || '';
+        const commitSha = pathCommitSha() || compareHeadCommit(pr) || findCommitShaNearSelection(rootEl) || '';
         const isPRDescription = !!rootEl?.closest?.(PR_DESCRIPTION_ROOT_SELECTOR);
 
         const file = startMeta?.fileName || endMeta?.fileName || '';
@@ -49951,6 +49957,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         );
         const matches = editSaveSection.match(/invalidatePRContext/g) || [];
         ackAssert(matches.length >= 3, `invalidated in edit save submit/click paths (found ${matches.length})`);
+    });
+
+    ackTest('compareHeadCommit ignores branch names', () => {
+        ackEq(compareHeadCommit({ compareHead: 'abc1234' }), 'abc1234', 'keeps a short hash');
+        ackEq(compareHeadCommit({ compareHead: 'l0rinc/my-branch' }), '', 'a branch is not a commit');
+        ackEq(compareHeadCommit(null), '', 'accepts a missing page');
     });
 
     ackTest('same-URL force-push live updates trigger toolbar refresh', () => {
