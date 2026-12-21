@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.335
+// @version      1.336
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -23973,8 +23973,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     function isNoOpEditSave(form) {
-        return !!form?._ackEditTracked && typeof form._ackEditInitialValue === 'string' &&
-            findEditTextarea(form)?.value === form._ackEditInitialValue;
+        if (!form?._ackEditTracked || typeof form._ackEditInitialValue !== 'string') return false;
+        const value = findEditTextarea(form)?.value;
+        // An editor that is still open after an accepted save may hold a draft
+        // GitHub failed to store. Saving it again must submit, not cancel.
+        return value === form._ackEditInitialValue && value !== form._ackEditSubmittedValue;
     }
 
     function getEditCancelRoots(form, sourceEl = null) {
@@ -24014,6 +24017,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         form._ackEditDiffAcceptedUntil = Date.now() + 3000;
         if (typeof submittedText === 'string') {
             form._ackEditInitialValue = submittedText;
+            form._ackEditSubmittedValue = submittedText;
         }
     }
 
@@ -60083,13 +60087,17 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             acceptBtn2.click();
             await new Promise((resolve) => setTimeout(resolve, 0));
             ackEq(submitEvents, 1, 'accepting the diff submits once');
-            ackEq(form._ackEditInitialValue, 'Hello **world**!!', 'accepted edit becomes the new no-op baseline');
+            ackEq(form._ackEditInitialValue, 'Hello **world**!!', 'accepted edit becomes the new diff baseline');
             delete form._ackEditDiffAcceptedUntil;
-            ackEq(isNoOpEditSave(form), true, 'same text after accepted edit is treated as no-op');
             ackEq(shouldConfirmEditSave(form), false, 'same text after accepted edit does not show the old diff');
+            cancelClicks = 0;
+            saveBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+            ackEq(cancelClicks, 0, 'retrying a failed save does not cancel the edit');
+            ackEq(submitEvents, 2, 'retrying a failed save submits the draft again');
         } finally {
             delete form._ackEditTracked;
             delete form._ackEditInitialValue;
+            delete form._ackEditSubmittedValue;
             delete form._ackEditDiffAcceptedUntil;
             document.querySelectorAll('.ack-diff-dialog-overlay').forEach((el) => el.remove());
             host.remove();
