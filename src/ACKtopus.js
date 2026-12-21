@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.358
+// @version      1.359
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -10514,7 +10514,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                     '<a href="' +
                     escapeHTML(safeHref(token.href)) +
                     '" style="color:#58a6ff" target="_blank" rel="noopener noreferrer">' +
-                    escapeHTML(token.text) +
+                    this.parser.parseInline(token.tokens) +
                     '</a>'
                 );
             },
@@ -40196,7 +40196,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
 
     ackTest('renderMarkdown auto-links plain URLs', () => {
         const r = renderMarkdown('Visit http://example.com today');
-        ackAssert(r.includes('http://example.com'), 'URL present');
+        ackAssert(/<a [^>]*href="http:\/\/example\.com\/?"/.test(r), `URL is linked: ${r}`);
+        const formatted = renderMarkdown('[`CTxMemPool` **fix** <b>](https://example.com)');
+        ackAssert(/CTxMemPool<\/code> <strong>fix<\/strong> &lt;b&gt;<\/a>/.test(formatted),
+            'renders Markdown in link text and escapes raw HTML');
     });
 
     ackTest('renderMarkdown escapes HTML to prevent XSS from LLM output', () => {
