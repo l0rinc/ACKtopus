@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.367
+// @version      1.368
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14032,6 +14032,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             };
 
             const visibleItems = chatPageIndex.filter((item) => item?.type === 'comment' || item?.type === 'code');
+            // Matches are appended to chatPageIndex, so count the comments first.
+            const visibleCommentCount = visibleItems.filter((item) => item.type === 'comment').length;
             await readBatch(visibleItems, 'visible page content');
 
             let hiddenResult = { searched: 0, stopped: false };
@@ -14052,8 +14054,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 });
             }
             if (pr && !isIssue) {
-                const seenCommentCount = chatPageIndex.filter((item) => item?.type === 'comment').length;
-                const inferredCount = seenCommentCount + (hiddenResult.searched || 0);
+                const inferredCount = visibleCommentCount + (hiddenResult.searched || 0);
                 if (inferredCount >= HEAVY_PR_COMMENT_THRESHOLD) {
                     rememberPRCommentCount(pr, inferredCount, 'find-stream');
                     refreshRobotRefLinks();
