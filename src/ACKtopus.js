@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.386
+// @version      1.387
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -16061,9 +16061,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const config = getLLMConfig();
         const extra = getProofreadInstructions(config.instructions.proofread);
 
-        // Start spinner IMMEDIATELY so user sees feedback before API calls
-        const origHTML = commentEl.innerHTML;
-        const origTitle = commentEl.title || '';
+        // Start spinner IMMEDIATELY so user sees feedback before API calls.
+        // The result mark stays for a moment, so a quick second click must not
+        // mistake it for the button's own icon.
+        commentEl._ackProofreadIdle ??= { html: commentEl.innerHTML, title: commentEl.title || '' };
+        const { html: origHTML, title: origTitle } = commentEl._ackProofreadIdle;
         const restoreButton = () => {
             try {
                 commentEl.innerHTML = origHTML;
@@ -41675,7 +41677,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             source.indexOf('async function runProofreadOnComment'),
             source.indexOf('// --- Start a review'),
         );
-        ackAssert(proofFn.includes('const origHTML = commentEl.innerHTML'), 'captures original button HTML');
+        ackAssert(proofFn.includes('commentEl._ackProofreadIdle ??= { html: commentEl.innerHTML'),
+            'captures original button HTML once');
         ackAssert(proofFn.includes('const restoreButton = () =>'), 'uses dedicated restore helper');
         ackAssert(proofFn.includes('commentEl.innerHTML = origHTML'), 'restores original button HTML');
     });
