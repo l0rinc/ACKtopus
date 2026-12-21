@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.401
+// @version      1.402
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -7769,15 +7769,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     }
 
     function getDefaultInstruction(key, context = location.pathname) {
-        const base = DEFAULT_INSTRUCTIONS[key] || '';
-        if (!base) return '';
-        if (key === 'pseudocode' || key === 'reimplementation') {
-            const liveRules = getReviewCommitMessageRules(context);
-            if (base.includes(BITCOIN_CORE_COMMIT_MESSAGE_RULES)) {
-                return base.replace(BITCOIN_CORE_COMMIT_MESSAGE_RULES, liveRules);
-            }
-        }
-        return base;
+        return (DEFAULT_INSTRUCTIONS[key] || '')
+            .replace(BITCOIN_CORE_COMMIT_MESSAGE_RULES, () => getReviewCommitMessageRules(context));
     }
 
     function getAnalysisMode(path = location.pathname) {
@@ -16699,7 +16692,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const extra = getProofreadInstructions(getLLMConfig().instructions.proofread);
             const context = buildReadOnlyProofreadContext({
                 title: ctx.title || getPRTitleText(),
-                titleLabel: isIssue ? 'ISSUE TITLE' : 'PR TITLE',
+                titleLabel: `${subject.toUpperCase()} TITLE`,
                 commitMessages,
                 diff: ctx.diff,
             });
@@ -16709,7 +16702,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 : '- Make the smallest useful edits so the description matches the actual change.\n- Use the PR patch and all commit messages to fix objective inaccuracies, outdated names, stale file paths, wrong behavior claims, and duplicated points.';
             const system = `You are proofreading another author's GitHub ${subject} description for ${getReviewProjectName()} in read-only mode. ${extra}\n\n${descriptionRules}RULES:\n- Return only the corrected ${subject} description. No preamble, no explanation, no markdown fence.\n${groundingRules}\n- Prefer simple, plain language. Do not add jargon or more formal wording.\n- Do not invent new sections, review advice, risk lists, tests, or claims not supported by the ${isIssue ? 'original text' : 'patch'}.\n- Preserve markdown structure unless a small wording or heading change is needed for clarity.\n- If the description is already accurate and clear, return it unchanged.`;
             const user = [
-                wrapPromptBlock(`ORIGINAL ${isIssue ? 'ISSUE' : 'PR'} DESCRIPTION`, original),
+                wrapPromptBlock(`ORIGINAL ${subject.toUpperCase()} DESCRIPTION`, original),
                 context ? `Read-only grounding context:\n\n${context}` : '',
             ]
                 .filter(Boolean)
@@ -19798,22 +19791,26 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         jevSchedulePauseRetry();
                     }
                     if (r.status === 401) jevRejectedKey = key;
-                    // An oversized body says nothing about the next request.
-                    const oversized = body.length > 40000;
-                    if (r.status === 422 && !oversized) {
-                        if (kind === 'stack') jevStackRejected = true;
-                        else if (kind === 'line') jevLineRejected = true;
-                        else if (kind === 'description') jevDescriptionRejected = true;
-                        else jevSchemaRejected = true;
-                    }
                     if (r.status < 200 || r.status >= 300) {
-                        const reason = r.status === 422
-                            ? oversized ? ' (request payload too large for Jev)'
-                                : kind === 'stack' ? ' (stack review paused)'
-                                    : kind === 'line' ? ' (line guide paused)'
-                                    : kind === 'description' ? ' (description guide paused)'
-                                    : ' (request shape rejected; annotations paused)'
-                            : '';
+                        let reason = '';
+                        if (r.status === 422) {
+                            // An oversized body says nothing about the next request.
+                            if (body.length > 40000) {
+                                reason = ' (request payload too large for Jev)';
+                            } else if (kind === 'stack') {
+                                jevStackRejected = true;
+                                reason = ' (stack review paused)';
+                            } else if (kind === 'line') {
+                                jevLineRejected = true;
+                                reason = ' (line guide paused)';
+                            } else if (kind === 'description') {
+                                jevDescriptionRejected = true;
+                                reason = ' (description guide paused)';
+                            } else {
+                                jevSchemaRejected = true;
+                                reason = ' (request shape rejected; annotations paused)';
+                            }
+                        }
                         return reject(new Error(`Jev HTTP ${r.status}${reason}: ${String(r.responseText || '').slice(0, 160)}`));
                     }
                     try {
@@ -29226,10 +29223,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
 
     function parseLLMJsonObject(raw) {
         // Remove only the outer fence. Strings in the JSON may contain code blocks.
-        const stripFences = (text) =>
-            String(text || '')
-                .trim()
-                .replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1');
+        const cleaned = stripWholeReplyFence(raw);
         const tryParse = (text) => {
             const parsed = JSON.parse(text);
             if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -29238,7 +29232,6 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             return parsed;
         };
 
-        const cleaned = stripFences(raw);
         try {
             return tryParse(cleaned);
         } catch (firstErr) {
