@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.336
+// @version      1.337
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -3077,7 +3077,10 @@
         if (!user || /^(DrahtBot|.+\[bot\])$/i.test(user) || !url) return null;
         const firstLine = String(body || '').trimStart().split(/\r?\n/, 1)[0].trim();
         const declaration = firstLine.replace(/^(\*\*|__)([^*_]+)\1(?=\s|[:.!]|$)/, '$2');
-        const match = declaration.match(/^(?:(Concept|Approach)\s+)?(t?ACK|NACK)(?=\s|[:.!]|$)(.*)$/i);
+        // Variants such as re-ACK, utACK, crACK and "Code review ACK" count as plain ACKs.
+        const match = declaration.match(
+            /^(?:(Concept|Approach)\s+|re-?|ut-?|cr-?|code[- ]review\s+)?(t?ACK|NACK)(?=\s|[:.!]|$)(.*)$/i,
+        );
         if (!match) return null;
         const [, scope, vote, suffix] = match;
         const sha = /^\s+(?:`|\[)?([0-9a-f]{7,40})(?=[\s`\].,:;!?)]|$)/i.exec(suffix)?.[1]?.toLowerCase();
@@ -3099,7 +3102,7 @@
         const head = getImmediatePRHeadSHA();
         const acks = new Map();
         for (const body of document.querySelectorAll(MARKDOWN_BODY_SELECTOR)) {
-            if (!/^\s*(?:\*\*|__)?(?:(?:Concept|Approach)\s+)?(?:t?ACK|NACK)\b/i.test(body.textContent) ||
+            if (!/^\s*(?:\*\*|__)?(?:(?:Concept|Approach|code[- ]review)\s+|(?:re|ut|cr)-?)?(?:t?ACK|NACK)\b/i.test(body.textContent) ||
                 body.parentElement?.closest(MARKDOWN_BODY_SELECTOR) || body.closest(COMMENT_DRAFT_SELECTOR) ||
                 body.closest(PR_DESCRIPTION_ROOT_SELECTOR)) continue;
             const container = body.closest(ANCHORED_COMMENT_SELECTOR) || body.closest(POSTED_COMMENT_CONTAINER_SELECTOR);
@@ -4978,7 +4981,7 @@
         if (userAck.sha) return userAck.sha;
 
         // Strategy 1: scan all visible comment bodies by this user for "ACK <sha>"
-        const ackShaRe = /\b(?:ACK|tACK|Concept ACK|Approach ACK|Stale ACK)\s+([0-9a-f]{7,40})\b/i;
+        const ackShaRe = /\b(?:(?:re|ut|cr)-?)?(?:ACK|tACK|Concept ACK|Approach ACK|Stale ACK)\s+([0-9a-f]{7,40})\b/i;
         // ACK text usually carries a short hash. Prefer the full hash from a
         // linked commit URL in the same body when it matches.
         const ackShaFromBody = (bodyEl) => {
@@ -46762,6 +46765,18 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         } finally {
             host.remove();
         }
+    });
+
+    ackTest('posted ACK parser accepts re-ACK, utACK, crACK and code review ACK', () => {
+        const head = 'a'.repeat(40);
+        const parse = (body) => parsePostedAck(body, 'reviewer', 'https://github.com/o/r/pull/1#issuecomment-1', '', head);
+        for (const prefix of ['reACK', 're-ACK', 'utACK', 'crACK', 'Code review ACK', 'ACK']) {
+            ackEq(parse(`${prefix} ${head}`)?.type, 'ACK', `${prefix} counts as an ACK`);
+            ackEq(parse(`${prefix} ${'b'.repeat(40)}`)?.type, 'Stale ACK', `${prefix} of an old head is stale`);
+        }
+        ackEq(parse(`re-tACK ${head}`)?.type, 'tACK', 'keeps the tested vote');
+        ackEq(parse(`Concept ACK ${head}`)?.type, 'Concept ACK', 'keeps the concept scope');
+        ackEq(parse(`feedback ${head}`), null, 'ignores other words');
     });
 
     ackTest('ACK panel shows posted ACKs before member lookup when the bot table is missing', async () => {
