@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.417
+// @version      1.418
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -1775,10 +1775,26 @@
         };
     }
 
-    // A button's own content, read once. A result mark stays for a moment, so a
-    // quick second click must not mistake it for the button's own icon.
-    function idleButtonState(btn) {
-        return (btn._ackIdle ??= { html: btn.innerHTML, text: btn.textContent, title: btn.title || '' });
+    // Finish any previous feedback before taking the next snapshot. A timeout
+    // from an earlier click must never replace a new spinner or tooltip.
+    function buttonRestorer(btn) {
+        if (!btn) return () => {};
+        btn._ackRestoreButton?.();
+        const content = Array.from(btn.childNodes, (node) => node.cloneNode(true));
+        const title = btn.title;
+        let timer;
+        const restore = (delay = 0) => {
+            if (timer != null) clearTimeout(timer);
+            if (delay) {
+                btn._ackRestoreButton = restore;
+                timer = setTimeout(restore, delay);
+                return;
+            }
+            delete btn._ackRestoreButton;
+            btn.replaceChildren(...content);
+            btn.title = title;
+        };
+        return restore;
     }
 
     // ACKtopus logo: robot-monkey-octopus with laser eyes.
@@ -16004,21 +16020,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const config = getLLMConfig();
         const extra = getProofreadInstructions(config.instructions.proofread);
 
-        // Start spinner IMMEDIATELY so user sees feedback before API calls.
-        const { html: origHTML, title: origTitle } = idleButtonState(commentEl);
-        const restoreButton = () => {
-            try {
-                commentEl.innerHTML = origHTML;
-                commentEl.title = origTitle;
-            } catch (_) {}
-        };
-
         // Prevent double-click re-entrancy (React can re-render and duplicate handlers).
         if (commentEl.dataset.ackProofreadBusy === '1') {
             ackLogEvent('proofread: ignored overlapping request', { pathname: location.pathname });
             return;
         }
         commentEl.dataset.ackProofreadBusy = '1';
+        const restoreButton = buttonRestorer(commentEl);
         const proofreadStartedAt = Date.now();
         const proofreadDiagnostics = { provider, pathname: location.pathname };
         const logProofreadOutcome = (outcome, details = {}, level = 'log') =>
@@ -16338,7 +16346,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 ) {
                     logProofreadOutcome('ignored unsupported compose form');
                     stopSpin();
-                    setTimeout(() => restoreButton(), 500);
+                    restoreButton(500);
                     return;
                 }
             } else {
@@ -16349,9 +16357,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     logProofreadOutcome('ignored because edit mode is closed');
                     stopSpin();
                     commentEl.title = 'Edit the comment first to proofread';
-                    setTimeout(() => {
-                        restoreButton();
-                    }, 2000);
+                    restoreButton(2000);
                     return;
                 }
                 container = ta.closest('form') || container;
@@ -16496,16 +16502,12 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         logProofreadOutcome('finished with no changes');
                         commentEl.textContent = '✅';
                         commentEl.title = NO_CHANGES_MSG;
-                        setTimeout(() => {
-                            restoreButton();
-                        }, 2000);
+                        restoreButton(2000);
                         return;
                     }
                     if (accepted === false) {
                         logProofreadOutcome('changes rejected');
-                        setTimeout(() => {
-                            restoreButton();
-                        }, 500);
+                        restoreButton(500);
                         return;
                     }
 
@@ -16541,7 +16543,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     // Restore button text, keep the textarea open for user to review.
                     if (linkRewriteCount) {
                         showLinkRewriteMarker(linkRewriteCount);
-                        setTimeout(() => restoreButton(), 1500);
+                        restoreButton(1500);
                     } else {
                         restoreButton();
                     }
@@ -16558,13 +16560,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     } catch (_) {
                         commentEl.textContent = '❌';
                     }
-                    setTimeout(() => {
-                        try {
-                            restoreButton();
-                        } catch (_) {}
-                        // Restore icons even on failure (soft rescan is enough).
-                        scheduleQuickActionsSoftRescan(0);
-                    }, 2000);
+                    restoreButton(2000);
+                    scheduleQuickActionsSoftRescan(2000);
                     logProofreadOutcome('failed in edit mode', { error: e?.message, stack: e?.stack }, 'error');
                 }
             }
@@ -16572,11 +16569,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             try {
                 stopSpin('❌');
             } catch (_) {}
-            setTimeout(() => {
-                try {
-                    restoreButton();
-                } catch (_) {}
-            }, 2000);
+            restoreButton(2000);
             logProofreadOutcome('failed', { error: e?.message, stack: e?.stack }, 'error');
         } finally {
             try {
@@ -16657,8 +16650,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (!ensureProviderOrOpenConfig(provider)) return;
         if (btn?.dataset.ackReadOnlyProofreadBusy === '1') return;
         if (btn) btn.dataset.ackReadOnlyProofreadBusy = '1';
-        const origText = btn?.textContent || '';
-        const origTitle = btn?.title || '';
+        const restoreButton = buttonRestorer(btn);
         const stopSpin = btn ? startSpin(btn) : null;
         try {
             const isIssue = isIssuePage();
@@ -16702,15 +16694,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             } catch (_) {}
             console.error('ACKtopus: read-only description proofread failed:', e?.message || e);
         } finally {
-            if (btn) {
-                setTimeout(() => {
-                    try {
-                        btn.textContent = origText;
-                        btn.title = origTitle;
-                        delete btn.dataset.ackReadOnlyProofreadBusy;
-                    } catch (_) {}
-                }, 1200);
-            }
+            restoreButton(1200);
+            if (btn) delete btn.dataset.ackReadOnlyProofreadBusy;
         }
     }
 
@@ -16731,8 +16716,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (!isPRPage()) return;
         if (btn?.dataset.ackReadOnlyProofreadBusy === '1') return;
         if (btn) btn.dataset.ackReadOnlyProofreadBusy = '1';
-        const origText = btn?.textContent || '';
-        const origHTML = btn?.innerHTML || '';
+        const restoreButton = buttonRestorer(btn);
         const stopSpin = btn ? startSpin(btn) : null;
         try {
             const pr = parsePR();
@@ -16786,15 +16770,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             } catch (_) {}
             console.error('ACKtopus: read-only commit-message proofread failed:', e?.message || e);
         } finally {
-            if (btn) {
-                setTimeout(() => {
-                    try {
-                        if (origHTML) btn.innerHTML = origHTML;
-                        else btn.textContent = origText;
-                        delete btn.dataset.ackReadOnlyProofreadBusy;
-                    } catch (_) {}
-                }, 1200);
-            }
+            restoreButton(1200);
+            if (btn) delete btn.dataset.ackReadOnlyProofreadBusy;
         }
     }
 
@@ -23725,7 +23702,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
         // Spinner - show BEFORE any async work (fetchPRContext etc.)
         if (btn) btn.dataset.ackExplainBusy = '1';
-        const origText = btn ? idleButtonState(btn).text : '';
+        const restoreButton = buttonRestorer(btn);
         const stopSpin = startBrailleAnimation((frame) => {
             if (btn) btn.textContent = frame;
         });
@@ -23738,12 +23715,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 console.warn('ACKtopus: explainComment -- no comment text found in container', container);
                 stopSpin();
                 if (btn) {
-                    btn.style.opacity = '1';
-                    btn.textContent = '\u274c';
-                    ackSetTimeout(() => {
-                        btn.textContent = '\ud83d\udca1';
-                        btn.style.opacity = '0.4';
-                    }, 1500);
+                    btn.textContent = '❌';
+                    restoreButton(1500);
                 }
                 return;
             }
@@ -23869,7 +23842,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
             const result = await callLLM(provider, system, user);
             stopSpin();
-            if (btn) btn.textContent = origText;
+            restoreButton();
 
             // Close any existing explain panel first
             const oldExplain = ownPanel();
@@ -23911,9 +23884,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             stopSpin();
             if (btn) {
                 btn.textContent = '❌';
-                ackSetTimeout(() => {
-                    btn.textContent = origText;
-                }, 2000);
+                restoreButton(2000);
             }
             console.error('ACKtopus explain failed:', e);
         } finally {
@@ -24867,6 +24838,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const generateTitle = !original;
 
         btn.dataset.ackProofreadBusy = '1';
+        const restoreButton = buttonRestorer(btn);
         const stopSpin = startSpin(btn);
 
         try {
@@ -24918,11 +24890,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (action === 'unchanged') {
                 btn.textContent = '✅';
                 btn.title = NO_CHANGES_MSG;
-                setTimeout(() => resetPRTitleProofreadButton(btn), 2000);
+                restoreButton(2000);
                 return;
             }
             if (action === false) {
-                resetPRTitleProofreadButton(btn);
+                restoreButton();
                 return;
             }
 
@@ -24933,12 +24905,12 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (!ok) throw new Error('could not apply PR title');
 
             btn.textContent = '✅';
-            setTimeout(() => resetPRTitleProofreadButton(btn), 2000);
+            restoreButton(2000);
             // React may re-render the header around the editor; ensure our button comes back.
-            setTimeout(() => addPRTitleProofreadButton(document), 1500);
+            ackSetTimeout(() => addPRTitleProofreadButton(document), 1500);
         } catch (e) {
             stopSpin('❌');
-            setTimeout(() => resetPRTitleProofreadButton(btn), 2000);
+            restoreButton(2000);
             console.error('ACKtopus PR title proofread failed:', e);
         } finally {
             delete btn.dataset.ackProofreadBusy;
@@ -27517,7 +27489,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             return;
         }
 
-        const { html: origHTML } = idleButtonState(commentEl);
+        const restoreButton = buttonRestorer(commentEl);
         commentEl.dataset.ackLlmBusy = '1';
         const stopSpin = startSpin(commentEl);
         try {
@@ -27562,18 +27534,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
 
             const raw = await callLLM(provider, system, user);
             stopSpin();
-            commentEl.innerHTML = origHTML;
 
             const panel = buildExpectedReplyPanel(normalizeExpectedReplyResult(raw), provider);
             if (bodyEl?.parentElement) bodyEl.parentElement.insertBefore(panel, bodyEl.nextSibling);
             else panelHost.appendChild(panel);
         } catch (e) {
             stopSpin('❌');
-            setTimeout(() => {
-                try {
-                    commentEl.innerHTML = origHTML;
-                } catch (_) {}
-            }, 1500);
+            restoreButton(1500);
             console.error('ACKtopus: expected reply failed:', e?.message || e);
         } finally {
             delete commentEl.dataset.ackLlmBusy;
@@ -27923,11 +27890,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         try {
             const ta = await waitForSuggestedReplyTextareaForComment(container);
             if (!ta) {
-                const origTitle = commentEl.title || '';
+                const restoreButton = buttonRestorer(commentEl);
                 commentEl.title = 'Could not find the reply editor for this comment';
-                ackSetTimeout(() => {
-                    if (commentEl.isConnected) commentEl.title = origTitle;
-                }, 2500);
+                restoreButton(2500);
                 ackLogEvent('suggest reply: no matching editor', {
                     target: container?.id || container?.className || 'unknown',
                     permalink: getCommentPermalink(container) || null,
@@ -27957,16 +27922,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const initialDraft = ta.value;
         const target = getSuggestedReplyTarget(ta, selectedContainer);
         commentEl.dataset.ackSuggestReplyBusy = '1';
-        const { html: origHTML, title: origTitle } = idleButtonState(commentEl);
+        const restore = buttonRestorer(commentEl);
         const wasDisabled = commentEl instanceof HTMLButtonElement ? commentEl.disabled : false;
         if (commentEl instanceof HTMLButtonElement) commentEl.disabled = true;
         const stopSpin = startSpin(commentEl);
-        const restore = (delay = 1000) =>
-            ackSetTimeout(() => {
-                if (!commentEl.isConnected) return;
-                commentEl.innerHTML = origHTML;
-                commentEl.title = origTitle;
-            }, delay);
 
         const viewerLogin = getCurrentGitHubLogin();
         const suggestStartedAt = Date.now();
@@ -28115,7 +28074,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             appliedTa.selectionStart = appliedTa.selectionEnd = appliedTa.value.length;
             fitCommentTextarea(appliedTa);
             stopSpin('✓');
-            restore();
+            restore(1000);
             logSuggestOutcome('applied to editor');
         } catch (e) {
             stopSpin('❌');
@@ -30565,7 +30524,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     return;
                 }
                 // Spinner
-                const origText = idleButtonState(btn).text;
+                const restoreButton = buttonRestorer(btn);
                 btn.dataset.ackLlmBusy = '1';
                 const stopSpin = startBrailleAnimation((frame) => {
                     btn.textContent = frame;
@@ -30576,7 +30535,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                         providerOverride: provider,
                     });
                     stopSpin();
-                    btn.textContent = origText;
+                    restoreButton();
 
                     if (!explanations) {
                         if (!isProviderAvailable(provider)) {
@@ -30584,9 +30543,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                             document.body.appendChild(buildConfigPanel());
                         } else {
                             btn.textContent = '❌';
-                            ackSetTimeout(() => {
-                                btn.textContent = origText;
-                            }, 2000);
+                            restoreButton(2000);
                         }
                         return;
                     }
@@ -30619,9 +30576,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 } catch (err) {
                     stopSpin();
                     btn.textContent = '❌';
-                    setTimeout(() => {
-                        btn.textContent = origText;
-                    }, 2000);
+                    restoreButton(2000);
                 } finally {
                     delete btn.dataset.ackLlmBusy;
                 }
@@ -30717,7 +30672,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             if (!sha) return;
             if (!ensureProviderOrOpenConfig(provider)) return;
 
-            const origText = idleButtonState(btn).text;
+            const restoreButton = buttonRestorer(btn);
             btn.dataset.ackLlmBusy = '1';
             const stopSpin = startBrailleAnimation((frame) => {
                 btn.textContent = frame;
@@ -30737,15 +30692,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 });
 
                 stopSpin();
-                btn.textContent = origText;
+                restoreButton();
                 if (!explanations) {
                     if (!isProviderAvailable(provider)) {
                         document.body.appendChild(buildConfigPanel());
                     } else {
                         btn.textContent = '❌';
-                        ackSetTimeout(() => {
-                            btn.textContent = origText;
-                        }, 2000);
+                        restoreButton(2000);
                     }
                     return;
                 }
@@ -30754,9 +30707,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
 
                 if (!data) {
                     btn.textContent = '❓';
-                    setTimeout(() => {
-                        btn.textContent = origText;
-                    }, 2000);
+                    restoreButton(2000);
                     return;
                 }
 
@@ -30821,9 +30772,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             } catch (err) {
                 stopSpin();
                 btn.textContent = '❌';
-                setTimeout(() => {
-                    btn.textContent = origText;
-                }, 2000);
+                restoreButton(2000);
                 console.error('ACKtopus: commit lightbulb failed:', err);
             } finally {
                 delete btn.dataset.ackLlmBusy;
@@ -41674,14 +41623,26 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             source.indexOf('async function runProofreadOnComment'),
             source.indexOf('// --- Start a review'),
         );
-        ackAssert(proofFn.includes('idleButtonState(commentEl)'), 'captures original button HTML once');
+        ackAssert(proofFn.includes('buttonRestorer(commentEl)'), 'uses cancellable feedback for comment proofreading');
         const btn = document.createElement('button');
-        btn.textContent = '💡';
-        idleButtonState(btn);
+        btn.innerHTML = PROOFREAD_ICON;
+        const icon = btn.innerHTML;
+        btn.title = 'Proofread';
+        const first = buttonRestorer(btn);
         btn.textContent = '❌';
-        ackEq(idleButtonState(btn).text, '💡', 'a result mark is not taken for the icon');
-        ackAssert(proofFn.includes('const restoreButton = () =>'), 'uses dedicated restore helper');
-        ackAssert(proofFn.includes('commentEl.innerHTML = origHTML'), 'restores original button HTML');
+        btn.title = 'Failed';
+        first(1500);
+        const second = buttonRestorer(btn);
+        ackEq(btn.innerHTML, icon, 'a retry starts with the idle SVG');
+        ackEq(btn.title, 'Proofread', 'a retry starts with the idle tooltip');
+        btn.textContent = '✅';
+        second();
+        ackEq(btn.innerHTML, icon, 'a result mark is not taken for the icon');
+        btn.title = 'Proofread the selection';
+        const third = buttonRestorer(btn);
+        btn.title = 'Working';
+        third();
+        ackEq(btn.title, 'Proofread the selection', 'retains changes between actions');
     });
 
     ackTest('showDiffDialog diff spans are clickable (click-to-revert)', () => {
@@ -42054,6 +42015,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const idleTitle = btn.title;
         document.body.appendChild(btn);
         const pendingRequests = [];
+        const originalTimeout = window.setTimeout;
+        const originalClear = window.clearTimeout;
         try {
             isProviderAvailable = () => true;
             isPRPage = () => true;
@@ -42073,7 +42036,31 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(btn.innerHTML, idleHTML, 'rejecting the diff restores the icon markup');
             ackEq(btn.title, idleTitle, 'rejecting the diff keeps the tooltip');
             ackEq(btn.dataset.ackProofreadBusy, undefined, 'finished proofread accepts new presses');
+            let reset;
+            window.setTimeout = (fn, delay, ...args) => {
+                if (delay !== 2000) return originalTimeout(fn, delay, ...args);
+                reset = fn;
+                return -1;
+            };
+            window.clearTimeout = (id) => {
+                if (id === -1) reset = null;
+                else originalClear(id);
+            };
+            callLLM = async () => 'net: fix typo';
+            showDiffDialog = async () => ({ action: 'unchanged' });
+            await runProofreadOnPRTitle(btn);
+            ackEq(btn.textContent, '✅', 'first run shows temporary feedback');
+            ackAssert(reset, 'the feedback has a timeout');
+            showDiffDialog = async () => ({ action: false });
+            const retry = runProofreadOnPRTitle(btn);
+            reset?.();
+            const loading = !!btn.querySelector('.ack-spin-overlay') && btn.title === idleTitle;
+            await retry;
+            ackAssert(loading, 'earlier feedback cannot erase the next spinner or leave its old tooltip');
+            ackEq(btn.innerHTML, idleHTML, 'retry also restores the original icon');
         } finally {
+            window.setTimeout = originalTimeout;
+            window.clearTimeout = originalClear;
             ({
                 isProviderAvailable,
                 isPRPage,
