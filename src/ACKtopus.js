@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.373
+// @version      1.374
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -11971,7 +11971,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     function pendingReviewCommentKeys(comment) {
         const keys = [];
         if (comment?.id) keys.push(`id:${comment.id}`);
-        if (comment?.permalink) keys.push(`url:${comment.permalink}`);
+        if (comment?.permalink) keys.push(`url:${commentPermalinkIdentity(comment.permalink)}`);
         const body = String(comment?.markdown || '').replace(/\s+/g, ' ').trim();
         const loc = formatCommentLocation(comment?.file, comment?.line, comment?.commitSha);
         if (body) keys.push(`body:${loc}:${comment?.threadId || ''}:${body.slice(0, 220)}`);
@@ -55607,6 +55607,14 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(text.includes('* Permalink: https://github.com/bitcoin/bitcoin/pull/1#discussion_r123'), 'metadata includes permalink');
         ackAssert(text.includes('```diff\n@@\n- HaveCoin();\n+ PeekCoin();\n```'), 'includes diff hunk context');
         ackAssert(text.includes('### Pending comment\nCould this use the pointer form here?'), 'includes exact pending body');
+    });
+
+    ackTest('pending review comments merge the API and page forms of one permalink', () => {
+        const comment = (permalink, line) => ({ markdown: 'Please rename', permalink, line, file: 'a.cpp' });
+        ackEq(mergePendingReviewComments(
+            [comment('https://github.com/o/r/pull/7#discussion_r1', '10')],
+            [comment('https://github.com/o/r/pull/7/files#r1', '')],
+        ).length, 1, 'the same comment is copied once');
     });
 
     ackTest('pending review comments prefer code context over duplicated selected comment context', () => {
