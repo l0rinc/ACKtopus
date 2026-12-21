@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.365
+// @version      1.366
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -10195,7 +10195,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         if (ctx.diff && ctx.diff.length <= maxDiff) {
             parts.push(wrapPromptBlock('FULL PR DIFF', ctx.diff));
         } else if (ctx.diff) {
-            parts.push(`(PR diff too large: ${ctx.diff.length} chars, omitted; commit messages provided above)`);
+            parts.push(`(PR diff too large: ${ctx.diff.length} chars, omitted${ctx.commitMessages ? '; commit messages provided above' : ''})`);
         }
         return parts.length ? '\n\n' + parts.join('\n\n') : '';
     }
@@ -40654,9 +40654,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackAssert(chat.includes(".join(' | ')"), 'chat context uses an ASCII separator');
         ackAssert(!DEFAULT_INSTRUCTIONS.suggestion_stack.includes('—'), 'suggestion prompt has no em dash');
         ackAssert(
-            context.includes('omitted; commit messages provided above'),
+            context.includes('; commit messages provided above'),
             'large-diff context uses plain punctuation',
         );
+        const large = { diff: 'x'.repeat(50) };
+        ackAssert(!buildContextBlock(large, { maxDiff: 10 }).includes('commit messages'), 'does not promise missing messages');
+        ackAssert(buildContextBlock({ ...large, commitMessages: 'fix' }, { maxDiff: 10 }).includes('commit messages provided'),
+            'points to the messages that are there');
     });
 
     ackTest('proofread instructions soften adversarial wording', () => {
