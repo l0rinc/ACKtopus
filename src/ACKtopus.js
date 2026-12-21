@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.395
+// @version      1.396
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -39081,11 +39081,16 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
 
     ackTest('rdiff prefers userAckSha over lastForcePush', () => {
-        const rdiffFmt = _ackSource.slice(_ackSource.indexOf("key: 'rdiff'"), _ackSource.indexOf("key: 'bench'"));
-        // userAckSha check comes BEFORE lastForcePush check
-        const ackIdx = rdiffFmt.indexOf('userAckSha');
-        const fpIdx = rdiffFmt.indexOf('lastForcePush');
-        ackAssert(ackIdx < fpIdx, 'userAckSha is checked before lastForcePush');
+        const previous = [userAckSha, lastForcePush, lastForcePushRange];
+        try {
+            userAckSha = 'a'.repeat(40);
+            lastForcePush = { fromFull: 'c'.repeat(40), toFull: 'd'.repeat(40) };
+            lastForcePushRange = null;
+            const cmd = SHA_FORMATS.find((f) => f.key === 'rdiff').fmt('b'.repeat(40));
+            ackAssert(cmd.includes(`B=${'a'.repeat(40)} A=${'b'.repeat(40)}`), 'compares with the ACKed commit');
+        } finally {
+            [userAckSha, lastForcePush, lastForcePushRange] = previous;
+        }
     });
 
     // --- SHA_FORMATS conditional formats (bench/test/fuzz) ---
@@ -47934,7 +47939,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
 
     ackTest('applyPGPBadge shows discreet checkmark for valid, prominent X for invalid', () => {
         const source = _ackSource;
-        const fn = source.slice(source.indexOf('function applyPGPBadge'), source.indexOf('// --- Lazy Visibility'));
+        const fn = sourceSection(source, 'function applyPGPBadge', 'function updateAckPanelPGPOverlays');
         // Valid: small discreet badge
         ackAssert(fn.includes("badge.textContent = '\u2705'"), 'valid shows checkmark emoji');
         ackAssert(fn.includes('fingerprint'), 'valid tooltip includes fingerprint');
@@ -48074,7 +48079,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackAssert(attachIdx >= 0, 'ACK panel is appended/replaced');
         ackAssert(overlayIdx > attachIdx, 'overlay update called after panel insertion');
         const injectSection = source.slice(
-            source.indexOf("const wrapper = document.createElement('div');"),
+            source.indexOf('wrapper.id = BUTTON_CONTAINER_ID'),
             source.indexOf('// --- ACK toggle button (PR only) ---'),
         );
         ackAssert(injectSection.includes("alignItems: 'flex-end'"), 'wrapper does not stretch toolbar to panel width');
@@ -48570,7 +48575,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
 
     ackTest('userAckSha is reset on PR change and enables rdiff visibility', () => {
         const source = _ackSource;
-        ackAssert(source.includes('userAckSha = null'), 'reset on PR change');
+        ackAssert(sourceSection(source, 'function tryInject', 'function refreshAfterNavigation')
+            .includes('userAckSha = null'), 'reset on PR change');
         ackAssert(
             sourceIncludesLoose(source, '!lastForcePush && !userAckSha) return SHA_FORMATS'),
             'getFormat allows rdiff with userAckSha',
@@ -48635,11 +48641,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
 
     ackTest('DOM force push SHA extraction requires 40-char hex in href', () => {
         const source = _ackSource;
-        ackAssert(source.includes('[0-9a-f]{40}'), 'requires exactly 40 hex chars for full SHA');
         const parser = source.slice(
             source.indexOf('function parseForcePushesFromPage'),
             source.indexOf('async function parseForcePushesFromAPI'),
         );
+        ackAssert(parser.includes('([0-9a-f]{40})'), 'requires exactly 40 hex chars for full SHA');
         ackAssert(
             parser.includes("item.querySelector('.author") && parser.includes('getCommentAuthor(item)'),
             'captures force-push author across classic and React layouts',
@@ -51475,7 +51481,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
 
         const reasoningHelper = source.slice(
             source.indexOf('function getHighContextReasoningEffort'),
-            source.indexOf('function getActiveProvider'),
+            source.indexOf('function getHighContextMaxTokens'),
         );
         ackAssert(reasoningHelper.includes("provider === 'claude' || provider === 'openai'"),
             'high-context helper raises Claude and OpenAI reasoning');
@@ -51483,7 +51489,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
 
         const tokenHelper = source.slice(
             source.indexOf('function getHighContextMaxTokens'),
-            source.indexOf('const PROVIDER_API'),
+            source.indexOf('function getHighContextTimeoutMs'),
         );
         ackAssert(tokenHelper.includes("provider === 'claude'"), 'high-context token helper special-cases Claude');
         ackAssert(tokenHelper.includes("provider === 'openai'"), 'high-context token helper special-cases OpenAI');
@@ -54166,7 +54172,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
 
     ackTest('edit uses clickWithRetry, delete uses triggerMenuAction directly', () => {
         const source = _ackSource;
-        const actionsSection = source.slice(source.indexOf("'Edit comment'"), source.indexOf('} else if (author)'));
+        const actionsSection = source.slice(source.indexOf("'Edit comment'"), source.indexOf('} else if (author || isPRBody)'));
         ackAssert(actionsSection.includes('triggerMenuEdit('), 'edit uses triggerMenuEdit helper');
         const editFn = source.slice(
             source.indexOf('async function triggerMenuEdit'),
@@ -57231,7 +57237,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     !_ackSource
                         .slice(
                             _ackSource.indexOf('function addSubmitReviewButtonToConversation'),
-                            _ackSource.indexOf('// --- Auto-prefill commit hash in new comments'),
+                            _ackSource.indexOf('function toggleAckPanel'),
                         )
                         .includes('commentBtn.disabled = true'),
                     'leaves Comment button enabled during submit so a regular reply is always available',
@@ -59897,7 +59903,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     ackTest('primary navigation state resets on PR teardown', () => {
         const source = _ackSource;
         const teardown = source.slice(
-            source.indexOf('commitListCache.clear()'),
+            source.indexOf('const prChanged = prKey !== lastInjectedPR'),
             source.indexOf('lastInjectedPR = prKey'),
         );
         ackAssert(teardown.includes('resetCommentNav()'), 'comment nav reset in teardown');
@@ -61484,24 +61490,19 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
 
     ackTest('createReviewCommentViaPageData refreshes verified-fetch meta from /changes on 404/422', () => {
         ensureSelfSource();
-        const fn = _ackSource.slice(
-            _ackSource.indexOf('function isTransientNetworkError'),
-            _ackSource.indexOf('function findReviewThreadPathForReplyForm'),
-        );
-        ackAssert(fn.includes('function pageFetchWithRetry'), 'has transient page fetch retry helper');
-        ackAssert(fn.includes('network changed'), 'retry helper treats network changes as transient');
-        ackAssert(fn.includes('timed out'), 'retry helper treats timeouts as transient');
-        ackAssert(fn.includes('connection closed'), 'retry helper treats connection closes as transient');
-        ackAssert(fn.includes('502, 503, 504'), 'retry helper retries transient gateway statuses');
-        ackAssert(fn.includes('fetchVerifiedFetchMetaFromChanges'), 'has /changes meta helper');
-        ackAssert(fn.includes('gmFetchPageText(url, { force, pageSessionFallback: true })'),
+        const transient = sourceSection(_ackSource, 'function isTransientNetworkError', 'async function pageFetchWithRetry');
+        ackAssert(transient.includes('network changed'), 'treats network changes as transient');
+        ackAssert(transient.includes('timed out'), 'treats timeouts as transient');
+        ackAssert(transient.includes('connection closed'), 'treats connection closes as transient');
+        const retry = sourceSection(_ackSource, 'async function pageFetchWithRetry', 'function withTimeout');
+        ackAssert(retry.includes('502, 503, 504'), 'retry helper retries transient gateway statuses');
+        const meta = sourceSection(_ackSource, 'async function fetchVerifiedFetchMetaFromChanges',
+            'async function createReviewCommentViaPageData');
+        ackAssert(meta.includes('gmFetchPageText(url, { force, pageSessionFallback: true })'),
             'prefers shared GitHub GET with explicit nonce freshness');
-        ackAssert(
-            fn.includes("cache: 'no-store'") || fn.includes('cache:"no-store"'),
-            'forces no-store when fetching /changes meta',
-        );
-        ackAssert(sourceSection(_ackSource, 'async function gmFetchPageText', 'function fetchCommitPullRequests')
-            .includes('pageFetchWithRetry(pageFetch, url'), 'shared GitHub text helper keeps the page-session fallback');
+        const pageText = sourceSection(_ackSource, 'async function gmFetchPageText', 'function fetchCommitPullRequests');
+        ackAssert(pageText.includes('pageFetchWithRetry(pageFetch, url'), 'keeps the page-session fallback');
+        ackAssert(pageText.includes("cache: 'no-store'"), 'the fallback bypasses the browser cache');
         const createFn = _ackSource.slice(
             _ackSource.indexOf('function createReviewCommentViaPageData'),
             _ackSource.indexOf('function findReviewThreadPathForReplyForm'),
