@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.356
+// @version      1.357
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -4894,35 +4894,43 @@
 
     async function parseForcePushesFromAPI() {
         const pr = parsePR();
-        if (!pr) return [];
+        // The REST timeline omits both revisions, and GraphQL needs a token.
+        if (!pr || !patAuthHeaderValue()) return [];
+        const query = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      timelineItems(last: 100, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+        nodes {
+          ... on HeadRefForcePushedEvent {
+            createdAt
+            actor { login }
+            beforeCommit { oid }
+            afterCommit { oid }
+            ref { name }
+          }
+        }
+      }
+    }
+  }
+}`;
         try {
-            // The timeline is oldest-first, so the latest pushes of a long PR
-            // live on its last pages.
-            const events = await fetchPagedGithubRows(
-                (page) =>
-                    `https://api.github.com/repos/${pr.owner}/${pr.repo}/issues/${pr.pr}/timeline?per_page=100&page=${page}`,
-                10,
-            );
+            const response = await patGraphQL(query, { owner: pr.owner, repo: pr.repo, number: Number(pr.pr) });
             const pushes = [];
-            for (const e of events) {
-                if (e.event !== 'head_ref_force_pushed') continue;
-                const before = e.before?.sha || e.before;
-                const after = e.after?.sha || e.after;
-                if (before && after) {
-                    const beforeSha = String(before);
-                    const afterSha = String(after);
-                    const timeMs = Date.parse(e.created_at || '');
-                    pushes.push({
-                        from: beforeSha.slice(0, 7),
-                        to: afterSha.slice(0, 7),
-                        fromFull: beforeSha,
-                        toFull: afterSha,
-                        actor: e.actor?.login || '',
-                        branch: e.head_ref || '',
-                        createdAt: e.created_at || '',
-                        timeMs: Number.isFinite(timeMs) ? timeMs : null,
-                    });
-                }
+            for (const e of response?.data?.repository?.pullRequest?.timelineItems?.nodes || []) {
+                const before = e?.beforeCommit?.oid;
+                const after = e?.afterCommit?.oid;
+                if (!before || !after) continue;
+                const timeMs = Date.parse(e.createdAt || '');
+                pushes.push({
+                    from: before.slice(0, 7),
+                    to: after.slice(0, 7),
+                    fromFull: before,
+                    toFull: after,
+                    actor: e.actor?.login || '',
+                    branch: e.ref?.name || '',
+                    createdAt: e.createdAt || '',
+                    timeMs: Number.isFinite(timeMs) ? timeMs : null,
+                });
             }
             return pushes;
         } catch (e) {
@@ -48457,39 +48465,36 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackAssert(parser.includes('relative-time[datetime]'), 'captures force-push timestamp');
     });
 
-    ackTest('API force-push fallback reads every timeline page to find the latest push', async () => {
-        const oldParsePR = parsePR;
-        const oldFetch = gmFetch;
-        const originalHints = GM_getValue(GITHUB_PAGED_HINTS_KEY, null);
+    ackTest('API force-push fallback reads both revisions from GraphQL', async () => {
+        const orig = { parsePR, patAuthHeaderValue, patGraphQL };
         const push = (before, after) => ({
-            event: 'head_ref_force_pushed',
-            before: { sha: before.repeat(40) },
-            after: { sha: after.repeat(40) },
-            created_at: '2026-09-25T20:30:28Z',
+            createdAt: '2026-09-25T20:30:28Z',
+            actor: { login: 'author' },
+            beforeCommit: before && { oid: before.repeat(40) },
+            afterCommit: { oid: after.repeat(40) },
+            ref: { name: 'topic' },
         });
-        const pages = {
-            1: [push('a', 'b'), ...Array.from({ length: 99 }, () => ({ event: 'commented' }))],
-            2: [{ event: 'commented' }, push('b', 'c')],
-        };
-        const requested = [];
+        let requests = 0;
         try {
-            GM_deleteValue(GITHUB_PAGED_HINTS_KEY);
             parsePR = () => ({ owner: 'ack-timeline-test', repo: 'demo', pr: '7' });
-            gmFetch = async (url) => {
-                const page = Number(new URL(url).searchParams.get('page'));
-                requested.push(page);
-                return pages[page] || [];
+            patGraphQL = async (query, variables) => {
+                requests++;
+                ackAssert(query.includes('HEAD_REF_FORCE_PUSHED_EVENT'), 'asks only for force-pushes');
+                ackEq(variables.number, 7);
+                return { data: { repository: { pullRequest: { timelineItems: {
+                    nodes: [push('a', 'b'), push(null, 'd'), push('b', 'c')],
+                } } } } };
             };
+            patAuthHeaderValue = () => '';
+            ackDeepEq(await parseForcePushesFromAPI(), [], 'does nothing without a token');
+            ackEq(requests, 0);
+            patAuthHeaderValue = () => 'Bearer test';
             const pushes = await parseForcePushesFromAPI();
-            ackDeepEq(requested, [1, 2], 'follows the full first page to the next one');
-            ackDeepEq(pushes.map((p) => p.to), ['bbbbbbb', 'ccccccc'], 'keeps pushes in chronological order');
+            ackDeepEq(pushes.map((p) => p.to), ['bbbbbbb', 'ccccccc'], 'keeps order and skips unknown revisions');
+            ackDeepEq([pushes[0].actor, pushes[0].branch], ['author', 'topic']);
             ackEq(getForcePushRange(pushes).toFull, 'c'.repeat(40), 'the range ends at the latest push');
         } finally {
-            parsePR = oldParsePR;
-            gmFetch = oldFetch;
-            invalidateGithubHttpCacheForPR('ack-timeline-test/demo#7');
-            if (originalHints === null) GM_deleteValue(GITHUB_PAGED_HINTS_KEY);
-            else GM_setValue(GITHUB_PAGED_HINTS_KEY, originalHints);
+            ({ parsePR, patAuthHeaderValue, patGraphQL } = orig);
         }
     });
 
