@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.378
+// @version      1.379
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -61356,6 +61356,11 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         );
     });
 
+    ackTest('test exports do not hand the API keys to the page', () => {
+        const exposed = globalThis.__ACKtopusTest || {};
+        ackAssert(!('getLLMConfig' in exposed), 'a link with the test flag must not reveal the stored keys');
+    });
+
     ackTest('shouldExposeTestExports always allows non-userscript contexts', () => {
         ackEq(
             shouldExposeTestExports({
@@ -63019,7 +63024,6 @@ ${error}`);
         PROVIDER_META,
         getActiveProvider,
         setActiveProvider,
-        getLLMConfig,
         commitExplainCacheKey,
         gatherChatContext,
         gatherPageIndex,
