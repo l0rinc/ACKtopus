@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.411
+// @version      1.412
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -18905,10 +18905,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     pgpKeyCache.delete(keyIdHex);
                     return verifyPGPSignature(cleartextArmored);
                 }
-                // Another signature may have fetched a newer key while this one was checked.
+                // Another signature may be refreshing this key. A pending lookup
+                // that timed out, or has yet to start, cannot settle this result.
                 const currentKey = await pgpKeyCache.get(keyIdHex);
-                if (currentKey && currentKey !== armoredKey) return verifyPGPSignature(cleartextArmored);
-                // The key was already fetched again, so another try gives the same answer.
+                if (!currentKey) return { status: 'error', reason };
+                if (currentKey !== armoredKey) return verifyPGPSignature(cleartextArmored);
                 return { status: 'error', reason, permanent: true };
             }
             return { status: 'valid', keyId: keyIdHex, fingerprint: publicKey.getFingerprint().toUpperCase() };
@@ -35769,6 +35770,38 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         }
     });
 
+    ackTest('PGP signatures waiting on a failed key refresh can both recover', async () => {
+        const original = { openpgp, GM_xmlhttpRequest };
+        const key = 'AUDIT-SHARED-REFRESH';
+        let requests = 0;
+        try {
+            pgpKeyCache.set(key, Promise.resolve('old'));
+            GM_xmlhttpRequest = (options) => {
+                if (++requests === 1) options.ontimeout();
+                else options.onload({ status: 200, responseText: 'new' });
+            };
+            openpgp = {
+                readCleartextMessage: async () => ({ getSigningKeyIDs: () => [{ toHex: () => key }] }),
+                readKey: async ({ armoredKey }) => ({ getFingerprint: () => armoredKey }),
+                verify: async ({ verificationKeys }) => ({ signatures: [{
+                    verified: verificationKeys.getFingerprint() === 'old'
+                        ? Promise.reject(new Error('Primary key is expired')) : Promise.resolve(),
+                }] }),
+            };
+            const checkBoth = () => Promise.all(['one', 'two'].map(verifyPGPSignature));
+            const first = await checkBoth();
+            ackAssert(first.every((result) => result.status === 'error' && !result.permanent),
+                'a timeout cannot settle either signature');
+            ackEq(requests, 1, 'one shared refresh');
+            ackAssert((await checkBoth()).every((result) => result.status === 'valid'), 'both retry with the renewed key');
+            ackEq(requests, 2, 'one shared retry');
+        } finally {
+            ({ openpgp, GM_xmlhttpRequest } = original);
+            pgpKeyCache.delete(key);
+            pgpRefreshedKeys.delete(key);
+        }
+    });
+
     ackTest('PGP key parsing failures differ from a rejected signature', async () => {
         const originalPGP = openpgp;
         const originalFetch = fetchPGPKey;
@@ -35783,7 +35816,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             openpgp.verify = async () => ({ signatures: [{ verified: Promise.reject(new Error('Rejected signature')) }] });
             ackEq((await verifyPGPSignature('fixture')).status, 'invalid');
             let fetches = 0;
-            fetchPGPKey = async () => { fetches++; return 'fixture key'; };
+            fetchPGPKey = async (id) => {
+                fetches++;
+                pgpKeyCache.set(id, Promise.resolve('fixture key'));
+                return 'fixture key';
+            };
             openpgp.verify = async () => ({ signatures: [{ verified: Promise.reject(new Error('Primary key is expired')) }] });
             ackEq((await verifyPGPSignature('fixture')).status, 'error', 'an unusable key does not make the signature invalid');
             ackEq(fetches, 2, 'a possibly outdated key is fetched again once');
@@ -35793,9 +35830,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             pgpKeyCache.set('ABCD', Promise.resolve('renewed key'));
             await verifyPGPSignature('fixture');
             ackEq(fetches, 5, 'a key renewed by another signature is tried once');
+        } finally {
+            openpgp = originalPGP;
+            fetchPGPKey = originalFetch;
             pgpKeyCache.delete('ABCD');
             pgpRefreshedKeys.delete('ABCD');
-        } finally { openpgp = originalPGP; fetchPGPKey = originalFetch; }
+        }
     });
 
     ackTest('OpenAI refusals report errors and usage without being cached', async () => {
