@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.405
+// @version      1.406
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -1769,6 +1769,12 @@
             if (emoji !== undefined) el.textContent = emoji;
             else el.innerHTML = origHTML;
         };
+    }
+
+    // A button's own content, read once. A result mark stays for a moment, so a
+    // quick second click must not mistake it for the button's own icon.
+    function idleButtonState(btn) {
+        return (btn._ackIdle ??= { html: btn.innerHTML, text: btn.textContent, title: btn.title || '' });
     }
 
     // ACKtopus logo: robot-monkey-octopus with laser eyes.
@@ -16007,10 +16013,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const extra = getProofreadInstructions(config.instructions.proofread);
 
         // Start spinner IMMEDIATELY so user sees feedback before API calls.
-        // The result mark stays for a moment, so a quick second click must not
-        // mistake it for the button's own icon.
-        commentEl._ackProofreadIdle ??= { html: commentEl.innerHTML, title: commentEl.title || '' };
-        const { html: origHTML, title: origTitle } = commentEl._ackProofreadIdle;
+        const { html: origHTML, title: origTitle } = idleButtonState(commentEl);
         const restoreButton = () => {
             try {
                 commentEl.innerHTML = origHTML;
@@ -23690,7 +23693,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
         // Spinner - show BEFORE any async work (fetchPRContext etc.)
         if (btn) btn.dataset.ackExplainBusy = '1';
-        const origText = btn?.textContent || '💡';
+        const origText = btn ? idleButtonState(btn).text : '';
         const stopSpin = startBrailleAnimation((frame) => {
             if (btn) btn.textContent = frame;
         });
@@ -27482,7 +27485,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             return;
         }
 
-        const origText = commentEl.textContent;
+        const { html: origHTML } = idleButtonState(commentEl);
         commentEl.dataset.ackLlmBusy = '1';
         const stopSpin = startSpin(commentEl);
         try {
@@ -27527,6 +27530,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
 
             const raw = await callLLM(provider, system, user);
             stopSpin();
+            commentEl.innerHTML = origHTML;
 
             const panel = buildExpectedReplyPanel(normalizeExpectedReplyResult(raw), provider);
             if (bodyEl?.parentElement) bodyEl.parentElement.insertBefore(panel, bodyEl.nextSibling);
@@ -27535,7 +27539,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             stopSpin('❌');
             setTimeout(() => {
                 try {
-                    commentEl.textContent = origText;
+                    commentEl.innerHTML = origHTML;
                 } catch (_) {}
             }, 1500);
             console.error('ACKtopus: expected reply failed:', e?.message || e);
@@ -27921,8 +27925,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const initialDraft = ta.value;
         const target = getSuggestedReplyTarget(ta, selectedContainer);
         commentEl.dataset.ackSuggestReplyBusy = '1';
-        const origHTML = commentEl.innerHTML;
-        const origTitle = commentEl.title || '';
+        const { html: origHTML, title: origTitle } = idleButtonState(commentEl);
         const wasDisabled = commentEl instanceof HTMLButtonElement ? commentEl.disabled : false;
         if (commentEl instanceof HTMLButtonElement) commentEl.disabled = true;
         const stopSpin = startSpin(commentEl);
@@ -30524,7 +30527,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     return;
                 }
                 // Spinner
-                const origText = btn.textContent;
+                const origText = idleButtonState(btn).text;
                 btn.dataset.ackLlmBusy = '1';
                 const stopSpin = startBrailleAnimation((frame) => {
                     btn.textContent = frame;
@@ -30676,7 +30679,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             if (!sha) return;
             if (!ensureProviderOrOpenConfig(provider)) return;
 
-            const origText = btn.textContent;
+            const origText = idleButtonState(btn).text;
             btn.dataset.ackLlmBusy = '1';
             const stopSpin = startBrailleAnimation((frame) => {
                 btn.textContent = frame;
@@ -41573,8 +41576,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             source.indexOf('async function runProofreadOnComment'),
             source.indexOf('// --- Start a review'),
         );
-        ackAssert(proofFn.includes('commentEl._ackProofreadIdle ??= { html: commentEl.innerHTML'),
-            'captures original button HTML once');
+        ackAssert(proofFn.includes('idleButtonState(commentEl)'), 'captures original button HTML once');
+        const btn = document.createElement('button');
+        btn.textContent = '💡';
+        idleButtonState(btn);
+        btn.textContent = '❌';
+        ackEq(idleButtonState(btn).text, '💡', 'a result mark is not taken for the icon');
         ackAssert(proofFn.includes('const restoreButton = () =>'), 'uses dedicated restore helper');
         ackAssert(proofFn.includes('commentEl.innerHTML = origHTML'), 'restores original button HTML');
     });
