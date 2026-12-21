@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.347
+// @version      1.348
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -22429,7 +22429,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const ackEvents = byViewer.flatMap((c) => {
             const prose = String(c.body || '').replace(/```[\s\S]*?```/g, '').split('\n')
                 .filter((line) => !/^\s*>/.test(line)).join('\n').replace(/[*_`]/g, '');
-            const ack = prose.match(/(?:^|\n)\s*(?:tACK|ACK)\b[^\n]*?\b([a-f0-9]{7,40})\b/i);
+            const ack = prose.match(
+                /(?:^|\n)\s*(?:re-?|ut-?|cr-?|code[- ]review\s+)?(?:tACK|ACK)\b[^\n]*?\b([a-f0-9]{7,40})\b/i,
+            );
             const withdrew = /(?:^|\n)\s*(?:NACK|withdraw(?:n|ing)?\s+(?:my\s+)?ACK)\b/i.test(prose);
             if (!ack && !withdrew) return [];
             return [{ sha: withdrew ? '' : ack[1].toLowerCase(), at: c.submittedAt || c.createdAt || '' }];
@@ -48594,6 +48596,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackEq(jevPullListFacts(data, 'viewer').staleAck, true, 'Markdown ACK for old revision is stale');
         data.comments.nodes.push(comment('tACK aaaaaaa', '2026-09-04'));
         ackEq(jevPullListFacts(data, 'viewer').staleAck, false, 'new current ACK supersedes old one');
+        data.comments.nodes.push(comment('ACK bbbbbbb', '2026-09-04T01'), comment('re-ACK aaaaaaa', '2026-09-04T02'));
+        ackEq(jevPullListFacts(data, 'viewer').staleAck, false, 're-ACK supersedes an old ACK');
+        data.comments.nodes.push(comment('utACK bbbbbbb', '2026-09-04T03'));
+        ackEq(jevPullListFacts(data, 'viewer').staleAck, true, 'utACK of an old revision is stale');
         data.comments.nodes.push(comment('ACK bbbbbbb', '2026-09-05'), comment('NACK', '2026-09-06'));
         ackEq(jevPullListFacts(data, 'viewer').staleAck, false, 'withdrawn ACK no longer requests re-review');
         data.comments.pageInfo.hasPreviousPage = true;
