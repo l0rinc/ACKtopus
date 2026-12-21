@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.408
+// @version      1.409
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -32814,9 +32814,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         let jumpDiffSearchTimer = null;
         let jumpDiffSearchToken = 0;
         let jumpDiffSearchRunning = false;
-        let jumpDiffFailures = 0;
         let jumpDiffSearchQuery = '';
         const commitDiffSearchText = new Map(); // sha -> lowercased commit patch
+        const commitDiffFailedAt = new Map(); // sha -> time of the last failed load
+        const COMMIT_DIFF_RETRY_MS = 60000;
         const visibleJumpItems = () => jumpItems.filter((item) => item.style.display !== 'none');
         const commitForJumpItem = (item) => commits[Number(item.dataset.ackIndex || '-1')];
         const itemDiffMatches = (item, query) => {
@@ -32838,8 +32839,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 ? `Searching diffs ${loaded}/${commits.length}${diffMatches ? `, ${diffMatches} hit${diffMatches === 1 ? '' : 's'}` : ''}`
                 : loaded === commits.length
                   ? `Diff search complete${diffMatches ? `, ${diffMatches} hit${diffMatches === 1 ? '' : 's'}` : ''}`
-                  : jumpDiffFailures
-                    ? `Diff search incomplete, ${jumpDiffFailures} could not be loaded`
+                  : commitDiffFailedAt.size
+                    ? `Diff search incomplete, ${commitDiffFailedAt.size} could not be loaded`
                     : 'Type to search commit diffs';
         };
         const paintJumpItem = (item) => {
@@ -32919,15 +32920,17 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             }
         };
         const runJumpDiffSearch = async (query, token) => {
-            const pending = commits.filter((commit) => !commitDiffSearchText.has(commit.sha));
+            // Do not request a failing patch again for every typed query.
+            const retryBefore = Date.now() - COMMIT_DIFF_RETRY_MS;
+            const pending = commits.filter((commit) => !commitDiffSearchText.has(commit.sha) &&
+                (commitDiffFailedAt.get(commit.sha) || 0) <= retryBefore);
+            jumpDiffSearchRunning = pending.length > 0;
             if (!pending.length) {
                 applyJumpFilter();
                 return;
             }
-            jumpDiffSearchRunning = true;
-            jumpDiffFailures = 0;
             updateJumpDiffStatus(query);
-            let loaded = loadedDiffCount();
+            let loaded = commits.length - pending.length;
             const workers = Array.from({ length: Math.min(4, pending.length) }, async () => {
                 // Stop fetching patches once navigation replaced this bar.
                 while (pending.length && token === jumpDiffSearchToken && bar.isConnected) {
@@ -32935,9 +32938,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     try {
                         const patch = await fetchCommitPatch(pr, commit.sha);
                         commitDiffSearchText.set(commit.sha, String(patch || '').toLowerCase());
+                        commitDiffFailedAt.delete(commit.sha);
                     } catch (_) {
-                        // Leave it unset, so the next search tries again.
-                        if (token === jumpDiffSearchToken) jumpDiffFailures++;
+                        commitDiffFailedAt.set(commit.sha, Date.now());
                     }
                     loaded++;
                     if (token !== jumpDiffSearchToken) return;
@@ -32993,6 +32996,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         });
         jumpSearch.addEventListener('input', filterJumpItems);
         jumpSearch.addEventListener('keydown', (e) => {
+            if (e.isComposing) return;
             if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 moveActiveJumpItem(1);
