@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.418
+// @version      1.419
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -5574,13 +5574,15 @@
         }
     }
 
+    const PULL_REQUEST_LIST_DATA_SELECTOR = 'script[type="application/json"][data-target="react-app.embeddedData"]';
+
     function pullRequestListMetadata(root, repo) {
         if (!repo) return new Map();
         let metadata;
         const doc = root?.ownerDocument || document;
         const scripts = new Set([
-            ...qsa(root, 'script[type="application/json"][data-target="react-app.embeddedData"]'),
-            ...(root === doc ? [] : qsa(doc, 'script[type="application/json"][data-target="react-app.embeddedData"]')),
+            ...qsa(root, PULL_REQUEST_LIST_DATA_SELECTOR),
+            ...(root === doc ? [] : qsa(doc, PULL_REQUEST_LIST_DATA_SELECTOR)),
         ]);
         for (const script of scripts) {
             const record = readPRSSRDataRecord(script);
@@ -5774,12 +5776,9 @@
         }).catch(() => {});
     }
 
-    function addPullRequestListSizes(root = document, opts = {}) {
-        const path = opts.path || location.pathname;
-        if (!isPullRequestListPage(path)) return;
-        const repo = parseGitHubRepoPath(path);
+    function addPullRequestListSizes(entries) {
         const missing = [];
-        for (const entry of findPullRequestListEntries(root, repo)) {
+        for (const entry of entries) {
             const marker = ensurePullRequestSizeMarker(entry);
             const cached = readPullRequestSize(entry.pr);
             if (cached) renderPullRequestSize(marker, cached);
@@ -5859,8 +5858,14 @@
         const path = opts.path || location.pathname;
         const href = opts.href || location.href;
         if (!isPullRequestListPage(path)) return;
-        addPullRequestListSizes(root, opts);
-        queueJevPullRequestList(opts);
+        // A replacement metadata script can change every revision. A row or title
+        // update only needs its own links, shared by the size and priority badges.
+        const scanRoot = opts.scanRoot || document;
+        const listRoot = root === scanRoot || matchesOrContains(root, PULL_REQUEST_LIST_DATA_SELECTOR)
+            ? scanRoot : root.closest?.(PULL_REQUEST_LIST_LINK_SELECTOR) || root;
+        const entries = findPullRequestListEntries(listRoot, parseGitHubRepoPath(path));
+        addPullRequestListSizes(entries);
+        queueJevPullRequestList(opts, entries);
         const login = getCurrentGitHubLogin(root);
         if (!login) return;
         const doc = root?.ownerDocument || document;
@@ -22603,11 +22608,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             `${meaning}\nGitHub snapshot: ${new Date(record.at).toISOString()}`);
     }
 
-    function queueJevPullRequestList(opts = {}) {
+    function queueJevPullRequestList(opts = {}, entries = null) {
         if ((_ackTesting && !opts.testRun) || !isPullRequestListPage(opts.path || location.pathname)) return;
         const scanRoot = opts.scanRoot || document;
         if (!opts.testRun) jevPullListControls();
-        if (!jevEnabled() || !jevLineReadingPreferred()) return;
+        if (!jevEnabled() || !jevLineReadingPreferred() || entries?.length === 0) return;
         if (jevPullListRunning) {
             jevPullListRescan = true;
             return;
@@ -22621,7 +22626,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             jevPullListScope = scope;
             jevPullListRecords.clear();
         }
-        const entries = findPullRequestListEntries(scanRoot, repo);
+        entries ??= findPullRequestListEntries(scanRoot, repo);
         const subjectQuestions = { classification: jevReadingTemplate('pr_list', repo) };
         const keyFor = (e) => JSON.stringify([href, viewer, auth, e.identity, e.pr.headSha, e.pr.updatedAt, e.link.textContent, _githubHttpPrGenerations.get(e.identity) || 0]);
         const inputKeys = new Map(entries.map((entry) => [entry.identity, keyFor(entry)]));
@@ -22716,8 +22721,16 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     const targetsCurrent = () => {
                         if (!current()) return false;
                         const rows = currentRows(batch);
-                        if (uncached.every((item) => rows.has(item.entry.identity))) return true;
-                        remaining = uncached.filter((item) => rows.has(item.entry.identity));
+                        // A row removed before dispatch has no answer. Let a remount
+                        // requeue it immediately, even while its metadata is fresh.
+                        const active = [];
+                        for (const item of uncached) {
+                            const { identity } = item.entry;
+                            if (rows.has(identity)) active.push(item);
+                            else jevPullListRecords.delete(inputKeys.get(identity));
+                        }
+                        if (active.length === uncached.length) return true;
+                        remaining = active;
                         return false;
                     };
                     const questions = jevReadingQuestions('pr_list', uncached.length, repo);
@@ -48833,7 +48846,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
 
     ackTest('Jev PR list uses GraphQL envelope and reuses exact classifications across repeated scans', async () => {
         const old = { testing: _ackTesting, enabled: jevEnabled, auth: patAuthHeaderValue, graphql: patGraphQL,
-            login: getCurrentGitHubLogin, evaluate: jevEvaluate, read: jevReadCache, write: jevWriteCache };
+            login: getCurrentGitHubLogin, evaluate: jevEvaluate, read: jevReadCache, write: jevWriteCache, size: readPullRequestSize };
         const host = document.createElement('div');
         const rows = Array.from({ length: 5 }, (_, index) => 981234 + index);
         const queryAll = host.querySelectorAll.bind(host);
@@ -48856,6 +48869,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             jevEnabled = () => true;
             patAuthHeaderValue = () => 'synthetic-PAT';
             getCurrentGitHubLogin = () => 'viewer';
+            readPullRequestSize = () => ({ additions: 7, deletions: 3 });
             jevReadCache = () => null;
             jevWriteCache = (updates) => writes.push(updates);
             patGraphQL = async (_query, vars) => {
@@ -48874,15 +48888,34 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 return { model: 'jev-latest', answers };
             };
             const options = { path: '/bitcoin/bitcoin/pulls', scanRoot: host, testRun: true };
-            queueJevPullRequestList(options);
+            enhancePullRequestListPage(host, options);
             for (let n = 0; n < 15 && jevPullListRunning; n++) await new Promise((resolve) => setTimeout(resolve, 0));
             ackEq(fetches, 1, 'one metadata batch');
             ackEq(calls, 1, 'one paid batch');
             ackEq(host.querySelectorAll('.ack-jev-pr-list-badges').length, rows.length, 'GraphQL data envelope produces badges');
             ackEq(writes.length, 1, 'updates the cache index once for all row classifications');
             ackDeepEq(writes[0].map((item) => item.prKey), rows.map((n) => `bitcoin/bitcoin#${n}`), 'each row remains independently cached');
-            ackEq(fullScans, 1, 'per-row updates never rescan the list');
-            queueJevPullRequestList(options);
+            ackEq(host.querySelectorAll('.ack-pr-size').length, rows.length, 'sizes cover the same rows');
+            ackEq(fullScans, 1, 'size markers and all Jev badges share one list scan');
+            const extra = document.createElement('span');
+            host.append(extra);
+            enhancePullRequestListPage(extra, options);
+            enhancePullRequestListPage(host.firstElementChild, options);
+            const title = host.querySelector('a');
+            const inner = document.createElement('span');
+            inner.textContent = title.textContent;
+            title.replaceChildren(inner);
+            host.querySelector('.ack-jev-pr-list-badges').remove();
+            enhancePullRequestListPage(inner, options);
+            ackEq(host.querySelectorAll('.ack-jev-pr-list-badges').length, rows.length, 'title subtree restores its badges');
+            ackEq(fullScans, 1, 'partial mutations stay local to their own rows');
+            const metadata = document.createElement('script');
+            metadata.type = 'application/json';
+            metadata.dataset.target = 'react-app.embeddedData';
+            metadata.textContent = '{}';
+            host.append(metadata);
+            enhancePullRequestListPage(metadata, options);
+            ackEq(fullScans, 2, 'a replaced metadata script prompts a single list refresh');
             ackEq(fetches, 1, 'fresh metadata is reused');
             ackEq(calls, 1, 'fresh subject result is reused');
             ackEq(unrelated.querySelector('.ack-jev-pr-list-badges'), null, 'page rows outside the fixture are untouched');
@@ -48895,6 +48928,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             jevEvaluate = old.evaluate;
             jevReadCache = old.read;
             jevWriteCache = old.write;
+            readPullRequestSize = old.size;
             clearJevPullRequestList(host);
             host.remove();
             unrelated.remove();
@@ -48971,6 +49005,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         host.innerHTML = rows.map((n) =>
             `<li><a data-testid="listitem-title-link" href="/octo/demo/pull/${n}">PR ${n}</a></li>`).join('');
         document.body.appendChild(host);
+        const first = host.firstElementChild;
+        const options = { path: '/octo/demo/pulls', scanRoot: host, testRun: true };
         const sent = [];
         let fetches = 0;
         try {
@@ -48984,18 +49020,23 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     [`p${i}`, { number, title: `PR ${number}`, author: { login: 'author' } }])) } };
             };
             jevPublicRepository = async () => {
-                host.querySelector('a[href$="/981240"]')?.closest('li').remove();
+                if (fetches === 1) first.remove();
                 return true;
             };
             jevPost = async (_kind, state) => {
                 sent.push(state.targets.map((item) => item.identity));
                 return { model: 'test', answers: { target_1: { choice: 'essence_refactor', probability: .9 } } };
             };
-            queueJevPullRequestList({ path: '/octo/demo/pulls', scanRoot: host, testRun: true });
+            queueJevPullRequestList(options);
             for (let n = 0; n < 15 && jevPullListRunning; n++) await new Promise((resolve) => setTimeout(resolve, 0));
             ackDeepEq(sent, [['octo/demo#981241']], 'only the remaining PR reaches the model');
             ackEq(fetches, 1, 'reuses the valid metadata');
             ackAssert(host.querySelector('.ack-jev-pr-list-badges')?.textContent.includes('🧹'), 'maps the first answer to the remaining row');
+            host.prepend(first);
+            queueJevPullRequestList(options);
+            for (let n = 0; n < 15 && jevPullListRunning; n++) await new Promise((resolve) => setTimeout(resolve, 0));
+            ackDeepEq(sent, [['octo/demo#981241'], ['octo/demo#981240']], 'a restored row gets its own classification without redoing its neighbor');
+            ackAssert(first.querySelector('.ack-jev-pr-list-badges')?.textContent.includes('🧹'), 'restored row gets the new answer');
         } finally {
             ({ jevEnabled, patAuthHeaderValue, patGraphQL, jevPublicRepository, jevPost, jevReadCache,
                 jevWriteCache, jevPageKey, jevPageScheduled, jevPagePostAttempts } = original);
@@ -49198,8 +49239,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const storedSizes = () => GM_listValues().filter((key) => key.startsWith('ack_pr_size:')).length;
         const storedBefore = storedSizes();
         try {
-            addPullRequestListSizes(host, { path: '/octo/demo/pulls' });
-            addPullRequestListSizes(host, { path: '/octo/demo/pulls' });
+            enhancePullRequestListPage(host, { path: '/octo/demo/pulls' });
+            enhancePullRequestListPage(host, { path: '/octo/demo/pulls' });
             await new Promise((resolve) => setTimeout(resolve, 50));
             ackDeepEq(fetched, ['https://api.github.com/repos/octo/demo/pulls/15'], 'repeated passes fetch the row once');
             ackEq(host.querySelector('.ack-pr-size')?.textContent, '+4-1', 'a row without revision data shows live counts');
@@ -49221,7 +49262,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             return { additions: 2, deletions: 3 };
         };
         try {
-            addPullRequestListSizes(host, { path: '/octo/demo/pulls' });
+            enhancePullRequestListPage(host, { path: '/octo/demo/pulls' });
             // Classic rows have no exact revision, so the GraphQL batch settles at
             // once and the REST drain timer is scheduled.
             await Promise.resolve();
@@ -49347,7 +49388,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackAssert(queueSection.includes('readPullRequestSize(entry.pr)'), 'uses persistent cache before fetching');
         const enhancer = sourceSection(_ackSource, 'function enhancePullRequestListPage', 'function isComparePullRequestButton');
         ackAssert(
-            enhancer.indexOf('addPullRequestListSizes(root, opts)') < enhancer.indexOf('const login = getCurrentGitHubLogin(root)'),
+            enhancer.includes('addPullRequestListSizes(entries)') &&
+                enhancer.indexOf('addPullRequestListSizes(entries)') < enhancer.indexOf('const login = getCurrentGitHubLogin(root)'),
             'queues sizes without waiting for current-user or filter controls',
         );
     });
