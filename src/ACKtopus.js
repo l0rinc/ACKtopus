@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.353
+// @version      1.354
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -4675,7 +4675,9 @@
 
     function getMaintainerLogins(context = location.pathname) {
         const raw = GM_getValue('maintainer_logins', '');
-        if (raw) {
+        // Settings prefills the Bitcoin Core defaults, so any Save stores them.
+        // They are not a choice of maintainers for other repositories.
+        if (raw && raw.trim() !== DEFAULT_MAINTAINERS.join(', ')) {
             const set = new Set(
                 raw
                     .split(',')
@@ -58946,6 +58948,14 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(source.includes("'sedited'"), 'sedited in defaults');
         ackAssert(source.includes("'hebasto'"), 'hebasto in defaults');
         ackAssert(source.includes("'ryanofsky'"), 'ryanofsky in defaults');
+    });
+
+    ackTest('saved default maintainers apply only to Bitcoin Core', () => {
+        GM_setValue('maintainer_logins', DEFAULT_MAINTAINERS.join(', '));
+        ackEq(getMaintainerLogins('/octo/demo/pull/1').size, 0, 'other repositories do not inherit the defaults');
+        ackEq(getMaintainerLogins('/bitcoin/bitcoin/pull/1').size, DEFAULT_MAINTAINERS.length, 'Bitcoin Core keeps them');
+        GM_setValue('maintainer_logins', 'alice, bob');
+        ackDeepEq([...getMaintainerLogins('/octo/demo/pull/1')], ['alice', 'bob'], 'a custom list applies everywhere');
     });
 
     ackTest('config panel has editable maintainer list', () => {
