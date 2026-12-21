@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.334
+// @version      1.335
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -21104,8 +21104,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     function jevChangedRow(row) {
-        const cells = [...row.querySelectorAll(`td.blob-code-inner, ${DIFF_CODE_CELL_SELECTOR}`)];
-        if (!cells.length) cells.push(...row.querySelectorAll('[data-testid="diff-line-content"]'));
+        // Suggestions in comments render as diff tables too. They can hold an
+        // unsubmitted draft, so neither their rows nor cells nested in a
+        // comment row count as changed file lines.
+        if (row.closest(MARKDOWN_BODY_SELECTOR)) return null;
+        const ownCells = (selector) => [...row.querySelectorAll(selector)].filter((cell) => cell.closest('tr') === row);
+        const cells = ownCells(`td.blob-code-inner, ${DIFF_CODE_CELL_SELECTOR}`);
+        if (!cells.length) cells.push(...ownCells('[data-testid="diff-line-content"]'));
         const rowSignal = `${row.className || ''} ${row.getAttribute('data-diff-line-type') || ''}`;
         const kindFromSignal = (signal) => {
             if (/addition|\badd\b/i.test(signal)) return 'addition';
@@ -34681,6 +34686,20 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(meta?.fileName, 'src/miner.cpp', 'preview file comes from its own thread header');
             ackEq(meta?.side, 'L', 'deleted preview lines stay on the old side');
             ackAssert(jevChangedRow(root.querySelector('tr')), 'changed preview row is recognized');
+        } finally { root.remove(); }
+    });
+
+    ackTest('changed diff rows ignore suggestion tables inside comments', () => {
+        const root = document.createElement('div');
+        root.innerHTML = '<table><tbody><tr class="inline-comments"><td><div class="markdown-body comment-body">' +
+            '<table><tbody><tr class="suggestion"><td class="blob-code blob-code-addition blob-code-inner">private draft</td></tr>' +
+            '</tbody></table></div></td></tr>' +
+            '<tr class="real"><td class="blob-code blob-code-addition blob-code-inner">real();</td></tr></tbody></table>';
+        document.body.appendChild(root);
+        try {
+            ackEq(jevChangedRow(root.querySelector('.inline-comments')), null, 'a comment row is not a changed line');
+            ackEq(jevChangedRow(root.querySelector('.suggestion')), null, 'a suggestion row is not a changed line');
+            ackEq(jevChangedRow(root.querySelector('.real'))?.text, 'real();', 'real changed lines are still found');
         } finally { root.remove(); }
     });
 
