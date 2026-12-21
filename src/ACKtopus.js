@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.361
+// @version      1.362
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -8106,6 +8106,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     }
 
     function factoryReset() {
+        // An open chat would otherwise save its deleted discussions again.
+        clearRobotChatHistoryForPage();
         const keys = typeof GM_listValues === 'function' ? GM_listValues() : [];
         const keep = new Set([...providerKeyStorageKeys(), 'github_pat', 'jev_api_key']);
         let count = 0;
@@ -8116,6 +8118,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             }
         });
         resetInMemoryCaches();
+        syncToolbarProviderButton();
+        syncToolbarQueueCount();
         jevCacheMemory = null;
         // Preserve an explicit off state across reloads even though a newly
         // configured TypeSafe key enables Jev by default.
