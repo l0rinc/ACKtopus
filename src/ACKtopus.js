@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.414
+// @version      1.415
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -19296,11 +19296,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     };
     const JEV_READING_BATCH_SIZE = 32;
 
+    function jevReadingTemplate(kind, repo) {
+        return kind === 'pr_list' && !isBitcoinCoreRepo(repo || location.pathname, { defaultWhenUnknown: true })
+            ? JEV_GENERIC_PR_LIST_CLASSIFICATION
+            : JEV_QUESTIONS[kind]?.classification;
+    }
+
     function jevReadingQuestions(kind, targetCount, repo = null) {
-        const template =
-            kind === 'pr_list' && !isBitcoinCoreRepo(repo || location.pathname, { defaultWhenUnknown: true })
-                ? JEV_GENERIC_PR_LIST_CLASSIFICATION
-                : JEV_QUESTIONS[kind]?.classification;
+        const template = jevReadingTemplate(kind, repo);
         if (!template || !Number.isInteger(targetCount) || targetCount < 1) return null;
         return Object.fromEntries(Array.from({ length: targetCount }, (_, index) => [
             `target_${index + 1}`,
@@ -19553,28 +19556,31 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         return entry.result || null;
     }
 
-    function jevWriteCache(id, result, prKey) {
+    function jevWriteCache(updates) {
+        if (!updates.length) return;
         const now = Date.now();
+        const incoming = new Map(updates.map(({ id, result, prKey }) => [id, { id, result, prKey, ts: now, storage: 'shard' }]));
         // Another tab may have added entries since this one read the index.
-        // Keep the results that this tab already loaded.
+        // Merge once per batch and retain only results from the same stored version.
         const loaded = new Map((jevCacheMemory || []).filter((entry) => Object.hasOwn(entry, 'result'))
             .map((entry) => [entry.id, entry]));
         jevCacheMemory = null;
-        const entries = jevCacheEntries().map((entry) =>
-            loaded.get(entry.id)?.ts === entry.ts ? loaded.get(entry.id) : entry);
-        const currentShards = entries
-            .filter((entry) => entry.storage === 'shard' && entry.id !== id)
-            .sort((a, b) => a.ts - b.ts);
-        const keptShards = currentShards.slice(-(JEV_CACHE_LIMIT - 1));
+        const entries = jevCacheEntries().filter((entry) => !incoming.has(entry.id)).map((entry) => {
+            const previous = loaded.get(entry.id);
+            return previous && previous.ts === entry.ts && previous.prKey === entry.prKey && previous.storage === entry.storage
+                ? previous : entry;
+        });
+        const currentShards = entries.filter((entry) => entry.storage === 'shard').sort((a, b) => a.ts - b.ts);
+        const keptShards = [...currentShards, ...incoming.values()].slice(-JEV_CACHE_LIMIT);
         const keptIds = new Set(keptShards.map((entry) => entry.id));
         for (const entry of currentShards) {
             if (!keptIds.has(entry.id)) GM_deleteValue(`${JEV_CACHE_ENTRY_PREFIX}${entry.id}`);
         }
-        const entry = { id, result, prKey, ts: now, storage: 'shard' };
-        const legacy = entries.filter((candidate) => candidate.storage === 'legacy' && candidate.id !== id);
-        jevCacheMemory = [...legacy, ...keptShards, entry];
-        GM_setValue(`${JEV_CACHE_ENTRY_PREFIX}${id}`, { result, prKey, ts: now });
-        jevWriteCacheIndex([...keptShards, entry]);
+        for (const { id, result, prKey, ts } of incoming.values()) {
+            if (keptIds.has(id)) GM_setValue(`${JEV_CACHE_ENTRY_PREFIX}${id}`, { result, prKey, ts });
+        }
+        jevWriteCacheIndex(keptShards);
+        jevCacheMemory = [...entries.filter((entry) => entry.storage === 'legacy'), ...keptShards];
     }
 
     function jevDeleteCacheForPR(prKey) {
@@ -19904,7 +19910,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     }, { key: kind, intervalMs: 2000 });
                     const result = await jevPost(kind, state, questions, 0, pageKey, stillCurrent);
                     if (!result || epoch !== jevEpoch || !jevEnabled()) return resolve(null);
-                    jevWriteCache(id, result, pullRequestKey(pr));
+                    jevWriteCache([{ id, result, prKey: pullRequestKey(pr) }]);
                     if (!stillCurrent()) return resolve(null);
                     const completed = jevDiagnosticCount('completed', kind);
                     jevDiagnostic('request completed', {
@@ -22643,6 +22649,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             jevPullListRecords.clear();
         }
         const entries = findPullRequestListEntries(scanRoot, repo);
+        const subjectQuestions = { classification: jevReadingTemplate('pr_list', repo) };
         const keyFor = (e) => JSON.stringify([href, viewer, auth, e.identity, e.pr.headSha, e.pr.updatedAt, e.link.textContent, _githubHttpPrGenerations.get(e.identity) || 0]);
         const inputKeys = new Map(entries.map((entry) => [entry.identity, keyFor(entry)]));
         const pending = [];
@@ -22713,7 +22720,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                         continue;
                     }
                     const state = jevPullListSubject(entry, data);
-                    const id = jevCacheId('pr_list', state);
+                    const id = jevCacheId('pr_list', state, subjectQuestions);
                     const result = jevReadCache(id);
                     const record = { data, viewer, result, at: Date.now() };
                     jevPullListRecords.set(inputKeys.get(entry.identity), record);
@@ -22724,14 +22731,16 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     const questions = jevReadingQuestions('pr_list', uncached.length, repo);
                     const result = await jevEvaluate({ owner: repo.owner, repo: repo.repo, pr: 'list' },
                         'pr_list', { targets: uncached.map((item) => item.state) }, questions);
+                    const updates = [];
                     for (let index = 0; index < uncached.length; index++) {
                         const item = uncached[index];
                         const classification = jevReadingTargetResult(result, index);
                         if (!classification) continue;
-                        jevWriteCache(item.id, classification, item.entry.identity);
+                        updates.push({ id: item.id, result: classification, prKey: item.entry.identity });
                         item.record.result = classification;
                         render(item.entry, item.record);
                     }
+                    jevWriteCache(updates);
                 }
                 jevDiagnostic('PR list batch completed', { rows: batch.length, uncached: uncached.length });
             }
@@ -48781,6 +48790,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackEq(Object.keys(jevReadingQuestions('pr_list', 5)).length, 5, 'one choice per PR');
         const data = { title: 'coins cleanup', body: 'public description', headRefOid: 'a'.repeat(40), files: { nodes: [{ path: 'src/coins.cpp' }], pageInfo: {} }, comments: { nodes: [{ body: 'NOT FOR JEV' }] } };
         const subject = jevPullListSubject(entry, data);
+        const withTemplate = (repo) => jevCacheId('pr_list', subject, { classification: jevReadingTemplate('pr_list', repo) });
+        ackEq(withTemplate(entry.pr), jevCacheId('pr_list', subject), 'preserves existing Bitcoin Core classifications');
+        ackNeq(withTemplate({ owner: 'octo', repo: 'demo' }), withTemplate(entry.pr), 'other repositories use the generic rubric in the key');
         ackAssert(!JSON.stringify(subject).includes('NOT FOR JEV'), 'review bodies are never sent to the subject classifier');
         for (const field of ['title', 'body', 'headRefOid', 'additions', 'deletions', 'changedFiles']) {
             const altered = jevPullListSubject(entry, { ...data, [field]: field === 'additions' || field === 'deletions' || field === 'changedFiles' ? 123 : 'changed' });
@@ -48813,37 +48825,46 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const old = { testing: _ackTesting, enabled: jevEnabled, auth: patAuthHeaderValue, graphql: patGraphQL,
             login: getCurrentGitHubLogin, evaluate: jevEvaluate, read: jevReadCache, write: jevWriteCache };
         const host = document.createElement('div');
-        host.innerHTML = '<div class="js-issue-row"><a id="issue_981234_link" href="/bitcoin/bitcoin/pull/981234">coins cleanup</a></div>';
+        const rows = Array.from({ length: 5 }, (_, index) => 981234 + index);
+        host.innerHTML = rows.map((n) =>
+            `<div class="js-issue-row"><a id="issue_${n}_link" href="/bitcoin/bitcoin/pull/${n}">coins cleanup</a></div>`).join('');
         const unrelated = document.createElement('div');
         unrelated.innerHTML = Array.from({ length: 6 }, (_, index) =>
             `<div class="js-issue-row"><a id="issue_${982000 + index}_link" href="/bitcoin/bitcoin/pull/${982000 + index}">Unrelated page row</a></div>`).join('');
         document.body.append(host, unrelated);
         let fetches = 0;
         let calls = 0;
+        const writes = [];
         try {
             _ackTesting = true;
             jevEnabled = () => true;
             patAuthHeaderValue = () => 'synthetic-PAT';
             getCurrentGitHubLogin = () => 'viewer';
             jevReadCache = () => null;
-            jevWriteCache = () => {};
+            jevWriteCache = (updates) => writes.push(updates);
             patGraphQL = async (_query, vars) => {
                 fetches++;
-                return { data: { repository: { p0: { number: vars.n0, title: 'coins cleanup', author: { login: 'viewer' }, headRefOid: 'a'.repeat(40) } } } };
+                const repository = Object.fromEntries(rows.map((_, i) => [`p${i}`, {
+                    number: vars[`n${i}`], title: 'coins cleanup', author: { login: 'viewer' }, headRefOid: 'a'.repeat(40),
+                }]));
+                return { data: { repository } };
             };
             jevEvaluate = async (_pr, kind, state, questions) => {
                 calls++;
                 ackEq(kind, 'pr_list');
-                ackEq(state.targets.length, 1);
-                ackEq(Object.keys(questions).length, 1);
-                return { model: 'jev-latest', answers: { target_1: { choice: 'essence_state', probability: .9 } } };
+                ackEq(state.targets.length, rows.length);
+                ackEq(Object.keys(questions).length, rows.length);
+                const answers = Object.fromEntries(rows.map((_, i) => [`target_${i + 1}`, { choice: 'essence_state', probability: .9 }]));
+                return { model: 'jev-latest', answers };
             };
             const options = { path: '/bitcoin/bitcoin/pulls', scanRoot: host, testRun: true };
             queueJevPullRequestList(options);
             for (let n = 0; n < 15 && jevPullListRunning; n++) await new Promise((resolve) => setTimeout(resolve, 0));
             ackEq(fetches, 1, 'one metadata batch');
             ackEq(calls, 1, 'one paid batch');
-            ackAssert(host.querySelector('.ack-jev-pr-list-badges'), 'GraphQL data envelope produces badges');
+            ackEq(host.querySelectorAll('.ack-jev-pr-list-badges').length, rows.length, 'GraphQL data envelope produces badges');
+            ackEq(writes.length, 1, 'updates the cache index once for all row classifications');
+            ackDeepEq(writes[0].map((item) => item.prKey), rows.map((n) => `bitcoin/bitcoin#${n}`), 'each row remains independently cached');
             queueJevPullRequestList(options);
             ackEq(fetches, 1, 'fresh metadata is reused');
             ackEq(calls, 1, 'fresh subject result is reused');
@@ -55143,13 +55164,23 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const oldDelete = GM_deleteValue;
         const oldCacheMemory = jevCacheMemory;
         const values = new Map();
+        let shardReads = 0;
+        let indexReads = 0;
+        let indexWrites = 0;
         try {
-            GM_getValue = (key, fallback) => values.has(key) ? values.get(key) : fallback;
-            GM_setValue = (key, value) => values.set(key, value);
+            GM_getValue = (key, fallback) => {
+                if (key === JEV_CACHE_INDEX_KEY) indexReads++;
+                else if (key.startsWith(JEV_CACHE_ENTRY_PREFIX)) shardReads++;
+                return values.has(key) ? values.get(key) : fallback;
+            };
+            GM_setValue = (key, value) => {
+                if (key === JEV_CACHE_INDEX_KEY) indexWrites++;
+                values.set(key, value);
+            };
             GM_deleteValue = (key) => values.delete(key);
             jevCacheMemory = null;
             const result = { model: 'jev-test', answers: { detail: 'large-marker-'.repeat(1000) } };
-            jevWriteCache('exact-request-id', result, 'octo/demo#12');
+            jevWriteCache([{ id: 'exact-request-id', result, prKey: 'octo/demo#12' }]);
             const index = values.get(JEV_CACHE_INDEX_KEY);
             ackEq(index.length, 1, 'records one compact index entry');
             ackAssert(!JSON.stringify(index).includes('large-marker'), 'does not copy the result into the index');
@@ -55158,10 +55189,28 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             ackDeepEq(jevReadCache('exact-request-id'), result, 'reads the separately stored result after reload');
             ackAssert(!values.has(JEV_CACHE_KEY), 'does not rewrite the legacy cache blob');
             values.set(JEV_CACHE_INDEX_KEY, [...values.get(JEV_CACHE_INDEX_KEY), { id: 'other-tab', prKey: 'octo/demo#13', ts: Date.now() }]);
-            jevWriteCache('second-id', result, 'octo/demo#12');
+            jevWriteCache([{ id: 'second-id', result, prKey: 'octo/demo#12' }]);
             ackDeepEq(values.get(JEV_CACHE_INDEX_KEY).map((entry) => entry.id).sort(),
                 ['exact-request-id', 'other-tab', 'second-id'], 'keeps entries written by another tab');
             ackAssert(jevReadCache('exact-request-id') === result, 'keeps loaded results without reading them again');
+            ackEq(shardReads, 1, 'only the reload read a result from storage');
+
+            const ts = Date.now() - 10000;
+            const older = Array.from({ length: JEV_CACHE_LIMIT - 3 }, (_, i) => ({ id: `old-${i}`, ts: ts + i }));
+            const current = values.get(JEV_CACHE_INDEX_KEY);
+            const changed = { ...current.find((item) => item.id === 'second-id'), ts: ts + 5000 };
+            values.set(JEV_CACHE_INDEX_KEY, [...older, ...current.filter((item) => item.id !== changed.id), changed]);
+            values.set(JEV_CACHE_ENTRY_PREFIX + changed.id, { ts: changed.ts, result: 'newer value' });
+            values.set(JEV_CACHE_ENTRY_PREFIX + 'old-0', { ts, result: 'evict me' });
+            indexReads = indexWrites = 0;
+            jevWriteCache(Array.from({ length: 5 }, (_, i) => ({ id: `batch-${i}`, prKey: `octo/demo#${i}`, result: `row-${i}` })));
+            ackDeepEq([indexReads, indexWrites], [1, 1], 'merges the whole batch once');
+            ackEq(values.get(JEV_CACHE_INDEX_KEY).length, JEV_CACHE_LIMIT, 'batch respects the capacity limit');
+            ackEq(values.get(JEV_CACHE_INDEX_KEY)[0].id, 'old-5', 'evicts just the five oldest shards');
+            ackAssert(!values.has(JEV_CACHE_ENTRY_PREFIX + 'old-0'), 'also removes the evicted payload');
+            ackEq(jevReadCache(changed.id), 'newer value', 'reloads a result replaced by another tab');
+            jevCacheMemory = null;
+            ackEq(jevReadCache('batch-3'), 'row-3', 'separate row survives reload');
         } finally {
             GM_getValue = oldGet;
             GM_setValue = oldSet;
