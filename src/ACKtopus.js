@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.363
+// @version      1.364
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -10968,7 +10968,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             htmlUrl,
             createdAt: raw.createdAt || '',
             path: thread?.path || '',
-            line: thread?.line || '',
+            line: thread?.line || thread?.originalLine || '',
             commitSha: '',
             state,
             kind: isReply ? 'inline review thread reply' : 'inline review thread comment',
@@ -10992,6 +10992,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
           isResolved
           path
           line
+          originalLine
           comments(first: 100) {
             nodes {
               id
