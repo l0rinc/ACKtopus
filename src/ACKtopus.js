@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.379
+// @version      1.380
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -29098,7 +29098,15 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         return parts.join('');
     }
 
-    function buildLightbulbPanel(data, provMeta, symbolIndex) {
+    // Models sometimes answer with a list or a number where a string was requested.
+    function llmFieldText(value) {
+        if (value === null || value === undefined) return '';
+        if (Array.isArray(value)) return value.map(llmFieldText).filter(Boolean).join('\n');
+        return typeof value === 'object' ? JSON.stringify(value) : String(value);
+    }
+
+    function buildLightbulbPanel(rawData, provMeta, symbolIndex) {
+        const data = Object.fromEntries(Object.entries(rawData).map(([key, value]) => [key, llmFieldText(value)]));
         const panel = document.createElement('div');
         panel.className = 'ack-commit-explain-panel';
         Object.assign(panel.style, {
@@ -59013,6 +59021,16 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(fn.includes('Review concerns'), 'has concerns section');
         ackAssert(fn.includes('Commit message check'), 'has message check section');
         ackAssert(fn.includes('Dependencies'), 'has dependencies section');
+    });
+
+    ackTest('buildLightbulbPanel accepts fields that are not strings', () => {
+        const panel = buildLightbulbPanel(
+            { summary: ['First', 'Second'], pseudocode: ['a = 1', 'b = 2'], concerns: 3, context: null },
+            { icon: '', color: '', label: '' },
+        );
+        for (const text of ['First', 'Second', 'a = 1', 'b = 2', '3']) {
+            ackAssert(panel.textContent.includes(text), `shows ${text}`);
+        }
     });
 
     ackTest('buildLightbulbPanel skips trivial sections', () => {
