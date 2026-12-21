@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.338
+// @version      1.339
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -25597,6 +25597,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     'a[href*="#pullrequest-"], a[href*="#pullrequestreview-"], ' +
                     'a[href*="#pullrequestreviewcomment-"], a[href*="#issue-"]',
             )?.forEach((el) => {
+                // A link in the comment text can point to another comment.
+                const prose = el.closest(MARKDOWN_BODY_SELECTOR);
+                if (prose && root.contains(prose)) return;
                 const childId = el.getAttribute?.('id') || el.id || '';
                 if (childId) ids.add(childId);
                 const childHref = el.getAttribute?.('href') || '';
@@ -43343,6 +43346,20 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 `${location.origin}/bitcoin/bitcoin/pull/34684/review_comment/2889037362/edit_form?textarea_id=discussion_r2889037362-body&comment_context=discussion`,
                 'derives direct review-comment edit_form URL',
             );
+        } finally {
+            parsePageContext = origParsePageContext;
+        }
+    });
+
+    ackTest('getEditFormRequest ignores comment links inside the comment text', () => {
+        const origParsePageContext = parsePageContext;
+        const host = document.createElement('div');
+        host.innerHTML = '<div class="markdown-body"><a href="#discussion_r111">see this</a></div>' +
+            '<a href="#discussion_r222">permalink</a>';
+        try {
+            parsePageContext = () => ({ owner: 'bitcoin', repo: 'bitcoin', pr: '34684' });
+            const { url } = getEditFormRequest(host);
+            ackAssert(url.includes('/222/') && !url.includes('111'), `edits the comment itself, got ${url}`);
         } finally {
             parsePageContext = origParsePageContext;
         }
