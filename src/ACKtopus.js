@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.404
+// @version      1.405
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -10708,6 +10708,12 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return info;
     }
 
+    // The code cells of the row itself. A comment row can hold a suggestion,
+    // which renders as a nested diff table.
+    function ownDiffCells(row, selector = `code.diff-text, td.blob-code-inner, ${DIFF_CODE_CELL_SELECTOR}`) {
+        return [...row.querySelectorAll(selector)].filter((cell) => cell.closest('tr') === row);
+    }
+
     function readCleanCodeCellText(cell) {
         if (!cell) return '';
         const directCode = cell.matches?.('code.diff-text, .blob-code-inner')
@@ -10780,7 +10786,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             const seenCells = new Set();
             file.querySelectorAll(`code.diff-text, td.blob-code-inner, ${DIFF_CODE_CELL_SELECTOR}`).forEach((cell) => {
                 const codeHost = cell.closest(DIFF_CODE_CELL_SELECTOR) || cell;
-                if (seenCells.has(codeHost)) return;
+                // A suggestion in a comment, possibly an unsubmitted draft, is not file code.
+                if (seenCells.has(codeHost) || cell.closest(MARKDOWN_BODY_SELECTOR)) return;
                 seenCells.add(codeHost);
                 const text = readCleanCodeCellText(cell);
                 if (!text || text.length < 3) return;
@@ -11577,7 +11584,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             return nums[nums.length - 1] || row.getAttribute?.('data-line-number') || (/^\d+$/.test(previewLine) ? previewLine : '');
         };
 
-        const rowHasCode = (row) => !!row.querySelector?.(rowCodeSelector);
+        const rowHasCode = (row) => !row.closest(MARKDOWN_BODY_SELECTOR) &&
+            (row.matches('tr') ? ownDiffCells(row, rowCodeSelector).length > 0 : !!row.querySelector(rowCodeSelector));
         const findRowForLine = (line) => {
             if (!line) return null;
             const wanted = String(line);
@@ -21243,13 +21251,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     function jevChangedRow(row) {
-        // Suggestions in comments render as diff tables too. They can hold an
-        // unsubmitted draft, so neither their rows nor cells nested in a
-        // comment row count as changed file lines.
-        if (row.closest(MARKDOWN_BODY_SELECTOR)) return null;
-        const ownCells = (selector) => [...row.querySelectorAll(selector)].filter((cell) => cell.closest('tr') === row);
-        const cells = ownCells(`td.blob-code-inner, ${DIFF_CODE_CELL_SELECTOR}`);
-        if (!cells.length) cells.push(...ownCells('[data-testid="diff-line-content"]'));
+        const cells = ownDiffCells(row, `td.blob-code-inner, ${DIFF_CODE_CELL_SELECTOR}`);
+        if (!cells.length) cells.push(...ownDiffCells(row, '[data-testid="diff-line-content"]'));
         const rowSignal = `${row.className || ''} ${row.getAttribute('data-diff-line-type') || ''}`;
         const kindFromSignal = (signal) => {
             if (/addition|\badd\b/i.test(signal)) return 'addition';
@@ -21281,6 +21284,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (rowKind && cells[0]) changedCells = [{ cell: cells[0], kind: rowKind }];
         }
         if (!changedCells.length) return null;
+        // A suggestion in a comment renders as a diff table too. It can hold an
+        // unsubmitted draft, so its rows are not changed file lines.
+        if (row.closest(MARKDOWN_BODY_SELECTOR)) return null;
         const parts = changedCells.map(({ cell: candidate, kind }) => {
             // Exclude GitHub's visual +/- marker from the source text. The
             // excerpt below adds a stable marker of its own.
@@ -21447,9 +21453,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         let row = meta.row;
         for (let i = 0; i < 2 && row?.previousElementSibling; i++) row = row.previousElementSibling;
         for (let i = 0; i < 6 && row; i++, row = row.nextElementSibling) {
-            const code = row.querySelector(
-                `${DIFF_CODE_CELL_SELECTOR}, code.diff-text, [data-testid="diff-line-content"]`,
-            )?.textContent;
+            const code = ownDiffCells(row,
+                `${DIFF_CODE_CELL_SELECTOR}, code.diff-text, [data-testid="diff-line-content"]`)[0]?.textContent;
             if (code?.trim()) nearby.push(code.replace(/\r\n/g, '\n'));
         }
         const label = `${meta.side || (line.deleted ? 'L' : 'R')}${meta.lineNum || ''}`;
@@ -28913,8 +28918,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 let cur = tr;
                 for (let i = 0; i < 2 && cur?.previousElementSibling; i++) cur = cur.previousElementSibling;
                 for (let i = 0; i < 5 && cur; i++) {
-                    const codeCell = cur.querySelector(`code.diff-text, td.blob-code-inner, ${DIFF_CODE_CELL_SELECTOR}`);
-                    const code = codeCell ? readCleanCodeCellText(codeCell) : '';
+                    const code = readCleanCodeCellText(ownDiffCells(cur)[0]);
                     if (code) contextLines.push(code);
                     cur = cur.nextElementSibling;
                 }
@@ -29868,8 +29872,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             let cur = row;
             for (let i = 0; i < 2 && cur?.previousElementSibling; i++) cur = cur.previousElementSibling;
             for (let i = 0; i < 6 && cur; i++) {
-                const codeCell = cur.querySelector(`code.diff-text, td.blob-code-inner, ${DIFF_CODE_CELL_SELECTOR}`);
-                const code = codeCell ? readCleanCodeCellText(codeCell) : '';
+                const code = readCleanCodeCellText(ownDiffCells(cur)[0]);
                 if (code) contextLines.push(code.replace(/\r\n/g, '\n'));
                 cur = cur.nextElementSibling;
             }
@@ -34821,15 +34824,21 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
 
     ackTest('changed diff rows ignore suggestion tables inside comments', () => {
         const root = document.createElement('div');
-        root.innerHTML = '<table><tbody><tr class="inline-comments"><td><div class="markdown-body comment-body">' +
+        root.innerHTML = '<div class="js-file" data-path="a.cpp"><table><tbody>' +
+            '<tr class="inline-comments"><td><div class="markdown-body comment-body">' +
             '<table><tbody><tr class="suggestion"><td class="blob-code blob-code-addition blob-code-inner">private draft</td></tr>' +
             '</tbody></table></div></td></tr>' +
-            '<tr class="real"><td class="blob-code blob-code-addition blob-code-inner">real();</td></tr></tbody></table>';
+            '<tr class="real"><td class="blob-code blob-code-addition blob-code-inner">void RealName();</td></tr></tbody></table></div>';
         document.body.appendChild(root);
         try {
             ackEq(jevChangedRow(root.querySelector('.inline-comments')), null, 'a comment row is not a changed line');
             ackEq(jevChangedRow(root.querySelector('.suggestion')), null, 'a suggestion row is not a changed line');
-            ackEq(jevChangedRow(root.querySelector('.real'))?.text, 'real();', 'real changed lines are still found');
+            ackEq(jevChangedRow(root.querySelector('.real'))?.text, 'void RealName();', 'real changed lines are still found');
+            ackDeepEq(gatherPageIndex().filter((item) => item.type === 'code' && root.contains(item.el)).map((item) => item.text),
+                ['void RealName();'], 'chat context holds file code only');
+            ackEq(buildDiffSymbolIndex(root).RealName?.context, 'void RealName();', 'symbol context skips the comment');
+            ackAssert(!getCommentCodeContext(root.querySelector('.inline-comments td')).includes('private draft'),
+                'comment context skips the suggestion');
         } finally { root.remove(); }
     });
 
