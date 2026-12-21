@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.350
+// @version      1.351
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -19458,6 +19458,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     function jevWriteCache(id, result, prKey) {
         const now = Date.now();
+        // Another tab may have added entries since this one read the index.
+        jevCacheMemory = null;
         const entries = jevCacheEntries();
         const currentShards = entries
             .filter((entry) => entry?.storage === 'shard' && entry.id !== id && now - entry.ts < JEV_CACHE_TTL_MS)
@@ -19477,6 +19479,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     function jevDeleteCacheForPR(prKey) {
+        jevCacheMemory = null;
         const entries = jevCacheEntries();
         const matchingShards = entries.filter((entry) => entry?.storage === 'shard' && entry.prKey === prKey);
         for (const entry of matchingShards) GM_deleteValue(`${JEV_CACHE_ENTRY_PREFIX}${entry.id}`);
@@ -54948,6 +54951,10 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             jevCacheMemory = null;
             ackDeepEq(jevReadCache('exact-request-id'), result, 'reads the separately stored result after reload');
             ackAssert(!values.has(JEV_CACHE_KEY), 'does not rewrite the legacy cache blob');
+            values.set(JEV_CACHE_INDEX_KEY, [...values.get(JEV_CACHE_INDEX_KEY), { id: 'other-tab', prKey: 'octo/demo#13', ts: Date.now() }]);
+            jevWriteCache('second-id', result, 'octo/demo#12');
+            ackDeepEq(values.get(JEV_CACHE_INDEX_KEY).map((entry) => entry.id).sort(),
+                ['exact-request-id', 'other-tab', 'second-id'], 'keeps entries written by another tab');
         } finally {
             GM_getValue = oldGet;
             GM_setValue = oldSet;
