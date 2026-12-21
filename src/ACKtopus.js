@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.393
+// @version      1.394
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -17908,7 +17908,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 }
             }
         }
-        // Fetch missing titles from API
+        // Fetch missing titles from the PR page
         for (const item of q) {
             if (item.title) continue;
             const updateTitle = (title) => {
@@ -18316,7 +18316,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         };
         // Auto-focus search
         setTimeout(() => focusElement(search), 0);
-        // Backfill empty titles from API
+        // Backfill empty titles from the PR page
         backfillQueueTitles();
         return panel;
     }
@@ -23519,12 +23519,12 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     // Auto-prefills new inline comment textareas with a markdown link to the
-    // current commit SHA, e.g. "[3c4a209](url) _commit msg_:\n". Uses short SHA for
+    // current commit SHA, e.g. "> [3c4a209](url) _commit msg_:\n\n". Uses short SHA for
     // display, but links to the full SHA to avoid ambiguity.
     // Must handle both classic textareas and React's prc-Textarea-TextArea-snlco.
-    // React textareas ignore direct .value assignment -- insertIntoTextarea uses
-    // setTextareaValue (native setter) which works universally. Skip edit forms and
-    // non-inline PR comment boxes.
+    // React textareas ignore direct .value assignment, so use setTextareaValue
+    // (native setter), which works universally. Skip edit forms and non-inline PR
+    // comment boxes.
     function prefillCommitHash(root = document) {
         const prefix = buildCommitPrefix(location.pathname);
         if (!prefix) return;
@@ -23709,8 +23709,6 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     // React UI: headers have CSS module class containing "__activityHeader".
     // PR body detected via permalink href starting with "#issue-".
 
-    // isPRBody comes from the caller's header detection, which also resolves
-    // absolute and React issue-body permalinks.
     function explanationBody(container) {
         const body = ownCommentBody(container);
         if (body || container.closest(ANCHORED_COMMENT_SELECTOR)) return body;
@@ -23725,6 +23723,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         return !owner || owner === parent ? candidates[0] : null;
     }
 
+    // isPRBody comes from the caller's header detection, which also resolves
+    // absolute and React issue-body permalinks.
     async function explainComment(container, btn, isPRBody = false) {
         const bodyEl = explanationBody(container);
         // A review summary and each of its replies can have separate panels.
@@ -26762,7 +26762,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     // For each reaction emoji on a comment, if the count is <= 9, replace the
     // count number with small overlapping avatar circles of the people who
-    // reacted. Uses GitHub REST API with session cookies.
+    // reacted. Uses the GitHub REST API (with the PAT, if set).
     const DOM_TO_API_CONTENT = {
         '+1': '+1',
         '-1': '-1',
@@ -28507,7 +28507,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const text = ta.value;
         const hasSelection = start !== end;
 
-        // <details> opens a CommonMark type-7 HTML block that only a blank
+        // <details> opens a CommonMark type-6 HTML block that only a blank
         // line terminates: following non-blank content would be swallowed
         // into the block. Separate it with a blank line at insertion time
         // instead of padding the template, so nothing dangles at text end.
@@ -29496,7 +29496,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     // Principles:
     // - Show only on the final `mouseup` (avoids flicker while dragging or held double-clicks).
     // - Works for multi-line selections and side-by-side diff panes.
-    // - Deterministic prompts (temperature 0) so caching is effective.
+    // - Stable prompts, so caching is effective.
     // - The short contextual summary runs after a stable selection; the larger
     //   explain/fact-check/simplify/proofread requests need an explicit action.
     // - Async race-safe: request IDs prevent stale results after the selection changes.
@@ -32466,7 +32466,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     // addFloatingCommitNav is called from several places (inject, every route
     // refresh, live force-push updates), each triggering async API calls. Without
     // the counter, all calls resolve and create bars. Each call bumps the generation.
-    // the async callback checks gen !== commitNavGeneration to discard stale calls.
+    // The async callback checks gen !== commitNavGeneration to discard stale calls.
     let commitNavGeneration = 0;
     let commitNavTimer = null;
     const commitListCache = new Map(); // "owner/repo/pr:base:head" -> full-message API entries
@@ -57748,7 +57748,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         ackAssert(!fn.includes('</details>\\n`'), 'no newline after </details> inside the template');
         ackAssert(
             fn.includes('blockSuffix(text.slice(replaceEnd))'),
-            'a blank line still separates </details> from following content (type-7 HTML block)',
+            'a blank line still separates </details> from following content (type-6 HTML block)',
         );
     });
 
