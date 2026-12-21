@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.337
+// @version      1.338
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -331,8 +331,13 @@
     // code block that belongs to the text (e.g. benchmark output) and is kept.
     function stripWholeReplyFence(text) {
         const s = String(text || '').trim();
-        const m = s.match(/^```[a-z]*\n?([\s\S]*?)\n?```$/);
-        return (m ? m[1] : s).trim();
+        const m = s.match(/^```([a-z]*)\n?([\s\S]*?)\n?```$/);
+        if (!m) return s;
+        // Text that starts and ends with its own code blocks is not wrapped.
+        // Only a Markdown wrapper may enclose further (paired) fences.
+        const innerFences = m[2].match(/^```/gm)?.length || 0;
+        const wrapped = !innerFences || (/^(?:markdown|md)$/.test(m[1]) && innerFences % 2 === 0);
+        return wrapped ? m[2].trim() : s;
     }
 
     function cleanPlainProofreadResult(raw) {
@@ -41545,6 +41550,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const bench = 'Speeds up IBD.\n\n```\nns/op 12.3\n```';
         ackEq(stripWholeReplyFence(bench), bench, 'keeps the closing fence of trailing benchmark output');
         ackEq(cleanPlainProofreadResult(bench), bench, 'plain proofread keeps the code block intact');
+        const blocks = '```\nbefore\n```\n\nThen:\n\n```\nafter\n```';
+        ackEq(stripWholeReplyFence(blocks), blocks, 'keeps text that starts and ends with code blocks');
+        ackEq(stripWholeReplyFence('```markdown\nRun:\n```sh\nmake\n```\nDone.\n```'), 'Run:\n```sh\nmake\n```\nDone.',
+            'unwraps a Markdown reply that contains a code block');
     });
 
     ackTest('proofread EDIT mode uses textarea value and shows diff dialog', () => {
