@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.333
+// @version      1.334
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -6877,8 +6877,8 @@
     // high-context reply suggestions, infographic briefs) uses the high-context
     // model and reasoning level.
     const LLM_MODELS = {
-        claude: 'claude-sonnet-5-5',
-        claude_high_context: 'claude-opus-5-5',
+        claude: 'claude-sonnet-5-6',
+        claude_high_context: 'claude-sonnet-5-6',
         openai: 'gpt-6-luna',
         openai_high_context: 'gpt-6.1-sol',
         gemini: 'gemini-4-hydrogen',
@@ -7128,6 +7128,7 @@
                 // Retain older model prices for historical usage records.
                 'claude-sonnet-5': { input: 2, output: 10 },
                 'claude-sonnet-5-5': { input: 2, output: 10 },
+                'claude-sonnet-5-6': { input: 2, output: 10 },
                 'claude-opus-5-5': { input: 4, output: 20 },
             },
             icon: `<svg width="14" height="14" viewBox="0 0 16 16" fill="#d4a574" style="vertical-align:middle"><path d="m3.127 10.604 3.135-1.76.053-.153-.053-.085H6.11l-.525-.032-1.791-.048-1.554-.065-1.505-.08-.38-.081L0 7.832l.036-.234.32-.214.455.04 1.009.069 1.513.105 1.097.064 1.626.17h.259l.036-.105-.089-.065-.068-.064-1.566-1.062-1.695-1.121-.887-.646-.48-.327-.243-.306-.104-.67.435-.48.585.04.15.04.593.456 1.267.981 1.654 1.218.242.202.097-.068.012-.049-.109-.181-.9-1.626-.96-1.655-.428-.686-.113-.411a2 2 0 0 1-.068-.484l.496-.674L4.446 0l.662.089.279.242.411.94.666 1.48 1.033 2.014.302.597.162.553.06.17h.105v-.097l.085-1.134.157-1.392.154-1.792.052-.504.25-.605.497-.327.387.186.319.456-.045.294-.19 1.23-.37 1.93-.243 1.29h.142l.161-.16.654-.868 1.097-1.372.484-.545.565-.601.363-.287h.686l.505.751-.226.775-.707.895-.585.759-.839 1.13-.524.904.048.072.125-.012 1.897-.403 1.024-.186 1.223-.21.553.258.06.263-.218.536-1.307.323-1.533.307-2.284.54-.028.02.032.04 1.029.098.44.024h1.077l2.005.15.525.346.315.424-.053.323-.807.411-3.631-.863-.872-.218h-.12v.073l.726.71 1.331 1.202 1.667 1.55.084.383-.214.302-.226-.032-1.464-1.101-.565-.497-1.28-1.077h-.084v.113l.295.432 1.557 2.34.08.718-.112.234-.404.141-.444-.08-.911-1.28-.94-1.44-.759-1.291-.093.053-.448 4.821-.21.246-.484.186-.403-.307-.214-.496.214-.98.258-1.28.21-1.016.19-1.263.112-.42-.008-.028-.092.012-.953 1.307-1.448 1.957-1.146 1.227-.274.109-.477-.247.045-.44.266-.39 1.586-2.018.956-1.25.617-.723-.004-.105h-.036l-4.212 2.736-.75.096-.324-.302.04-.496.154-.162 1.267-.871z"/></svg>`,
@@ -38132,7 +38133,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackAssert(PROVIDER_META.gemini.inputPrice > 0, 'gemini has inputPrice');
         ackAssert(PROVIDER_META.gemini.outputPrice > 0, 'gemini has outputPrice');
         ackEq(PROVIDER_META.claude.modelPrices[LLM_MODELS.claude].output, 10);
-        ackEq(PROVIDER_META.claude.modelPrices[LLM_MODELS.claude_high_context].output, 20);
+        ackEq(PROVIDER_META.claude.modelPrices[LLM_MODELS.claude_high_context].output, 10);
         ackEq(PROVIDER_META.openai.modelPrices[LLM_MODELS.openai_high_context].output, 10);
         ackEq(PROVIDER_META.openai.modelPrices[OPENAI_IMAGE_MODEL].output, 15);
     });
@@ -42279,7 +42280,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const claude = getProviderValidationTargets('claude').map(({ model }) => model);
         const openai = getProviderValidationTargets('openai');
         const gemini = getProviderValidationTargets('gemini');
-        ackDeepEq(claude, [LLM_MODELS.claude, LLM_MODELS.claude_high_context]);
+        ackDeepEq(claude, [...new Set([LLM_MODELS.claude, LLM_MODELS.claude_high_context])],
+            'a model shared by both request types is validated once');
         ackAssert(openai.some(({ kind, model }) => kind === 'generate' && model === LLM_MODELS.openai));
         ackAssert(openai.some(({ kind, model }) => kind === 'generate' && model === LLM_MODELS.openai_high_context));
         ackAssert(openai.some(({ kind, model }) => kind === 'model' && model === OPENAI_IMAGE_MODEL));
@@ -51062,7 +51064,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             source.indexOf('function getHighContextReasoningEffort'),
         );
         ackAssert(modelHelper.includes("provider === 'claude'"), 'high-context model helper special-cases Claude');
-        ackAssert(modelHelper.includes('claude_high_context'), 'high-context model helper points to Claude Opus');
+        ackAssert(modelHelper.includes('claude_high_context'), 'high-context model helper uses the high-context Claude model');
 
         const reasoningHelper = source.slice(
             source.indexOf('function getHighContextReasoningEffort'),
@@ -52742,12 +52744,12 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
     });
 
     ackTest('provider validation requests use generation for text and metadata for image models', () => {
-        const opus = providerValidationRequest('claude', 'test-key', {
+        const claude = providerValidationRequest('claude', 'test-key', {
             kind: 'generate',
             model: LLM_MODELS.claude_high_context,
         });
-        ackEq(opus.method, 'POST');
-        ackAssert(opus.data.includes(LLM_MODELS.claude_high_context), 'Opus validation posts a real model request');
+        ackEq(claude.method, 'POST');
+        ackAssert(claude.data.includes(LLM_MODELS.claude_high_context), 'Claude validation posts a real model request');
         const image = providerValidationRequest('openai', 'test-key', { kind: 'model', model: OPENAI_IMAGE_MODEL });
         ackEq(image.method, 'GET');
         ackAssert(image.url.includes(`/v1/models/${OPENAI_IMAGE_MODEL}`), 'image validation checks model metadata');
@@ -52807,35 +52809,30 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(!fn.includes("'https://generativelanguage.googleapis.com"), 'no hardcoded Gemini URL');
     });
 
-    ackTest('validateKey warns when secondary Claude model fails after primary succeeds', async () => {
+    ackTest('validateKey warns when a secondary model fails after primary succeeds', async () => {
         const origReq = GM_xmlhttpRequest;
         const status = document.createElement('span');
         let helpState = '';
         try {
             GM_xmlhttpRequest = (opts) => {
-                let model = '';
-                try {
-                    model = opts?.data ? JSON.parse(opts.data).model : '';
-                } catch (_) {}
-                if (!model) {
-                    opts.onload?.({ status: 404, responseText: '{}' });
-                    return;
-                }
-                if (model === LLM_MODELS.claude) {
+                // The image model is checked with a GET that has no body.
+                const model = opts.data ? JSON.parse(opts.data).model : OPENAI_IMAGE_MODEL;
+                if (model === LLM_MODELS.openai || model === OPENAI_IMAGE_MODEL) {
                     opts.onload?.({ status: 200, responseText: '{}' });
-                } else if (model === LLM_MODELS.claude_high_context) {
+                } else if (model === LLM_MODELS.openai_high_context) {
                     opts.ontimeout?.({ status: 408, statusText: 'Failed to fetch', readyState: 4 });
                 } else {
                     opts.onload?.({ status: 500, responseText: 'unexpected model' });
                 }
             };
-            validateKey('claude', 'test-key', status, (state) => {
+            validateKey('openai', 'test-key', status, (state) => {
                 helpState = state;
             });
             await new Promise((resolve) => setTimeout(resolve, 0));
             ackEq(status.textContent, '⚠️', 'secondary failure renders warning');
             ackEq(helpState, 'valid', 'primary success keeps provider usable');
-            ackAssert(status.title.includes(LLM_MODELS.claude_high_context), 'warning names high-context model');
+            ackAssert(status.title.includes(`unavailable: ${LLM_MODELS.openai_high_context}`),
+                'warning names only the failed high-context model');
             ackAssert(status.title.includes('Primary model is usable'), 'warning explains primary remains usable');
         } finally {
             GM_xmlhttpRequest = origReq;
@@ -61248,8 +61245,8 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
     });
 
     ackTest('LLM_MODELS match documented provider models', () => {
-        ackEq(LLM_MODELS.claude, 'claude-sonnet-5-5');
-        ackEq(LLM_MODELS.claude_high_context, 'claude-opus-5-5');
+        ackEq(LLM_MODELS.claude, 'claude-sonnet-5-6');
+        ackEq(LLM_MODELS.claude_high_context, 'claude-sonnet-5-6');
         ackEq(LLM_MODELS.openai, 'gpt-6-luna');
         ackEq(LLM_MODELS.openai_high_context, 'gpt-6.1-sol');
         ackEq(LLM_MODELS.gemini, 'gemini-4-hydrogen');
@@ -61258,13 +61255,13 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
 
     ackTest('interactive requests aim for speed and high-context work for intelligence', () => {
         const fastClaude = PROVIDER_API.claude.body(LLM_MODELS.claude, 'system', 'user');
-        ackEq(fastClaude.model, 'claude-sonnet-5-5');
+        ackEq(fastClaude.model, 'claude-sonnet-5-6');
         ackEq(fastClaude.output_config.effort, 'low', 'interactive Claude requests use the fastest effort');
         ackEq(fastClaude.thinking, undefined, 'interactive Claude requests do not send the rejected disabled mode');
         const deepClaude = PROVIDER_API.claude.body(getHighContextModelOverride('claude'), 'system', 'user', {
             reasoningEffort: getHighContextReasoningEffort('claude'),
         });
-        ackEq(deepClaude.model, 'claude-opus-5-5');
+        ackEq(deepClaude.model, 'claude-sonnet-5-6');
         ackEq(deepClaude.output_config.effort, 'high', 'high-context Claude work asks for deep reasoning');
         ackEq(PROVIDER_API.openai.body('gpt-6-luna', 'system', 'user').reasoning_effort, 'none',
             'interactive OpenAI requests skip reasoning');
