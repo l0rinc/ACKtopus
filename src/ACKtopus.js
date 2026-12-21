@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.357
+// @version      1.358
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -6638,19 +6638,24 @@
                 finalDiffRequest = fetchPRDiffText(pr);
                 const patchPaths = extractPatchFilePaths(await finalDiffRequest);
                 for (const filename of patchPaths) prFileSet.add(filename);
+                if (patchPaths.length) currentPrFilesIncomplete = false;
                 compareDiagnostics.fileSources.patch = patchPaths.length;
             } catch (e) {
                 if (shouldWarnOptionalGitHubApiError(e)) noteCompareError('PR patch fallback', e);
             }
         }
         if (!isCurrent()) return;
-        if (prFileSet.size === 0) {
+        // A partial list would hide files that do belong to the PR.
+        if (prFileSet.size === 0 || currentPrFilesIncomplete) {
             finishCompareStatus(
                 compareApiRateLimited
                     ? 'Compare: REST API rate-limited and patch fallback had no files'
-                    : `Compare: PR #${prNum} has no file list`,
+                    : `Compare: PR #${prNum} has no ${prFileSet.size ? 'complete ' : ''}file list`,
             );
-            logCompareOutcome('no PR files found', { rateLimited: compareApiRateLimited }, 'warn');
+            logCompareOutcome('no PR files found', {
+                rateLimited: compareApiRateLimited,
+                partialFiles: prFileSet.size,
+            }, 'warn');
             _compareActive = false;
             return;
         }
