@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.419
+// @version      1.420
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -5493,7 +5493,7 @@
     function pullRequestSizeRevisionFields(value) {
         const headSha = String(value?.headSha || value?.head?.sha || value?.headRefOid || '').toLowerCase();
         const updatedAt = String(value?.updatedAt || value?.updated_at || '');
-        if (!/^[0-9a-f]{40}$/.test(headSha) || !/^\d{4}-\d{2}-\d{2}T/.test(updatedAt)) return null;
+        if (!/^[0-9a-f]{40}$/.test(headSha) || !/^\d{4}-\d{2}-\d{2}T/.test(updatedAt) || !Number.isFinite(Date.parse(updatedAt))) return null;
         return { headSha, updatedAt };
     }
 
@@ -5515,8 +5515,7 @@
     }
 
     function normalizePullRequestSize(value) {
-        const additions = Number(value?.additions);
-        const deletions = Number(value?.deletions);
+        const { additions, deletions } = value || {};
         if (!Number.isSafeInteger(additions) || additions < 0) return null;
         if (!Number.isSafeInteger(deletions) || deletions < 0) return null;
         return { additions, deletions };
@@ -5560,17 +5559,38 @@
 
     function pullRequestSizeResponse(pr, value) {
         const stats = normalizePullRequestSize(value);
-        if (!stats) return null;
+        if (!stats || (value.number != null && String(value.number) !== String(pr.pr))) return null;
+        const requested = pullRequestSizeRevisionFields(pr);
+        if (!requested) return { stats, revision: '' };
         const actual = pullRequestSizeRevisionFields(value);
-        if (!actual || !pullRequestSizeRevision(pr)) return { stats, revision: '' };
-        latestPullRequestSizeRevisions.set(pullRequestSizeIdentity(pr), actual);
+        if (!actual) return null;
+        const identity = pullRequestSizeIdentity(pr);
+        // The size request can finish after a newer row's request. A different
+        // head with the same timestamp gives no evidence of which came first.
+        const when = Date.parse(actual.updatedAt);
+        for (const known of [requested, latestPullRequestSizeRevisions.get(identity)]) {
+            if (!known) continue;
+            const prior = Date.parse(known.updatedAt);
+            if (when < prior || (when === prior && actual.headSha !== known.headSha)) return null;
+        }
+        latestPullRequestSizeRevisions.set(identity, actual);
         return { stats: rememberPullRequestSize({ ...pr, ...actual }, value) || stats, revision: pullRequestSizeRevision(actual) };
     }
 
     function renderPullRequestSizeResponse(markers, response) {
         for (const marker of markers) {
-            if (response.revision) marker.dataset.ackPrSizeRevision = response.revision;
+            if (!marker.isConnected) continue;
+            const changed = response.revision && response.revision !== marker.dataset.ackPrSizeRevision;
+            if (changed) marker.dataset.ackPrSizeRevision = response.revision;
             renderPullRequestSize(marker, response.stats);
+            // A newer size response invalidates Jev's in-flight revision check.
+            // Our own marker updates deliberately do not wake the page observer.
+            if (changed) {
+                const row = marker.closest(PULL_REQUEST_LIST_ROW_SELECTOR);
+                if (!row) continue;
+                clearJevPullListBadges(row);
+                queueJevPullRequestList({ scanRoot: row });
+            }
         }
     }
 
@@ -5605,6 +5625,9 @@
     const PULL_REQUEST_LIST_LINK_SELECTOR =
         'a[data-testid="listitem-title-link"][href*="/pull/"], a[data-hovercard-type="pull_request"][href], ' +
         'a[data-hovercard-url*="/pull/"][href], a[id^="issue_"][href*="/pull/"]';
+    const PULL_REQUEST_LIST_ROW_SELECTOR =
+        '.js-issue-row, [data-testid="issue-row"], [data-testid="pull-request-row"], [role="listitem"], ' +
+        'li[class*="PullsListItem-module__listItem"], li, .Box-row';
 
     function findPullRequestListEntries(root, repo, links = null) {
         if (!repo) return [];
@@ -5624,16 +5647,13 @@
             const pr = { owner: match[1], repo: match[2], pr: match[3] };
             const identity = pullRequestSizeIdentity(pr);
             if (seen.has(identity)) continue;
-            const row = link.closest(
-                '.js-issue-row, [data-testid="issue-row"], [data-testid="pull-request-row"], [role="listitem"], ' +
-                    'li[class*="PullsListItem-module__listItem"], li, .Box-row',
-            );
+            const row = link.closest(PULL_REQUEST_LIST_ROW_SELECTOR);
             if (!row) continue;
             seen.add(identity);
             metadata ||= pullRequestListMetadata(root, repo);
             const embedded = metadata.get(identity) || {};
             const latest = latestPullRequestSizeRevisions.get(identity);
-            const revision = latest && embedded.updatedAt && latest.updatedAt >= embedded.updatedAt ? latest : embedded;
+            const revision = latest && Date.parse(latest.updatedAt) > Date.parse(embedded.updatedAt) ? latest : embedded;
             entries.push({ identity, link, row, pr: { ...pr, ...revision } });
         }
         return entries;
@@ -22438,12 +22458,16 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     let jevPullListScope = '';
     let jevPullListGeneration = 0;
 
-    function clearJevPullRequestList(root = document) {
-        jevPullListGeneration++;
+    function clearJevPullListBadges(root) {
         qsa(root, '.ack-jev-pr-list-title').forEach((link) => {
             link.classList.remove('ack-jev-pr-list-title', ...JEV_READING_CLASSES);
         });
         qsa(root, '.ack-jev-pr-list-badges').forEach((slot) => slot.remove());
+    }
+
+    function clearJevPullRequestList(root = document) {
+        jevPullListGeneration++;
+        clearJevPullListBadges(root);
         jevPullListRecords.clear();
         const toggle = document.querySelector('.ack-jev-pr-list-toggle');
         if (toggle) toggle.textContent = `Jev priorities: ${jevLineReadingPreferred() ? 'on' : 'off'}`;
@@ -22633,16 +22657,19 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const pending = [];
         for (const entry of entries) {
             const record = jevPullListRecords.get(inputKeys.get(entry.identity));
-            if (record && Date.now() - record.at < 60000) {
-                if (record.data) renderJevPullList(entry, record);
+            const fresh = record && Date.now() - record.at < 60000;
+            if (fresh && record.data) {
+                renderJevPullList(entry, record);
+                continue;
             }
-            else {
-                const author = entry.row.querySelector('a[data-testid="author-link"], a.author, a[data-hovercard-type="user"]')?.textContent?.trim();
-                if (viewer && author?.toLowerCase() === viewer.toLowerCase()) {
-                    renderJevPullList(entry, { viewer, at: Date.now(), data: { author: { login: author } }, result: null });
-                }
-                pending.push(entry);
+            const author = entry.row.querySelector('a[data-testid="author-link"], a.author, a[data-hovercard-type="user"]')?.textContent?.trim();
+            if (viewer && author?.toLowerCase() === viewer.toLowerCase()) {
+                renderJevPullList(entry, { viewer, at: Date.now(), data: { author: { login: author } }, result: null });
+            } else {
+                // GitHub can keep an old row's badges and classes while replacing its title.
+                clearJevPullListBadges(entry.row);
             }
+            if (!fresh) pending.push(entry);
         }
         if (!pending.length) return;
         jevPullListRunning = true;
@@ -48919,6 +48946,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(fetches, 1, 'fresh metadata is reused');
             ackEq(calls, 1, 'fresh subject result is reused');
             ackEq(unrelated.querySelector('.ack-jev-pr-list-badges'), null, 'page rows outside the fixture are untouched');
+            title.textContent = 'wallet tests';
+            enhancePullRequestListPage(title, options);
+            for (let n = 0; n < 15 && jevPullListRunning; n++) await new Promise((resolve) => setTimeout(resolve, 0));
+            ackEq(fetches, 2, 'a changed title is rechecked');
+            ackEq(calls, 1, 'old metadata cannot classify the new title');
+            ackEq(title.closest('.js-issue-row').querySelector('.ack-jev-pr-list-badges'), null, 'a recycled row loses stale badges');
+            ackAssert(!title.classList.contains('ack-jev-pr-list-title'), 'the obsolete priority is cleared too');
         } finally {
             _ackTesting = old.testing;
             jevEnabled = old.enabled;
@@ -49295,6 +49329,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(readPullRequestSize(pr, 10_000 + PULL_REQUEST_SIZE_CACHE_TTL_MS + 1), null, 'expires stale size');
             ackEq(rememberPullRequestSize(pr, { ...matching, additions: -1 }), null, 'rejects negative count');
             ackEq(rememberPullRequestSize(pr, { ...matching, additions: 1.5 }), null, 'rejects fractional count');
+            ackEq(rememberPullRequestSize(pr, { ...matching, additions: null }), null, 'missing counts are not zero');
             ackEq(
                 rememberPullRequestSize(pr, { ...matching, head: { sha: 'c'.repeat(40) } }),
                 null,
@@ -49330,16 +49365,35 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             '<li><a data-testid="listitem-title-link" href="/octo/demo/pull/91">Updated PR</a></li>',
         ].join('');
         document.body.appendChild(host);
+        const originalQueue = queueJevPullRequestList;
         try {
+            const requested = findPullRequestListEntries(host, { owner: 'octo', repo: 'demo', repoKey: 'octo/demo' })[0];
+            const marker = ensurePullRequestSizeMarker(requested);
+            const refreshes = [];
+            queueJevPullRequestList = ({ scanRoot }) => refreshes.push(scanRoot);
             const response = pullRequestSizeResponse(oldPr, fresh);
             ackDeepEq(response?.stats, { additions: 11, deletions: 4 });
             ackEq(response?.revision, `${fresh.head.sha}:${fresh.updated_at}`);
+            renderPullRequestSizeResponse([marker], response);
+            renderPullRequestSizeResponse([marker], response);
+            ackEq(refreshes.length, 1, 'a new head discovered by the size request rechecks priorities once');
+            ackEq(refreshes[0], requested.row, 'only the updated row is queued');
+            const late = { ...oldPr, additions: 1, deletions: 2 };
+            ackEq(pullRequestSizeResponse(oldPr, late), null, 'a slow older request cannot supersede a newer response');
+            const newPr = { ...oldPr, ...pullRequestSizeRevisionFields(fresh) };
+            ackEq(pullRequestSizeResponse(newPr, { ...late, updatedAt: fresh.updated_at }), null, 'different heads with tied timestamps are ambiguous');
+            ackEq(pullRequestSizeResponse(newPr, { additions: 3, deletions: 0 }), null, 'a versioned row needs a versioned response');
+            ackEq(pullRequestSizeResponse(newPr, { ...fresh, number: 92 }), null, 'rejects another PR');
             const [entry] = findPullRequestListEntries(host, { owner: 'octo', repo: 'demo', repoKey: 'octo/demo' });
             ackEq(entry.pr.headSha, fresh.head.sha, 'later injector passes use the response revision');
             ackEq(entry.pr.updatedAt, fresh.updated_at);
             ackDeepEq(readPullRequestSize(entry.pr), { additions: 11, deletions: 4 });
-        } finally {
             latestPullRequestSizeRevisions.delete(identity);
+            ackEq(pullRequestSizeResponse(newPr, late), null, 'rejects counts older than the requested row');
+        } finally {
+            queueJevPullRequestList = originalQueue;
+            latestPullRequestSizeRevisions.delete(identity);
+            GM_deleteValue(pullRequestSizeCacheKey(oldPr));
             GM_deleteValue(freshKey);
             if (oldIndex === null || oldIndex === undefined) GM_deleteValue(PULL_REQUEST_SIZE_CACHE_INDEX_KEY);
             else GM_setValue(PULL_REQUEST_SIZE_CACHE_INDEX_KEY, oldIndex);
