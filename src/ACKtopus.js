@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.360
+// @version      1.361
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -8259,7 +8259,12 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return fmtCost(provName, usage?.input || 0, usage?.output || 0);
     }
 
-    function buildConfigPanel() {
+    function configFieldKey(field, provider) {
+        return field.dataset.instrKey ? `instr:${provider}:${field.dataset.instrKey}` : field.id || field.dataset.optKey || '';
+    }
+
+    // `drafts` carries unsaved field values across a provider switch.
+    function buildConfigPanel(drafts = new Map()) {
         // Singleton: don't stack multiple config panels
         const existingOverlay = document.querySelector('.ack-config-overlay');
         if (existingOverlay) return existingOverlay;
@@ -8514,9 +8519,12 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             });
             switchBtn.addEventListener('click', () => {
                 if (provKey === active) return;
+                panel.querySelectorAll('input, textarea').forEach((field) => {
+                    drafts.set(configFieldKey(field, active), field.type === 'checkbox' ? field.checked : field.value);
+                });
                 setActiveProvider(provKey);
                 closePanel();
-                document.body.appendChild(buildConfigPanel());
+                document.body.appendChild(buildConfigPanel(drafts));
             });
             providerSwitcher.appendChild(switchBtn);
         }
@@ -8946,6 +8954,16 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             fontSize: '13px',
         });
         saveBtn.addEventListener('click', () => {
+            for (const [key, value] of drafts) {
+                const [, keyProvider] = key.match(/^ack-key-(\w+)$/) || [];
+                const [, instrProvider, instrKey] = key.match(/^instr:(\w+):(\w+)$/) || [];
+                if (keyProvider && keyProvider !== active) {
+                    GM_setValue(providerKeyStorageKey(keyProvider), value.trim());
+                } else if (instrProvider && instrProvider !== active) {
+                    GM_setValue(`llm_instr_${instrProvider}_${instrKey}`,
+                        value.trim() === getDefaultInstruction(instrKey).trim() ? '' : value);
+                }
+            }
             panel.querySelectorAll('input[data-provider]').forEach((el) => {
                 GM_setValue(providerKeyStorageKey(el.dataset.provider), el.value.trim());
             });
@@ -9020,6 +9038,13 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         btnRow.appendChild(saveBtn);
         panel.appendChild(btnRow);
         overlay.appendChild(panel);
+        panel.querySelectorAll('input, textarea').forEach((field) => {
+            const key = configFieldKey(field, active);
+            if (!drafts.has(key)) return;
+            if (field.type === 'checkbox') field.checked = drafts.get(key);
+            else field.value = drafts.get(key);
+            field.dispatchEvent(new Event('input'));
+        });
         return overlay;
     }
 
@@ -35569,6 +35594,38 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 if (button.textContent === 'Cancel') button.click();
             });
             overlay?.remove();
+            existingOverlay?.classList.add('ack-config-overlay');
+        }
+    });
+
+    ackTest('switching the provider in Settings keeps unsaved input', async () => {
+        const existingOverlay = document.querySelector('.ack-config-overlay');
+        existingOverlay?.classList.remove('ack-config-overlay');
+        const origValidate = validateKey;
+        const current = () => document.querySelector('.ack-config-overlay');
+        const press = (label) => [...current().querySelectorAll('button')].find((b) => b.textContent === label).click();
+        const provider = (name) => current().querySelector(`[data-ack-select-provider="${name}"]`).click();
+        try {
+            validateKey = async () => {};
+            setActiveProvider('claude');
+            document.body.appendChild(buildConfigPanel());
+            current().querySelector('#ack-key-claude').value = 'claude-draft';
+            current().querySelector('[data-instr-key="chat"]').value = 'claude chat draft';
+            current().querySelector('#ack-maintainer-logins').value = 'alice';
+            current().querySelector('[data-opt-key="cache_enabled"]').checked = false;
+            provider('openai');
+            ackEq(current().querySelector('#ack-maintainer-logins').value, 'alice', 'shared text is kept');
+            ackEq(current().querySelector('[data-opt-key="cache_enabled"]').checked, false, 'checkboxes are kept');
+            ackAssert(current().querySelector('[data-instr-key="chat"]').value !== 'claude chat draft',
+                'instructions stay with their provider');
+            ackEq(GM_getValue('llm_claude_key', ''), '', 'nothing is stored before Save');
+            press('Save');
+            ackEq(getLLMConfig().claude.key, 'claude-draft', 'Save stores the other provider too');
+            ackEq(GM_getValue('llm_instr_claude_chat'), 'claude chat draft');
+            ackEq(GM_getValue('maintainer_logins'), 'alice');
+        } finally {
+            validateKey = origValidate;
+            current()?.remove();
             existingOverlay?.classList.add('ack-config-overlay');
         }
     });
