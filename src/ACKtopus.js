@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.392
+// @version      1.393
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -7167,7 +7167,7 @@
             inputPrice: 2, // $/M input tokens
             outputPrice: 10, // $/M output tokens
             modelPrices: {
-                // Retain older model prices for historical usage records.
+                // Older models are kept, so requests that name them are still priced correctly.
                 'claude-sonnet-5': { input: 2, output: 10 },
                 'claude-sonnet-5-5': { input: 2, output: 10 },
                 'claude-sonnet-5-6': { input: 2, output: 10 },
@@ -7182,7 +7182,7 @@
             outputPrice: 0.5, // $/M output tokens
             modelPrices: {
                 'gpt-6-luna': { input: 0.1, output: 0.5 },
-                // Retain older model prices for historical usage records.
+                // Older models are kept, so requests that name them are still priced correctly.
                 'gpt-6-sol': { input: 2, output: 10 },
                 'gpt-6.1-sol': { input: 2, output: 10 },
                 'gpt-image-2': { input: 2.5, output: 15 },
@@ -7195,7 +7195,7 @@
             inputPrice: 1.5, // $/M input tokens (gemini-4-hydrogen)
             outputPrice: 7.5, // $/M output tokens (gemini-4-hydrogen)
             modelPrices: {
-                // Retain older model prices for historical usage records.
+                // Older models are kept, so requests that name them are still priced correctly.
                 'gemini-3.5-flash': { input: 0.15, output: 0.6 },
                 'gemini-4-hydrogen': { input: 1.5, output: 7.5 },
                 'gemini-4-neon': { input: 3, output: 15 },
