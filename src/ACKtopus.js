@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.391
+// @version      1.392
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -7375,7 +7375,7 @@ ${BITCOIN_CORE_COMMIT_MESSAGE_RULES}`,
 Internal generation rule: answer with the ready-to-paste target-agent prompt itself. Keep generation-only checks out of the prompt you output, including checks about whether the text is a prompt.
 
 # Goal
-Produce a local reproducer prompt whose only target artifact is useful independent PR-review evidence from a local rediscovery attempt. The target agent should start from a clean no-peek base tree, usually latest master or the PR parent/base when the user asks for that exact baseline, understand the high-level problem, reproduce the full change independently, commit the result locally in a reviewable shape, then add excessive test and test-fix commits on top until the branch is already ridiculously well tested, and stop before seeing any submitted implementation or submitted PR implementation.
+Produce a local reproducer prompt whose only target artifact is useful independent PR-review evidence from a local rediscovery attempt. The target agent should start from a clean no-peek base tree, usually latest master or the PR parent/base when the user asks for that exact baseline, understand the high-level problem, reproduce the full change independently, commit the result locally in a reviewable shape, then add excessive test and test-fix commits on top until the branch is already ridiculously well tested, and stop before seeing the submitted PR implementation.
 
 # Success criteria
 - The generated prompt is context-specific to the supplied PR, not a generic meta-prompt.
@@ -58524,7 +58524,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         ackAssert(prompt.includes('PR parent/base'), 'allows exact PR parent/base when requested');
         ackAssert(prompt.includes('record the exact base branch/commit used'), 'requires recording chosen base');
         ackAssert(prompt.includes('submitted PR implementation'), 'guards submitted implementation');
-        ackAssert(prompt.includes('stop before seeing any submitted implementation'), 'stops before PR comparison');
+        ackAssert(prompt.includes('stop before seeing the submitted PR implementation'), 'stops before PR comparison');
         ackAssert(prompt.includes('separate comparison/suggestion prompt'), 'points to separate follow-up prompt');
         ackAssert(prompt.includes('Commit-By-Commit Target Jobs'), 'asks for commit-by-commit reproduction jobs');
         ackAssert(prompt.includes('intended local commit count'), 'asks for explicit local commit count');
