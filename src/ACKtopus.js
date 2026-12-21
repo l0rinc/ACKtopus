@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.344
+// @version      1.345
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -18824,7 +18824,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (textContent.includes('untrusted comment: signature from minisign')) {
                 summary.dataset.ackPgpChecked = 'true';
                 // Extract trusted comment line for display
-                const trustedMatch = textContent.match(/trusted comment:\s*(.+)/);
+                const trustedMatch = textContent.match(/(?:^|\n)\s*trusted comment:\s*(.+)/);
                 const result = { status: 'minisign', reason: trustedMatch ? trustedMatch[1].trim() : '' };
                 applyPGPBadge(summary, result);
 
@@ -55010,6 +55010,20 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(fn.includes('applyPGPBadge(summary, result)'), 'shows the key badge through applyPGPBadge');
         ackAssert(fn.includes('trusted comment:'), 'extracts trusted comment');
         ackAssert(fn.includes("status: 'minisign'"), 'sets minisign status');
+    });
+
+    ackTest('minisign badge shows the trusted comment, not the untrusted one', () => {
+        const origApply = applyPGPBadge;
+        const host = document.createElement('div');
+        host.innerHTML = '<details><summary>Signature</summary><pre>untrusted comment: signature from minisign secret key\n' +
+            'RUQabc=\ntrusted comment: timestamp:1700000000\nsig=</pre></details>';
+        let badge = null;
+        try {
+            applyPGPBadge = (_, result) => { badge = result; };
+            verifyPGPSignatures(host);
+            ackEq(badge?.status, 'minisign');
+            ackEq(badge?.reason, 'timestamp:1700000000', 'reads the line that is really trusted');
+        } finally { applyPGPBadge = origApply; }
     });
 
     ackTest('applyPGPBadge handles minisign status', () => {
