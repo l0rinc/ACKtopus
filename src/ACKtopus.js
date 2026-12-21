@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.339
+// @version      1.340
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -25431,15 +25431,15 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             !item.matches(':disabled') && !item.closest('[aria-disabled="true"], [inert]');
     }
 
-    function findVisibleEditTextarea(roots) {
+    function findVisibleEditTextarea(roots, accept = () => true) {
         const uniqueRoots = (roots || []).filter((root, idx, arr) => root && arr.indexOf(root) === idx);
         const directSelector =
             '.is-comment-editing textarea, form.js-comment-update textarea, ' +
             'form.js-issue-update textarea, [data-testid="edit-comment-form"] textarea, ' +
             'form[action*="/update"] textarea, textarea[name="issue[body]"], textarea[name="pull_request[body]"]';
         for (const root of uniqueRoots) {
-            const ta = root.querySelector?.(directSelector);
-            if (ta && isVisible(ta)) return ta;
+            const ta = [...(root.querySelectorAll?.(directSelector) || [])].find((el) => isVisible(el) && accept(el));
+            if (ta) return ta;
         }
 
         const looksLikeReactEditScope = (scope) => {
@@ -25455,7 +25455,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     'textarea[aria-label="Markdown value"], textarea[class*="prc-Textarea-TextArea-"]',
                 ) || [];
             for (const ta of textareas) {
-                if (!isVisible(ta)) continue;
+                if (!isVisible(ta) || !accept(ta)) continue;
                 const scopeCandidates = [
                     ta.closest('fieldset'),
                     ta.closest('[class*="ReviewThreadWrapper__"]'),
@@ -25473,10 +25473,15 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     function findOpenEditTextarea(container, extraRoots = []) {
         const roots = [container, ...extraRoots].filter((root, idx, arr) => root && arr.indexOf(root) === idx);
-        const ta = findVisibleEditTextarea(roots);
+        // Wide roots can also hold another comment's open editor.
+        const ownEditor = (el) => {
+            const owner = closestCommentContainer(el);
+            return !container || !owner || owner.contains(container) || !!container.contains?.(owner);
+        };
+        const ta = findVisibleEditTextarea(roots, ownEditor);
         if (ta) return ta;
         const active = document.activeElement;
-        if (active?.matches?.('textarea') && isVisible(active)) {
+        if (active?.matches?.('textarea') && isVisible(active) && ownEditor(active)) {
             const activeRoot = closestCommentContainer(active);
             if (roots.includes(activeRoot) || roots.some((root) => root.contains?.(active))) {
                 return active;
@@ -43349,6 +43354,21 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         } finally {
             parsePageContext = origParsePageContext;
         }
+    });
+
+    ackTest('findOpenEditTextarea ignores an editor open in another comment', () => {
+        const host = document.createElement('div');
+        const comment = (id) => `<div class="timeline-comment" id="${id}"><form class="js-comment-update">` +
+            '<textarea style="width:200px;height:60px"></textarea></form></div>';
+        host.innerHTML = comment('ack-first') + comment('ack-second');
+        document.body.appendChild(host);
+        try {
+            const [first, second] = host.children;
+            ackEq(findOpenEditTextarea(second, [host]), second.querySelector('textarea'), 'finds its own editor');
+            second.querySelector('form').remove();
+            ackEq(findOpenEditTextarea(second, [host]), null, 'the first comment\'s editor does not count');
+            ackEq(findOpenEditTextarea(first, [host]), first.querySelector('textarea'), 'the first comment keeps its editor');
+        } finally { host.remove(); }
     });
 
     ackTest('getEditFormRequest ignores comment links inside the comment text', () => {
