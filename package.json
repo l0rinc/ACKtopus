@@ -1,6 +1,6 @@
 {
   "name": "ACKtopus",
-  "version": "1.407.0",
+  "version": "1.408.0",
   "description": "",
   "scripts": {
     "check": "node --check src/ACKtopus.js",

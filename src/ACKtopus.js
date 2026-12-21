@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.407
+// @version      1.408
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -4661,7 +4661,7 @@
 
     function getMaintainerLogins(context = location.pathname) {
         const raw = GM_getValue('maintainer_logins', '');
-        // Settings prefills the Bitcoin Core defaults, so any Save stores them.
+        // Older versions stored the prefilled Bitcoin Core defaults on any Save.
         // They are not a choice of maintainers for other repositories.
         if (raw && raw.trim() !== DEFAULT_MAINTAINERS.join(', ')) {
             const set = new Set(
@@ -8948,23 +8948,19 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             fontSize: '13px',
         });
         saveBtn.addEventListener('click', () => {
+            const saveKey = (provider, value) => GM_setValue(providerKeyStorageKey(provider), value.trim());
+            const saveInstruction = (provider, key, value, instrDefault) =>
+                GM_setValue(`llm_instr_${provider}_${key}`, value.trim() === instrDefault.trim() ? '' : value);
+            // Edits made before switching providers. The open fields are newer, so they come last.
             for (const [key, value] of drafts) {
                 const [, keyProvider] = key.match(/^ack-key-(\w+)$/) || [];
                 const [, instrProvider, instrKey] = key.match(/^instr:(\w+):(\w+)$/) || [];
-                if (keyProvider && keyProvider !== active) {
-                    GM_setValue(providerKeyStorageKey(keyProvider), value.trim());
-                } else if (instrProvider && instrProvider !== active) {
-                    GM_setValue(`llm_instr_${instrProvider}_${instrKey}`,
-                        value.trim() === getDefaultInstruction(instrKey).trim() ? '' : value);
-                }
+                if (keyProvider) saveKey(keyProvider, value);
+                else if (instrProvider) saveInstruction(instrProvider, instrKey, value, getDefaultInstruction(instrKey));
             }
-            panel.querySelectorAll('input[data-provider]').forEach((el) => {
-                GM_setValue(providerKeyStorageKey(el.dataset.provider), el.value.trim());
-            });
-            panel.querySelectorAll('textarea[data-instr-key]').forEach((el) => {
-                const val = el.value.trim() === (el.dataset.instrDefault || '').trim() ? '' : el.value;
-                GM_setValue(`llm_instr_${active}_${el.dataset.instrKey}`, val);
-            });
+            panel.querySelectorAll('input[data-provider]').forEach((el) => saveKey(el.dataset.provider, el.value));
+            panel.querySelectorAll('textarea[data-instr-key]').forEach((el) =>
+                saveInstruction(active, el.dataset.instrKey, el.value, el.dataset.instrDefault || ''));
             panel.querySelectorAll('input[data-opt-key]').forEach((el) => {
                 GM_setValue(`llm_${el.dataset.optKey}`, el.checked);
             });
@@ -8982,7 +8978,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                 }
             }
             const maintEl = document.getElementById('ack-maintainer-logins');
-            if (maintEl) GM_setValue('maintainer_logins', maintEl.value);
+            // The field is prefilled with the defaults, which are not a choice for every repository.
+            if (maintEl) GM_setValue('maintainer_logins', maintEl.value.trim() === maintEl.placeholder ? '' : maintEl.value);
             const mirrorEl = document.getElementById('ack-repo-mirrors');
             if (mirrorEl) GM_setValue('repo_mirrors', mirrorEl.value);
             const previousJevKey = GM_getValue('jev_api_key', '').trim();
