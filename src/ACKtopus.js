@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.399
+// @version      1.400
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -13172,35 +13172,35 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
 
     // One line per visible comment, so a model can tell which [ref:N] it is.
-    function formatCommentReferenceIndex(pageIndex, limit = 200) {
-        return (pageIndex || [])
+    function formatCommentReferenceIndex(pageIndex) {
+        return pageIndex
             .map((item, idx) => {
-                if (item?.type !== 'comment') return '';
-                const place = item.file ? ` (${item.file}${item.line ? `:${item.line}` : ''})` : '';
+                if (item.type !== 'comment') return '';
+                const location = formatCommentLocation(item.file, item.line);
+                const place = location ? ` (${location})` : '';
                 return `[ref:${idx}] ${item.author}${place}: ${String(item.text || '').replace(/\s+/g, ' ').slice(0, 160)}`;
             })
             .filter(Boolean)
-            .slice(-limit)
+            .slice(-200)
             .join('\n');
     }
 
-    // The linkable items a reply cites, in a form that can be stored with it.
-    // A sparse array keeps the numbers; storage needs null for the gaps.
+    // The linkable items a reply cites, keyed by number, to store with it.
     function citedPageItems(text, pageIndex) {
-        const refs = [];
+        const refs = {};
         for (const [, idx] of String(text || '').matchAll(/\[ref:(\d+)\]/g)) {
             const item = pageIndex?.[idx];
             if (!item?.htmlUrl) continue;
             const { type, author, file, line, htmlUrl } = item;
             refs[idx] = { type, author, file, line, htmlUrl, text: String(item.text || '').slice(0, 80) };
         }
-        return refs.length ? Array.from(refs, (item) => item || null) : null;
+        return Object.keys(refs).length ? refs : null;
     }
 
     // Replace [ref:N] markers in rendered HTML with clickable navigation links.
     // Skips content inside <pre> and <code> blocks to avoid corrupting code.
     function linkifyRefs(html, pageIndex) {
-        if (!pageIndex?.length) return html;
+        if (!pageIndex) return html;
         // Split HTML into segments: code blocks (immutable) vs rest (mutable)
         const parts = html.split(/(<pre[\s>][\s\S]*?<\/pre>|<code[\s>][\s\S]*?<\/code>)/gi);
         return parts
@@ -13447,21 +13447,15 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
         // Conversation history for LLM calls
         let history = [];
-        // Page index: built once, reused for [ref:N] citations across messages
-        let chatPageIndex = null;
         // PR diff context for chat: fetched once per panel (can be large)
-        let chatDiffBlock = null;
         let chatDiffPromise = null;
         const chatThreadStorageKey = robotChatHistoryKeyForPage();
         let robotThreads = loadRobotChatThreads();
         let activeThreadId = '';
 
         async function getChatDiffBlock() {
-            if (chatDiffBlock !== null) return chatDiffBlock;
             if (chatDiffPromise) return chatDiffPromise;
             chatDiffPromise = (async () => {
-                // Compute into a local and only cache on completion, so concurrent callers
-                // await the shared promise instead of short-circuiting on a premature ''.
                 let result = '';
                 try {
                     let rawDiff = '';
@@ -13482,17 +13476,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     const max = 200000;
                     const diffText = clampLLMContext(rawDiff, max);
                     const truncated = rawDiff.length > max;
-                    const fence = codeFenceForText(diffText);
                     result =
                         `\n\n---\n\n${label} (${rawDiff.length} chars${truncated ? `, truncated to ~${max}` : ''}):\n` +
-                        `${fence}diff\n` +
-                        diffText +
-                        `\n${fence}`;
+                        fencedBlock(diffText, 'diff');
                 } catch (_) {
                 } finally {
                     // Keep only a loaded diff, so the next message can retry.
-                    if (result) chatDiffBlock = result;
-                    else chatDiffPromise = null;
+                    if (!result) chatDiffPromise = null;
                 }
                 return result;
             })();
@@ -13501,17 +13491,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
         // Delegated click handler for [ref:N] citation links
         messages.addEventListener('click', (e) => {
-            const link = e.target.closest('.ack-ref-link');
-            if (!link) return;
-            const idx = parseInt(link.dataset.ackRef, 10);
-            const item = link._ackItem || chatPageIndex?.[idx];
-            if (!item) {
-                // Stale index (chatPageIndex was rebuilt): let the browser follow the
-                // still-valid permalink href instead of leaving the link inert.
-                const href = link.getAttribute('href');
-                if (!href || href === '#') e.preventDefault();
-                return;
-            }
+            const item = e.target.closest('.ack-ref-link')?._ackItem;
+            if (!item) return;
             e.preventDefault();
             const targetUrl = robotNavigationUrlForItem(item);
             if (targetUrl && (e.shiftKey || e.metaKey || e.ctrlKey)) {
@@ -13659,7 +13640,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                             .map((m) => ({
                                 role: m.role,
                                 content: clampSavedRobotMessage(m.content, recipe),
-                                ...(Array.isArray(m.refs) ? { refs: m.refs } : {}),
+                                ...(m.refs ? { refs: m.refs } : {}),
                             }))
                             .slice(-40),
                     };
@@ -13848,7 +13829,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 if (item.role === 'user') {
                     addMessage('user', item.content);
                 } else {
-                    showAssistantAnswer(addMessage('assistant', ''), item.content, item.refs || []);
+                    showAssistantAnswer(addMessage('assistant', ''), item.content, item.refs);
                 }
             }
             messages.scrollTop = messages.scrollHeight;
@@ -13912,13 +13893,10 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
         function appendFindSearchMatch(list, item, match = {}) {
             if (list.childElementCount >= 120) return;
-            const idx = chatPageIndex.length;
-            chatPageIndex.push(item);
             const link = document.createElement('a');
             link.href = robotNavigationUrlForItem(item) || '#';
             link.className = 'ack-ref-link';
-            link.dataset.ackRef = String(idx);
-            link._ackItem = item; // survives chatPageIndex rebuilds on later messages
+            link._ackItem = item;
             link.title = item.htmlUrl
                 ? 'Open the exact comment permalink. Shift/Cmd/Ctrl-click opens it in a new tab.'
                 : 'Open comment';
@@ -13979,14 +13957,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
 
         function refreshRobotRefLinks() {
-            messages.querySelectorAll('.ack-ref-link[data-ack-ref]').forEach((link) => {
-                const item = link._ackItem || chatPageIndex?.[parseInt(link.dataset.ackRef, 10)];
-                const href = robotNavigationUrlForItem(item);
+            messages.querySelectorAll('.ack-ref-link').forEach((link) => {
+                const href = robotNavigationUrlForItem(link._ackItem);
                 if (href) link.href = href;
             });
         }
 
-        async function runFindSearch(query, assistantMsg, stopSpin, provider, threadId) {
+        async function runFindSearch(query, assistantMsg, stopSpin, provider, threadId, pageIndex) {
             const body = assistantMsg._ackBody || assistantMsg;
             body.innerHTML = '';
             assistantMsg.dataset.ackRawContent = '';
@@ -14022,7 +13999,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const pr = parsePageContext();
             const isIssue = isIssuePage();
             const viewerLogin = getCurrentGitHubLogin();
-            const seen = new Set(chatPageIndex.map(findSearchItemKey).filter(Boolean));
+            const seen = new Set(pageIndex.map(findSearchItemKey).filter(Boolean));
             const found = [];
             let failedBatches = 0;
             let persistedAssistantIndex = -1;
@@ -14095,10 +14072,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 }
             };
 
-            const visibleItems = chatPageIndex.filter((item) => item?.type === 'comment' || item?.type === 'code');
-            // Matches are appended to chatPageIndex, so count the comments first.
-            const visibleCommentCount = visibleItems.filter((item) => item.type === 'comment').length;
-            await readBatch(visibleItems, 'visible page content');
+            await readBatch(pageIndex, 'visible page content');
 
             let hiddenResult = { searched: 0, stopped: false };
             if (!cancelled && pr) {
@@ -14118,6 +14092,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 });
             }
             if (pr && !isIssue) {
+                const visibleCommentCount = pageIndex.filter((item) => item.type === 'comment').length;
                 const inferredCount = visibleCommentCount + (hiddenResult.searched || 0);
                 if (inferredCount >= HEAVY_PR_COMMENT_THRESHOLD) {
                     rememberPRCommentCount(pr, inferredCount, 'find-stream');
@@ -14125,11 +14100,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 }
             }
             stopBtn.remove();
-            status.textContent = cancelled || hiddenResult.stopped
-                ? `Stopped with ${found.length} result${found.length === 1 ? '' : 's'}.`
-                : failedBatches
-                    ? `Incomplete: found ${found.length} result${found.length === 1 ? '' : 's'}, but ${failedBatches} part(s) could not be read.`
-                    : `Done: found ${found.length} result${found.length === 1 ? '' : 's'}.`;
+            const results = `${found.length} result${found.length === 1 ? '' : 's'}`;
+            if (cancelled || hiddenResult.stopped) {
+                status.textContent = `Stopped with ${results}.`;
+            } else if (failedBatches) {
+                status.textContent = `Incomplete: found ${results}, but ${failedBatches} part(s) could not be read.`;
+            } else {
+                status.textContent = `Done: found ${results}.`;
+            }
             if (found.length === 0 && !failedBatches) {
                 const empty = document.createElement('div');
                 empty.textContent = 'No matching comments found.';
@@ -14247,9 +14225,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             }
             const exchangeHistory = [...history];
 
-            // Build/refresh page index (shared across regular chat and /find)
             const pageIndex = gatherPageIndex();
-            chatPageIndex = pageIndex;
             const prForChat = parsePR();
             if (prForChat && repoMirrorUrlForPath()) {
                 updatePRCommentCountState(prForChat)
@@ -14263,9 +14239,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
                 if (isQuiz) {
                     // Quiz mode: ask high-leverage questions (do NOT answer)
-                    const context = gatherChatContext(chatPageIndex);
+                    const context = gatherChatContext(pageIndex);
                     const diffBlock = await getChatDiffBlock();
-                    const citationInstructions = chatPageIndex.length
+                    const citationInstructions = pageIndex.length
                         ? `\n\nIMPORTANT: When a question is about a specific comment or code from the page, cite it using [ref:N] markers (e.g. [ref:3]) that match the "Visible review comments" reference numbers, so the user can navigate.`
                         : '';
                     const focus = text.replace(/^\/quiz\s*/i, '').trim();
@@ -14275,7 +14251,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     stopSpin();
                     finishAssistantAnswer(assistantMsg, result.trim(), exchangeThreadId, pageIndex);
                 } else if (isNavQuery) {
-                    await runFindSearch(text, assistantMsg, stopSpin, provider, exchangeThreadId);
+                    await runFindSearch(text, assistantMsg, stopSpin, provider, exchangeThreadId, pageIndex);
                 } else if (recipeCfg?.fullPRContext) {
                     const prForRecipe = parsePR();
                     if (!prForRecipe) throw new Error('this recipe is only available on pull request pages');
@@ -14408,9 +14384,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     if (generatedPrompt) setAssistantPromptDetails(assistantMsg, recipeCfg.promptDetailsTitle, generatedPrompt);
                 } else {
                     // Regular chat mode - with [ref:N] citation support
-                    const context = gatherChatContext(chatPageIndex);
+                    const context = gatherChatContext(pageIndex);
                     const diffBlock = await getChatDiffBlock();
-                    const citationInstructions = chatPageIndex.length
+                    const citationInstructions = pageIndex.length
                         ? `\n\nWhen an answer references specific comments or code from the page, cite the source using [ref:N] markers (e.g. [ref:3]) matching the "Visible review comments" section. Use multiple markers when synthesizing sources. In paste-ready drafts, use only GitHub links from the supplied context that help the recipient.`
                         : '';
                     const extra = getLLMConfig().instructions.chat || DEFAULT_INSTRUCTIONS.chat;
@@ -14466,8 +14442,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             renderRobotThreadMessages();
         };
         window.addEventListener(ROBOT_CHAT_HISTORY_CLEARED_EVENT, onRobotHistoryCleared);
-        chatPageIndex = gatherPageIndex();
-        activeThreadId = robotThreads[0]?.id || createRobotThread().id;
+        activeThreadId =robotThreads[0]?.id || createRobotThread().id;
         renderRobotThreadList();
         renderRobotThreadMessages();
 
@@ -53384,7 +53359,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const fn = sourceSection(_ackSource, 'function buildChatPanel', 'function addPromptDetails');
         ackAssert(!fn.includes('Search all comments, including hidden'), 'no opt-in checkbox');
         ackAssert(!fn.includes("GM_getValue('chat_search_all_comments'"), 'no checkbox state');
-        ackAssert(fn.includes("readBatch(visibleItems, 'visible page content')"), 'reads visible content first');
+        ackAssert(fn.includes("readBatch(pageIndex, 'visible page content')"),'reads visible content first');
         ackAssert(fn.includes('if (!cancelled && pr)'), 'fetches API comments on PR pages without DOM hidden gating');
         ackAssert(fn.includes('Fetching all PR comments through GitHub API'), 'shows API search status');
         ackAssert(fn.includes('streamAllPRCommentItems(pr'), 'fetches hidden comment items');
@@ -53617,7 +53592,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const item = (n) => ({ type: 'comment', author: `user${n}`, text: `text ${n}`, el: document.body,
             htmlUrl: `https://github.com/o/r/pull/1#issuecomment-${n}` });
         const refs = JSON.parse(JSON.stringify(citedPageItems('See [ref:2] and [ref:9].', [item(0), item(1), item(2)])));
-        ackEq(refs.length, 3, 'keeps the original number');
+        ackDeepEq(Object.keys(refs), ['2'], 'keeps the original number');
         const html = linkifyRefs('See [ref:2] and [ref:1].', refs);
         ackAssert(html.includes('#issuecomment-2') && html.includes('[ref:1]'), 'links only what the reply cited');
         ackEq(citedPageItems('No citation', [item(0)]), null, 'stores nothing without citations');
@@ -53665,7 +53640,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         );
         ackAssert(panelFn.includes('.ack-ref-link'), 'delegates on ack-ref-link class');
         ackAssert(panelFn.includes('scrollToAndHighlight'), 'calls scrollToAndHighlight');
-        ackAssert(panelFn.includes('chatPageIndex'), 'looks up item from chatPageIndex');
+        ackAssert(panelFn.includes("closest('.ack-ref-link')?._ackItem"), 'opens the item bound to the link');
         ackAssert(panelFn.includes("resize: 'vertical'"), 'chat panel is vertically resizable');
         ackAssert(panelFn.includes("closeBtn.textContent = '✕'"), 'chat panel has a close button');
         ackAssert(
