@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.346
+// @version      1.347
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -18878,14 +18878,31 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 if (result.status !== 'error') {
                     pgpResultCache.set(cleartext, result);
                 } else {
-                    delete summary.dataset.ackPgpChecked;
-                    const lazyHost = details.closest('[data-ack-lazy-queued]');
-                    if (lazyHost) delete lazyHost.dataset.ackLazyQueued;
+                    schedulePGPRetry(details, summary);
                 }
                 applyPGPBadge(summary, result);
                 rememberPGPComment(details, result, signatureText);
             });
         }
+    }
+
+    // Observe the comment again after a pause, so a temporary key server error
+    // recovers while the page stays open.
+    const PGP_RETRY_DELAY_MS = 5 * 60 * 1000;
+    const PGP_MAX_RETRIES = 3;
+    const pgpRetryCounts = new WeakMap();
+
+    function schedulePGPRetry(details, summary) {
+        const retries = pgpRetryCounts.get(details) || 0;
+        if (retries >= PGP_MAX_RETRIES) return;
+        pgpRetryCounts.set(details, retries + 1);
+        ackSetTimeout(() => {
+            delete summary.dataset.ackPgpChecked;
+            const lazyHost = details.closest('[data-ack-lazy-queued]');
+            if (!lazyHost) return;
+            lazyCommentQueued.delete(lazyHost);
+            lazyCommentObserver.observe(lazyHost);
+        }, PGP_RETRY_DELAY_MS);
     }
 
     // The signature <summary> carries one badge span; reuse it across status updates.
