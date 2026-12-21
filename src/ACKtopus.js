@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.354
+// @version      1.355
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -5451,6 +5451,7 @@
     // exact head and update timestamp for every row, so persisted counts are
     // reused only for that exact row revision.
     const PULL_REQUEST_SIZE_CACHE_TTL_MS = 30 * 60 * 1000;
+    const PULL_REQUEST_SIZE_CACHE_LIMIT = 300;
     const PULL_REQUEST_SIZE_FETCH_CONCURRENCY = 4;
     const pullRequestSizeQueue = [];
     const pendingPullRequestSizes = new Map();
@@ -5518,11 +5519,19 @@
         const stats = normalizePullRequestSize(value);
         if (!key || !stats || actualRevision !== expectedRevision) return null;
         const identity = pullRequestSizeIdentity(pr);
-        const index = GM_getValue(PULL_REQUEST_SIZE_CACHE_INDEX_KEY, {});
-        const previousKey = index && typeof index === 'object' ? index[identity] : '';
+        const stored = GM_getValue(PULL_REQUEST_SIZE_CACHE_INDEX_KEY, {});
+        const index = stored && typeof stored === 'object' ? { ...stored } : {};
+        const previousKey = index[identity];
         if (previousKey && previousKey !== key) GM_deleteValue(previousKey);
+        // Move the entry to the end, then drop the oldest ones.
+        delete index[identity];
+        index[identity] = key;
+        for (const old of Object.keys(index).slice(0, -PULL_REQUEST_SIZE_CACHE_LIMIT)) {
+            GM_deleteValue(index[old]);
+            delete index[old];
+        }
         GM_setValue(key, { ...stats, ts: now });
-        GM_setValue(PULL_REQUEST_SIZE_CACHE_INDEX_KEY, { ...(index || {}), [identity]: key });
+        GM_setValue(PULL_REQUEST_SIZE_CACHE_INDEX_KEY, index);
         return stats;
     }
 
