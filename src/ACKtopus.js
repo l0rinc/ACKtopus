@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.406
+// @version      1.407
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -29041,8 +29041,14 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         return typeof value === 'object' ? JSON.stringify(value) : String(value);
     }
 
+    // One commit's review aid with text fields. Older cache entries are plain strings.
+    function normalizeReviewAid(aid) {
+        const fields = typeof aid === 'string' ? { summary: aid } : aid || {};
+        return Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, llmFieldText(value)]));
+    }
+
     function buildLightbulbPanel(rawData, provMeta, symbolIndex) {
-        const data = Object.fromEntries(Object.entries(rawData).map(([key, value]) => [key, llmFieldText(value)]));
+        const data = normalizeReviewAid(rawData);
         const panel = document.createElement('div');
         panel.className = 'ack-commit-explain-panel';
         Object.assign(panel.style, {
@@ -30712,7 +30718,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     return;
                 }
 
-                let data = findCommitEntryBySha(explanations, sha);
+                const data = findCommitEntryBySha(explanations, sha);
 
                 if (!data) {
                     btn.textContent = '❓';
@@ -30720,22 +30726,6 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                         btn.textContent = origText;
                     }, 2000);
                     return;
-                }
-
-                // Backward compat: if data is a plain string, wrap it
-                if (typeof data === 'string') {
-                    data = {
-                        summary: data,
-                        context: '',
-                        files_overview: '',
-                        why_care: '',
-                        pseudocode: '',
-                        verify_repro: '',
-                        performance_simplifications: '',
-                        concerns: '',
-                        message_check: '',
-                        depends: '',
-                    };
                 }
 
                 const provMeta = PROVIDER_META[provider];
@@ -30767,7 +30757,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                             background: isCurrent ? '#1f2937' : 'transparent',
                             borderLeft: isCurrent ? '2px solid #58a6ff' : '2px solid transparent',
                         });
-                        const summary = typeof cData === 'string' ? cData : cData.summary || '';
+                        const summary = normalizeReviewAid(cData).summary || '';
                         const commitUrl = `/${pr.owner}/${pr.repo}/pull/${pr.pr}/commits/${cSha}`;
                         item.innerHTML = `<a href="${safeHref(commitUrl)}" style="color:#58a6ff;text-decoration:none;font-family:monospace">${escapeHTML(cSha)}</a> ${expandTooltipMarkers(renderMarkdown(summary))}`;
                         list.appendChild(item);
@@ -58963,6 +58953,9 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         for (const text of ['First', 'Second', 'a = 1', 'b = 2', '3']) {
             ackAssert(panel.textContent.includes(text), `shows ${text}`);
         }
+        ackAssert(buildLightbulbPanel('Only text', { icon: '', color: '', label: '' }).textContent.includes('Only text'),
+            'shows an older plain string entry');
+        ackDeepEq([normalizeReviewAid(['a', 'b']).summary, normalizeReviewAid(null)], [undefined, {}], 'survives odd shapes');
     });
 
     ackTest('buildLightbulbPanel skips trivial sections', () => {
@@ -59909,7 +59902,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         ackAssert(fn.includes('fetchBatchCommitReviewAids'), 'fills cache through shared batch helper');
         ackAssert(fn.includes('if (!explanations) {'), 'bails out cleanly if batch helper returns nothing');
         ackAssert(fn.includes('buildLightbulbPanel'), 'renders structured panel');
-        ackAssert(fn.includes("typeof data === 'string'"), 'backward compat for plain string cache');
+        ackAssert(fn.includes('normalizeReviewAid(cData).summary'), 'the overview accepts the same shapes as the panel');
     });
 
     ackTest('parseLLMJsonObject keeps code fences inside strings', () => {
