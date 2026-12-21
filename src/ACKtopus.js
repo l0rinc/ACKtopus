@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.385
+// @version      1.386
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -16690,13 +16690,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     function buildReadOnlyProofreadContext({
         title = '',
+        titleLabel = 'PR TITLE',
         description = '',
         commitMessages = '',
         diff = '',
         diffLabel = 'FULL PR PATCH',
     } = {}) {
         const parts = [];
-        if (title) parts.push(wrapLimitedPromptBlock('PR TITLE', title, 1000));
+        if (title) parts.push(wrapLimitedPromptBlock(titleLabel, title, 1000));
         if (description) parts.push(wrapLimitedPromptBlock('PR DESCRIPTION', description, 12000));
         if (commitMessages) parts.push(wrapLimitedPromptBlock('ALL COMMIT MESSAGES', commitMessages, 80000));
         if (diff) parts.push(wrapLimitedPromptBlock(diffLabel, diff, 180000));
@@ -16718,23 +16719,30 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const origTitle = btn?.title || '';
         const stopSpin = btn ? startSpin(btn) : null;
         try {
-            const pr = parsePR();
+            const isIssue = isIssuePage();
+            const subject = isIssue ? 'issue' : 'PR';
+            const pr = parsePageContext();
             const ctx = await fetchPRContext(pr);
             const original = String(ctx.description || extractVisiblePRDescription(container) || '').trimEnd();
             if (!original) {
                 if (stopSpin) stopSpin('∅');
                 return;
             }
-            const commitMessages = await fetchFullCommitMessagesForProofread(pr, ctx.commitMessages);
+            const commitMessages = isIssue ? '' : await fetchFullCommitMessagesForProofread(pr, ctx.commitMessages);
             const extra = getProofreadInstructions(getLLMConfig().instructions.proofread);
             const context = buildReadOnlyProofreadContext({
                 title: ctx.title || getPRTitleText(),
+                titleLabel: isIssue ? 'ISSUE TITLE' : 'PR TITLE',
                 commitMessages,
                 diff: ctx.diff,
             });
-            const system = `You are proofreading another author's GitHub PR description for ${getReviewProjectName()} in read-only mode. ${extra}\n\n${getReviewPRDescriptionRules()}\n\nRULES:\n- Return only the corrected PR description. No preamble, no explanation, no markdown fence.\n- Make the smallest useful edits so the description matches the actual change.\n- Use the PR patch and all commit messages to fix objective inaccuracies, outdated names, stale file paths, wrong behavior claims, and duplicated points.\n- Prefer simple, plain language. Do not add jargon or more formal wording.\n- Do not invent new sections, review advice, risk lists, tests, or claims not supported by the patch.\n- Preserve markdown structure unless a small wording or heading change is needed for clarity.\n- If the description is already accurate and clear, return it unchanged.`;
+            const descriptionRules = isIssue ? '' : `${getReviewPRDescriptionRules()}\n\n`;
+            const groundingRules = isIssue
+                ? '- Make the smallest useful edits. Keep reported facts, versions, commands, and logs unchanged.'
+                : '- Make the smallest useful edits so the description matches the actual change.\n- Use the PR patch and all commit messages to fix objective inaccuracies, outdated names, stale file paths, wrong behavior claims, and duplicated points.';
+            const system = `You are proofreading another author's GitHub ${subject} description for ${getReviewProjectName()} in read-only mode. ${extra}\n\n${descriptionRules}RULES:\n- Return only the corrected ${subject} description. No preamble, no explanation, no markdown fence.\n${groundingRules}\n- Prefer simple, plain language. Do not add jargon or more formal wording.\n- Do not invent new sections, review advice, risk lists, tests, or claims not supported by the ${isIssue ? 'original text' : 'patch'}.\n- Preserve markdown structure unless a small wording or heading change is needed for clarity.\n- If the description is already accurate and clear, return it unchanged.`;
             const user = [
-                wrapPromptBlock('ORIGINAL PR DESCRIPTION', original),
+                wrapPromptBlock(`ORIGINAL ${isIssue ? 'ISSUE' : 'PR'} DESCRIPTION`, original),
                 context ? `Read-only grounding context:\n\n${context}` : '',
             ]
                 .filter(Boolean)
@@ -16743,14 +16751,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const corrected = cleanPlainProofreadResult(raw);
             if (stopSpin) stopSpin('✅');
             await showDiffDialog(original, corrected, {
-                title: 'PR description proofread (read-only)',
+                title: `${isIssue ? 'Issue' : 'PR'} description proofread (read-only)`,
                 readOnly: true,
             });
         } catch (e) {
             try {
                 if (stopSpin) stopSpin('❌');
             } catch (_) {}
-            console.error('ACKtopus: read-only PR description proofread failed:', e?.message || e);
+            console.error('ACKtopus: read-only description proofread failed:', e?.message || e);
         } finally {
             if (btn) {
                 setTimeout(() => {
