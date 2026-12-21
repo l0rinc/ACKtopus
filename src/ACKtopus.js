@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.416
+// @version      1.417
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -13433,46 +13433,38 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
         // Conversation history for LLM calls
         let history = [];
-        // PR diff context for chat: fetched once per panel (can be large)
-        let chatDiffPromise = null;
         const chatThreadStorageKey = robotChatHistoryKeyForPage();
         let robotThreads = loadRobotChatThreads();
         let activeThreadId = '';
 
         async function getChatDiffBlock() {
-            if (chatDiffPromise) return chatDiffPromise;
-            chatDiffPromise = (async () => {
-                let result = '';
-                try {
-                    let rawDiff = '';
-                    let label = 'PR diff';
-                    if (isPRPage()) {
-                        const pr = parsePageContext();
-                        if (!pr) return result;
-                        const ctx = await fetchPRContext(pr);
-                        rawDiff = ctx?.diff || '';
-                    } else {
-                        const commitRepo = currentCommitRepoContext();
-                        const sha = pathCommitSha();
-                        if (!commitRepo || !sha) return result;
-                        rawDiff = await fetchCommitPatch(commitRepo, sha);
-                        label = `Commit diff (${sha.slice(0, 8)})`;
-                    }
-                    if (!rawDiff) return result;
-                    const max = 200000;
-                    const diffText = clampLLMContext(rawDiff, max);
-                    const truncated = rawDiff.length > max;
-                    result =
-                        `\n\n---\n\n${label} (${rawDiff.length} chars${truncated ? `, truncated to ~${max}` : ''}):\n` +
-                        fencedBlock(diffText, 'diff');
-                } catch (_) {
-                } finally {
-                    // Keep only a loaded diff, so the next message can retry.
-                    if (!result) chatDiffPromise = null;
-                }
-                return result;
-            })();
-            return chatDiffPromise;
+            const route = getAckLifetimeKey();
+            const ensureOpen = () => {
+                if (!panel.isConnected || route !== getAckLifetimeKey()) throw new Error('Chat closed or page changed while loading the diff');
+            };
+            const pr = parsePR();
+            let rawDiff = '';
+            let label = 'PR diff';
+            if (pr) {
+                // A push can change either revision while the discussion stays open.
+                // Only the small PR response needs revalidation for an already cached pair.
+                const info = await gmFetch(`https://api.github.com/repos/${pr.owner}/${pr.repo}/pulls/${pr.pr}`,
+                    { freshForMs: 0 }).catch(() => null);
+                ensureOpen();
+                rawDiff = await fetchPatch(pr, { expectedHead: info?.head?.sha, baseSha: info?.base?.sha }).catch(() => '');
+            } else {
+                const commitRepo = currentCommitRepoContext();
+                const sha = pathCommitSha();
+                if (!commitRepo || !sha) return '';
+                rawDiff = await fetchCommitPatch(commitRepo, sha).catch(() => '');
+                label = `Commit diff (${sha.slice(0, 8)})`;
+            }
+            ensureOpen();
+            if (!rawDiff) return '';
+            const max = 200000;
+            const length = rawDiff.length;
+            return `\n\n---\n\n${label} (${length} chars${length > max ? `, truncated to ~${max}` : ''}):\n` +
+                fencedBlock(clampLLMContext(rawDiff, max), 'diff');
         }
 
         // Delegated click handler for [ref:N] citation links
@@ -53503,7 +53495,8 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
 
     ackTest('chat sends focused reply guidance and keeps replies with their discussion', async () => {
         const previousCall = callLLM;
-        const previousContext = fetchPRContext;
+        const previousFetch = gmFetch;
+        const previousPatch = fetchPatch;
         const previousIndex = gatherPageIndex;
         const previousChatContext = gatherChatContext;
         let panel;
@@ -53516,7 +53509,8 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             GM_setValue('llm_claude_key', 'test-key');
             GM_setValue('llm_instr_claude_chat', 'Prefer familiar Bitcoin Core terminology.');
             GM_setValue('repo_mirrors', '');
-            fetchPRContext = async () => ({ diff: '' });
+            gmFetch = async () => ({});
+            fetchPatch = async () => '';
             gatherPageIndex = () => [];
             gatherChatContext = () => '';
             callLLM = (_provider, system) => new Promise((resolve) => {
@@ -53543,10 +53537,71 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             ackAssert(sentSystem.includes('Prefer familiar Bitcoin Core terminology.'), 'retains custom chat instructions');
         } finally {
             callLLM = previousCall;
-            fetchPRContext = previousContext;
+            gmFetch = previousFetch;
+            fetchPatch = previousPatch;
             gatherPageIndex = previousIndex;
             gatherChatContext = previousChatContext;
             panel?.querySelector('button[title="Close robot panel"]')?.click();
+        }
+    });
+
+    ackTest('chat and quiz follow live revisions without downloading unchanged patches again', async () => {
+        const original = { gmFetch, fetchGithubDiffOrPatchText, callLLM, gatherPageIndex, gatherChatContext };
+        const previousUrl = location.href;
+        let panel;
+        const requests = [];
+        const systems = [];
+        let head = 'a'.repeat(40);
+        let base = 'b'.repeat(40);
+        try {
+            history.replaceState(null, '', '/octo/demo/pull/980125');
+            GM_setValue('activeProvider', 'claude');
+            GM_setValue('llm_claude_key', 'test-key');
+            GM_setValue('repo_mirrors', '');
+            _prPatchCache.clear();
+            gatherPageIndex = () => [];
+            gatherChatContext = () => '';
+            gmFetch = async (url, opts) => {
+                requests.push(url.endsWith('/pulls/980125') ? opts?.freshForMs : url);
+                return url.includes('/commits?') ? [] : { head: { sha: head }, base: { sha: base } };
+            };
+            let patches = 0;
+            fetchGithubDiffOrPatchText = async () => {
+                patches++;
+                return `From ${head} Mon Sep 17 00:00:00 2001\n+revision-${base[0]}-${head[0]}`;
+            };
+            callLLM = async (_provider, system) => { systems.push(system); return 'Answer'; };
+            panel = buildChatPanel();
+            document.body.appendChild(panel);
+            const input = panel.querySelector('textarea');
+            const send = async (text) => {
+                input.value = text;
+                input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+                await new Promise((resolve) => setTimeout(resolve, 0));
+            };
+            await send('Review this');
+            await send('Explain the same change');
+            head = 'c'.repeat(40);
+            await send('/quiz');
+            base = 'd'.repeat(40);
+            await send('Review the updated base');
+            ackDeepEq(systems.map((system) => system.match(/revision-.-./)?.[0]),
+                ['revision-b-a', 'revision-b-a', 'revision-b-c', 'revision-d-c'], 'one open panel tracks head and base changes');
+            ackEq(patches, 3, 'the unchanged pair reuses its exact patch');
+            ackDeepEq(requests, [0, 0, 0, 0], 'revalidates the PR without downloading commit lists');
+            gmFetch = async () => { throw new Error('API limit'); };
+            head = 'e'.repeat(40);
+            await send('Review the latest patch');
+            ackAssert(systems[4]?.includes('revision-d-e'), 'falls back to the revalidated web patch when metadata is unavailable');
+            const pending = send('Never send this after closing');
+            panel.querySelector('button[title="Close robot panel"]').click();
+            await pending;
+            ackEq(systems.length, 5, 'closing during lookup cancels the pending model call');
+        } finally {
+            ({ gmFetch, fetchGithubDiffOrPatchText, callLLM, gatherPageIndex, gatherChatContext } = original);
+            if (panel?.isConnected) panel.querySelector('button[title="Close robot panel"]').click();
+            _prPatchCache.clear();
+            history.replaceState(null, '', previousUrl);
         }
     });
 
