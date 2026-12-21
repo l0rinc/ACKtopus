@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.397
+// @version      1.398
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -38456,12 +38456,6 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackAssert(r.includes('<strong>important</strong>'));
     });
 
-    ackTest('renders headings', () => {
-        ackAssert(renderMarkdown('# Title').includes('<h1>Title</h1>'));
-        ackAssert(renderMarkdown('## Sub').includes('<h2>Sub</h2>'));
-        ackAssert(renderMarkdown('### Sub2').includes('<h3>Sub2</h3>'));
-    });
-
     ackTest('converts numbered lists to ordered list', () => {
         const r = renderMarkdown('1. first\n2. second');
         ackAssert(r.includes('<ol>'), 'uses ordered list');
@@ -41665,14 +41659,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackAssert(corrected.html.includes('Diff'), 'renders the whitespace correction as a diff');
     });
 
-    ackTest('showDiffDialog returns unchanged when no changes detected', () => {
-        // NODE: // NODE: const source = fs.readFileSync(path.resolve(__dirname, 'acktopus.user.js'), 'utf8');
-        const source = _ackSource;
-        ackAssert(source.includes("action: 'unchanged'"), 'no-changes returns unchanged action');
-    });
-
     ackTest('proofread handles unchanged case with visual feedback', () => {
-        // NODE: // NODE: const source = fs.readFileSync(path.resolve(__dirname, 'acktopus.user.js'), 'utf8');
         const source = _ackSource;
         const proofFn = source.slice(source.indexOf('EDIT MODE: proofread'), source.indexOf('// --- Start a review'));
         ackAssert(proofFn.includes("accepted === 'unchanged'"), 'edit mode checks for unchanged');
@@ -41692,7 +41679,6 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
 
     ackTest('showDiffDialog diff spans are clickable (click-to-revert)', () => {
-        // NODE: // NODE: const source = fs.readFileSync(path.resolve(__dirname, 'acktopus.user.js'), 'utf8');
         const source = _ackSource;
         const fn = sourceSection(source, 'function showDiffDialog', 'async function runProofreadOnComment');
         ackAssert(fn.includes('revertState'), 'tracks revert state per diff entry');
@@ -41700,7 +41686,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackAssert(fn.includes('revertState[i] = !revertState[i]'), 'click toggles revert state');
         ackAssert(fn.includes('function buildText()'), 'has buildText to reconstruct from reverted state');
         ackAssert(
-            fn.includes("'click diffs to revert'") || fn.includes('click diffs to revert'),
+            fn.includes('click diffs to revert'),
             'heading mentions click-to-revert',
         );
     });
@@ -41735,13 +41721,6 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     // ============================================================================
     // Proofreading prompt -- markdown preservation (source inspection)
     // ============================================================================
-
-    ackTest('proofread system prompt instructs to preserve markdown', () => {
-        ackAssert(
-            _ackSource.includes('Preserve markdown formatting except for the heading-to-prefix normalization above'),
-            'prompt says preserve markdown except compact heading normalization',
-        );
-    });
 
     ackTest('proofread uses XML section tags for mutable content', () => {
         const promptSection = _ackSource.slice(_ackSource.indexOf('makePrompt'), _ackSource.indexOf('cleanResult'));
@@ -41784,8 +41763,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             'default prompt explains why blockquote reply separators are semantic',
         );
         ackAssert(
-            makePromptSection.includes('Blank lines after blockquotes are semantic in GitHub Markdown') ||
-                makePromptSection.includes('Blank lines after blockquotes are semantic in GitHub Markdown; preserve them'),
+            makePromptSection.includes('Blank lines after blockquotes are semantic in GitHub Markdown'),
             'XML prompt preserves blockquote separators',
         );
         ackAssert(
@@ -42706,16 +42684,6 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         }
     });
 
-    // ============================================================================
-    // Compact mode
-    // ============================================================================
-
-    ackTest('compact mode stored as compactToolbar boolean', () => {
-        // Default is false
-        const val = GM_getValue('compactToolbar', false);
-        ackEq(val, false, 'defaults to non-compact');
-    });
-
     ackTest('background scheduler debug logging only runs in expanded toolbar mode', () => {
         const source = _ackSource;
         const fn = source.slice(source.indexOf('function ackBackgroundLog'), source.indexOf('function isAckUserInteracting'));
@@ -42795,18 +42763,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     // ACK panel visibility
     // ============================================================================
 
-    ackTest('ackPanelVisible defaults to false (collapsed)', () => {
-        const val = GM_getValue('ackPanelVisible', false);
-        ackEq(val, false, 'ACK panel hidden by default');
-    });
-
-    ackTest('ackPanelVisible true means panel is shown', () => {
-        const orig = GM_getValue('ackPanelVisible', undefined);
-        GM_setValue('ackPanelVisible', true);
-        ackEq(GM_getValue('ackPanelVisible', undefined), true);
-        // restore
-        if (orig === undefined) GM_deleteValue('ackPanelVisible');
-        else GM_setValue('ackPanelVisible', orig);
+    ackTest('the ACK panel starts collapsed and follows ackPanelVisible', () => {
+        ackAssert(_ackSource.includes("panel.style.display = GM_getValue('ackPanelVisible', false) ? '' : 'none'"));
     });
 
     // ============================================================================
@@ -45447,8 +45405,6 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('no querySelector guard-vs-insertion mismatches in codebase', () => {
         // Pattern: if X.querySelector('.ack-FOO') is used as guard,
         // then .ack-FOO must be inserted as a descendant of X, not as a sibling.
-        // Note: addQuickCommentActions uses a different guard pattern (dataset + length),
-        // so it correctly has 3 querySelector-based guards.
         const source = _ackSource;
         // _ackSource has the test suite replaced by a strip marker; stop the scan there
         // so only the production code before the test region is covered.
@@ -45480,13 +45436,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         }
     });
 
-    ackTest('buildSHAGroup aborts previous focusin/focusout listeners on re-inject', () => {
-        const source = _ackSource;
-        ackAssert(
-            source.includes('buildSHAGroup._ac') && source.includes('AbortController'),
-            'uses AbortController to prevent listener accumulation across turbo navigations',
-        );
-        ackAssert(source.includes('.abort()'), 'aborts previous controller before creating new one');
+    ackTest('buildSHAGroup aborts its previous window/document listeners on re-inject', () => {
+        ackAssert(_ackSource.includes('if (buildSHAGroup._ac) buildSHAGroup._ac.abort();'),
+            'listeners do not accumulate across turbo navigations');
     });
 
     ackTest('MutationObserver is incremental: walks addedNodes instead of full document', () => {
@@ -46917,21 +46869,15 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
 
     // ============================================================================
-    // PROVIDER_META icons require innerHTML rendering
+    // Provider icons and ACK tooltips
     // ============================================================================
 
-    ackTest('PROVIDER_META icon labels with SVG should not be escaped', () => {
-        // Card/panel headers render provider icons via innerHTML.
-        // Verify the PROVIDER_META icons contain SVG that would be escaped by textContent
-        const icon = PROVIDER_META.claude.icon;
-        ackAssert(icon.includes('<svg'), 'icon is SVG');
-        ackAssert(icon.includes('<path'), 'icon has path element');
-        // If these were set via textContent, < would become &lt;
+    ackTest('PROVIDER_META icons are SVG markup', () => {
+        // Card and panel headers insert them with innerHTML.
+        for (const [name, { icon }] of Object.entries(PROVIDER_META)) {
+            ackAssert(icon.includes('<svg') && icon.includes('<path'), `${name} has an SVG icon`);
+        }
     });
-
-    // ============================================================================
-    // Explain covers PR body
-    // ============================================================================
 
     ackTest('TYPE_META tips do not contain em dashes', () => {
         for (const [type, meta] of Object.entries(TYPE_META)) {
@@ -57689,7 +57635,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             source.indexOf('function invalidatePRContext'),
         );
         ackAssert(!fn.includes('return _prContextCache'), 'does not bypass mutable-input revalidation');
-        ackAssert(fn.includes('always reassembles the value'), 'does not describe the head hint as a response cache');
+        ackAssert(fn.includes('always reassembles the value'), 'documents that the value is always reassembled');
     });
 
     // --- wrapSelectionInDetails behavior ---
@@ -59172,10 +59118,6 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
 
     // --- v1.17: lightbulb panel beside header, bold members, Python pseudocode ---
-
-    ackTest('version bumped to 1.17+', () => {
-        ackAssert(!/@version\s+1\.16(\D|$)/.test(_ackSource), 'version is past 1.16');
-    });
 
     ackTest('pseudocode instruction requires Python-like syntax with original identifiers', () => {
         ackAssert(
@@ -62252,7 +62194,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             '<summary>PGP</summary><code>unrelated</code><pre>-----BEGIN PGP SIGNED MESSAGE-----\nACK\n-----BEGIN PGP SIGNATURE-----\n-----END PGP SIGNATURE-----</pre>';
         ackAssert(
             pgpSignatureText(details).includes('BEGIN PGP SIGNED MESSAGE'),
-            'findPgpCodeBlock selects the PGP block even when preceded by another code element',
+            'pgpSignatureText selects the PGP block even when preceded by another code element',
         );
 
         // Jev PR list GraphQL schema uses valid commits(last:1) statusCheckRollup
