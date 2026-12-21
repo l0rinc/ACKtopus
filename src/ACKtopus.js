@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.384
+// @version      1.385
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -10110,8 +10110,23 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         };
     }
 
+    // Issues have a title and a description, but no patch or commits.
+    async function fetchIssueContext({ owner, repo, pr: number }) {
+        const ctx = emptyPRContext();
+        try {
+            const issue = await gmFetch(`https://api.github.com/repos/${owner}/${repo}/issues/${number}`);
+            ctx.title = issue?.title || '';
+            ctx.description = issue?.body || '';
+        } catch (_) {
+            ctx.description = extractVisiblePRDescription();
+        }
+        return ctx;
+    }
+
     async function fetchPRContext(pr) {
         if (!pr) return emptyPRContext();
+        const issue = parseIssue();
+        if (issue && pullRequestKey(issue) === pullRequestKey(pr)) return fetchIssueContext(issue);
         if (pr.compare) {
             const sep = pr.compareSeparator === '..' ? '..' : '...';
             const comparePatch = await fetchComparePatch(
