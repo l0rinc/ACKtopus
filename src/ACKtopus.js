@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.389
+// @version      1.390
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -24970,7 +24970,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 (!generateTitle && origPrefix && (!newPrefix || newPrefix !== origPrefix)) ||
                 (!generateTitle && sim < 0.25);
             if (suspicious) {
-                console.warn('ACKtopus: PR title proofread result looks unrelated; forcing edit mode', {
+                console.warn('ACKtopus: PR title proofread result looks unrelated', {
                     sim: Number(sim.toFixed(3)),
                     original,
                     cleaned,
@@ -24992,9 +24992,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const finalTitle = (text || '').trim();
             if (!finalTitle) return;
 
-            // Even if user clicked "Accept & Submit", do NOT auto-submit a title change
-            // that looks unrelated (eg, model copied a referenced PR title from context).
-            const ok = await applyPRTitleEdit(finalTitle, action === true && !suspicious);
+            // Fill in the editor and leave saving to the user.
+            const ok = await applyPRTitleEdit(finalTitle, false);
             if (!ok) throw new Error('could not apply PR title');
 
             btn.textContent = '✅';
