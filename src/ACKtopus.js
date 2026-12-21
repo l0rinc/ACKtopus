@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.376
+// @version      1.377
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -29262,10 +29262,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     }
 
     function parseLLMJsonObject(raw) {
+        // Remove only the outer fence. Strings in the JSON may contain code blocks.
         const stripFences = (text) =>
             String(text || '')
-                .replace(/```json\s*|```\s*/g, '')
-                .trim();
+                .trim()
+                .replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1');
         const tryParse = (text) => {
             const parsed = JSON.parse(text);
             if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -59962,6 +59963,14 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackAssert(fn.includes('if (!explanations) {'), 'bails out cleanly if batch helper returns nothing');
         ackAssert(fn.includes('buildLightbulbPanel'), 'renders structured panel');
         ackAssert(fn.includes("typeof data === 'string'"), 'backward compat for plain string cache');
+    });
+
+    ackTest('parseLLMJsonObject keeps code fences inside strings', () => {
+        const value = { concerns: 'Try:\n```json\n{"a": 1}\n```\nthen retry.' };
+        const json = JSON.stringify(value);
+        for (const raw of [json, `\`\`\`json\n${json}\n\`\`\``, `Here it is:\n\`\`\`json\n${json}\n\`\`\`\nDone.`]) {
+            ackEq(parseLLMJsonObject(raw).concerns, value.concerns, 'keeps the string unchanged');
+        }
     });
 
     ackTest('commit lightbulb batch helpers parse tolerant JSON and split large batches', () => {
