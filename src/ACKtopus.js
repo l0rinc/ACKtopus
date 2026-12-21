@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.403
+// @version      1.404
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -19543,10 +19543,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     function jevWriteCache(id, result, prKey) {
         const now = Date.now();
         // Another tab may have added entries since this one read the index.
+        // Keep the results that this tab already loaded.
+        const loaded = new Map((jevCacheMemory || []).filter((entry) => Object.hasOwn(entry, 'result'))
+            .map((entry) => [entry.id, entry]));
         jevCacheMemory = null;
-        const entries = jevCacheEntries();
+        const entries = jevCacheEntries().map((entry) =>
+            loaded.get(entry.id)?.ts === entry.ts ? loaded.get(entry.id) : entry);
         const currentShards = entries
-            .filter((entry) => entry?.storage === 'shard' && entry.id !== id && now - entry.ts < JEV_CACHE_TTL_MS)
+            .filter((entry) => entry.storage === 'shard' && entry.id !== id)
             .sort((a, b) => a.ts - b.ts);
         const keptShards = currentShards.slice(-(JEV_CACHE_LIMIT - 1));
         const keptIds = new Set(keptShards.map((entry) => entry.id));
@@ -19554,9 +19558,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (!keptIds.has(entry.id)) GM_deleteValue(`${JEV_CACHE_ENTRY_PREFIX}${entry.id}`);
         }
         const entry = { id, result, prKey, ts: now, storage: 'shard' };
-        const legacy = entries.filter(
-            (candidate) => candidate?.storage === 'legacy' && candidate.id !== id && now - candidate.ts < JEV_CACHE_TTL_MS,
-        );
+        const legacy = entries.filter((candidate) => candidate.storage === 'legacy' && candidate.id !== id);
         jevCacheMemory = [...legacy, ...keptShards, entry];
         GM_setValue(`${JEV_CACHE_ENTRY_PREFIX}${id}`, { result, prKey, ts: now });
         jevWriteCacheIndex([...keptShards, entry]);
@@ -19579,10 +19581,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             else GM_deleteValue(JEV_CACHE_KEY);
         }
 
-        jevCacheMemory = [
-            ...keptLegacy.map((entry) => ({ ...entry, storage: 'legacy' })),
-            ...keptShards,
-        ];
+        jevCacheMemory = null;
         return matchingShards.length + (legacy.length - keptLegacy.length);
     }
 
@@ -41698,7 +41697,6 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('cleanResult strips markdown fences from LLM response', () => {
         ackAssert(sourceSection(_ackSource, 'async function runProofreadOnComment', '// --- Start a review')
             .includes('stripWholeReplyFence(r)'), 'cleanResult removes a fence around the whole reply');
-        ackEq(stripWholeReplyFence('```markdown\nFixed text\n```').trim(), 'Fixed text');
     });
 
     ackTest('proofread replies unwrap a whole-reply fence but keep a trailing code block', () => {
@@ -55081,6 +55079,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             jevWriteCache('second-id', result, 'octo/demo#12');
             ackDeepEq(values.get(JEV_CACHE_INDEX_KEY).map((entry) => entry.id).sort(),
                 ['exact-request-id', 'other-tab', 'second-id'], 'keeps entries written by another tab');
+            ackAssert(jevReadCache('exact-request-id') === result, 'keeps loaded results without reading them again');
         } finally {
             GM_getValue = oldGet;
             GM_setValue = oldSet;
