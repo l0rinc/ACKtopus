@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.412
+// @version      1.413
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -1068,6 +1068,10 @@
     }
 
     const COMMENT_DRAFT_SELECTOR = `${EDIT_FORM_SELECTOR}, .js-preview-body, [data-testid="markdown-editor"], [class*="commentBoxContainer__"]`;
+    const SUGGESTED_CHANGE_SELECTOR = '.suggested-change, .js-suggested-change, .js-suggested-changes-blob, [data-suggested-change]';
+    // GitHub reuses file diff cells in posted suggestions and in draft previews,
+    // including while the editor is mounting its Markdown wrapper.
+    const COMMENT_DIFF_SELECTOR = `${MARKDOWN_BODY_SELECTOR}, ${COMMENT_DRAFT_SELECTOR}, ${SUGGESTED_CHANGE_SELECTOR}`;
 
     function findPostedPRDescriptionBody(root) {
         for (const candidate of qsa(root, PR_DESCRIPTION_ROOT_SELECTOR)) {
@@ -10782,21 +10786,22 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         });
         // Code diff hunks
         const diffFileSelector = `${DIFF_FILE_SELECTOR}, .diff-table`;
-        document.querySelectorAll(diffFileSelector).forEach((file) => {
+        const diffRoot = _compareJevFilter?.root || document;
+        diffRoot.querySelectorAll(diffFileSelector).forEach((file) => {
             // A nested match (e.g. the .diff-table inside a .js-file) is already covered by its outer container.
             if (file.parentElement?.closest(diffFileSelector)) return;
+            if (file.dataset.ackCompareHidden === '1' || (_compareJevFilter && !jevCompareFileEligibility(file).allowed)) return;
             const fileName = readDiffFilePath(file);
             const seenCells = new Set();
             file.querySelectorAll(`code.diff-text, td.blob-code-inner, ${DIFF_CODE_CELL_SELECTOR}`).forEach((cell) => {
                 const codeHost = cell.closest(DIFF_CODE_CELL_SELECTOR) || cell;
-                // A suggestion in a comment, possibly an unsubmitted draft, is not file code.
-                if (seenCells.has(codeHost) || cell.closest(MARKDOWN_BODY_SELECTOR)) return;
+                if (seenCells.has(codeHost)) return;
                 seenCells.add(codeHost);
+                const meta = getDiffSelectionLineMeta(cell);
+                if (!meta) return;
                 const text = readCleanCodeCellText(cell);
                 if (!text || text.length < 3) return;
-                const lineNum = getDiffSelectionLineMeta(cell)?.lineNum || '';
-                const row = cell.closest('tr');
-                items.push({ type: 'code', file: fileName, line: lineNum, text: text.slice(0, 200), el: row || cell });
+                items.push({ type: 'code', file: fileName, line: meta.lineNum, text: text.slice(0, 200), el: meta.row || cell });
             });
         });
         return items;
@@ -11384,6 +11389,12 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return pathCommitSha(commitLink?.pathname || '').slice(0, 8);
     }
 
+    function threadDiffTable(thread) {
+        const selector = 'table.diff-table, .js-diff-table, table[class*="unifiedDiffLines__"]';
+        const find = (scope) => scope && qsa(scope, selector).find((table) => !table.closest(COMMENT_DIFF_SELECTOR));
+        return find(thread) || find(thread.parentElement) || find(thread.closest('article'));
+    }
+
     function getCommentLocationInfo(container, threadRoot = null) {
         let file = '';
         let line = '';
@@ -11445,15 +11456,10 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         }
 
         if (!line) {
-            const diffTable =
-                threadEl.querySelector?.('table.diff-table, .js-diff-table, table[class*="unifiedDiffLines__"]') ||
-                threadEl.parentElement?.querySelector?.('table.diff-table, .js-diff-table, table[class*="unifiedDiffLines__"]') ||
-                threadEl.closest?.('article')?.querySelector?.('table.diff-table, .js-diff-table, table[class*="unifiedDiffLines__"]');
+            const diffTable = threadDiffTable(threadEl);
             if (diffTable) {
-                const allLineNums = diffTable.querySelectorAll('[data-line-number]');
-                if (allLineNums.length > 0) {
-                    line = allLineNums[allLineNums.length - 1].getAttribute('data-line-number') || '';
-                }
+                const last = qsa(diffTable, '[data-line-number]').findLast((cell) => !cell.closest(COMMENT_DIFF_SELECTOR));
+                line = last?.getAttribute('data-line-number') || '';
             }
         }
 
@@ -11554,13 +11560,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
               null
             : null;
         const threadEl = threadRoot || getCommentThreadRoot(container) || container;
-        const diffTableSelector = 'table.diff-table, .js-diff-table, table[class*="unifiedDiffLines__"]';
-        const diffTable =
-            threadEl.querySelector?.(diffTableSelector) ||
-            threadEl.parentElement?.querySelector?.(diffTableSelector) ||
-            threadEl.closest?.('article')?.querySelector?.(diffTableSelector) ||
-            inlineMarkerRow?.closest?.('table') ||
-            null;
+        const diffTable = threadDiffTable(threadEl) || inlineMarkerRow?.closest('table');
         loc = loc || getCommentLocationInfo(container, threadEl);
         let codeRows = [];
         let targetRow = null;
@@ -11587,7 +11587,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             return nums[nums.length - 1] || row.getAttribute?.('data-line-number') || (/^\d+$/.test(previewLine) ? previewLine : '');
         };
 
-        const rowHasCode = (row) => !row.closest(MARKDOWN_BODY_SELECTOR) &&
+        const rowHasCode = (row) => !row.closest(COMMENT_DIFF_SELECTOR) &&
             (row.matches('tr') ? ownDiffCells(row, rowCodeSelector).length > 0 : !!row.querySelector(rowCodeSelector));
         const findRowForLine = (line) => {
             if (!line) return null;
@@ -11751,7 +11751,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         const hasBlockChildren = (el) => [...(el?.children || [])].some((child) => blockTags.has(child.tagName));
         const isSuggestionLike = (el) =>
             !!(
-                el?.closest?.('.suggested-change, .js-suggested-change, [data-suggested-change]') ||
+                el?.closest?.(SUGGESTED_CHANGE_SELECTOR) ||
                 el?.querySelector?.('.blob-code-addition, .blob-code-deletion')
             );
         const renderSuggestedDiff = (el) => {
@@ -21289,9 +21289,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (rowKind && cells[0]) changedCells = [{ cell: cells[0], kind: rowKind }];
         }
         if (!changedCells.length) return null;
-        // A suggestion in a comment renders as a diff table too. It can hold an
-        // unsubmitted draft, so its rows are not changed file lines.
-        if (row.closest(MARKDOWN_BODY_SELECTOR)) return null;
+        if (row.closest(COMMENT_DIFF_SELECTOR)) return null;
         const parts = changedCells.map(({ cell: candidate, kind }) => {
             // Exclude GitHub's visual +/- marker from the source text. The
             // excerpt below adds a stable marker of its own.
@@ -29805,7 +29803,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 '[data-testid="diff-line"], [data-testid="diff-line-content"], ' +
                 '[class*="DiffLine"], [class*="blobCode"]',
         );
-        if (!codeCell) return null;
+        if (!codeCell || el.closest(COMMENT_DIFF_SELECTOR)) return null;
 
         const row = codeCell.closest('tr');
         let lineEl = null;
@@ -32555,6 +32553,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             // every diff line on retry scans of a huge streamed diff.
             const text = String(el.textContent || '').toLowerCase();
             if (!text.includes(normalized)) continue;
+            if (el.closest(COMMENT_DIFF_SELECTOR)) continue;
             if (!isVisible(el)) continue;
             return el.closest?.('tr, [data-testid="diff-line"], [class*="DiffLine"]') || el;
         }
@@ -34838,7 +34837,39 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(buildDiffSymbolIndex(root).RealName?.context, 'void RealName();', 'symbol context skips the comment');
             ackAssert(!getCommentCodeContext(root.querySelector('.inline-comments td')).includes('private draft'),
                 'comment context skips the suggestion');
+            ackEq(getDiffSelectionLineMeta(root.querySelector('.suggestion td')), null,
+                'selecting suggested code is a text selection, not a file line');
         } finally { root.remove(); }
+    });
+
+    ackTest('an editor preview without a Markdown wrapper stays out of file code and commit jumps', () => {
+        const root = document.createElement('div');
+        root.className = 'js-file';
+        root.dataset.path = 'draft.cpp';
+        root.innerHTML = '<div data-testid="markdown-editor"><table><tr>' +
+            '<td class="blob-code blob-code-addition">void PreviewOnly();</td></tr></table></div>' +
+            '<table><tr class="file-line"><td class="blob-code blob-code-addition">void CommittedOnly();</td></tr></table>';
+        document.body.appendChild(root);
+        try {
+            ackEq(jevChangedRow(root.querySelector('tr')), null, 'Jev never queues the preview as a file edit');
+            ackDeepEq(gatherPageIndex().filter((item) => root.contains(item.el)).map((item) => item.text),
+                ['void CommittedOnly();'], 'only file code enters the search prompt');
+            ackEq(findCommitSearchJumpTarget('PreviewOnly'), null);
+            ackEq(findCommitSearchJumpTarget('CommittedOnly'), root.querySelector('.file-line'));
+        } finally { root.remove(); }
+    });
+
+    ackTest('a suggestion table cannot displace the thread’s file and line context', () => {
+        const root = document.createElement('section');
+        const table = (line, code) => `<table class="diff-table"><tr><td data-line-number="${line}"></td>` +
+            `<td class="blob-code blob-code-addition">${code}</td></tr></table>`;
+        root.innerHTML = '<div class="review-thread-component"><div class="review-comment"><div class="comment-body">' +
+            table(99, 'Suggested();') + '</div></div></div>' + table(57, 'Committed();');
+        const comment = root.querySelector('.review-comment');
+        const thread = root.firstElementChild;
+        const loc = getCommentLocationInfo(comment, thread);
+        ackEq(loc.line, '57', 'the line comes from the adjacent file preview');
+        ackEq(getCommentCodeContext(comment, thread, loc), '+57| Committed();');
     });
 
 
@@ -35180,6 +35211,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         bucket.innerHTML = `<div class="file" data-tagsearch-path="unrelated.cpp"></div>` +
             `<div class="file" data-tagsearch-path="${path}"></div>`;
         const [other, original] = bucket.children;
+        for (const file of [other, original]) {
+            file.innerHTML = '<table><tr><td class="blob-code">Native line</td></tr></table>';
+        }
         const requests = [];
         document.body.append(bucket);
         try {
@@ -35210,12 +35244,16 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(jevComparisonRelevantChanged(card, path, rows).unrelatedSides, 0, 'word highlights preserve exact text');
             ackAssert(jevCompareFileEligibility(card).allowed && !jevCompareFileEligibility(original).allowed,
                 'only the focused card is eligible, even when the native card has the same name');
+            const indexedCode = () => gatherPageIndex().filter((item) => item.type === 'code').map((item) => item.text);
+            ackAssert(indexedCode().some((text) => text.includes('dummy-reason')) && !indexedCode().includes('Native line'),
+                'chat searches only the focused comparison');
             const toggle = panel.querySelector('button');
             toggle.click();
             await Promise.resolve();
             ackAssert(jevCompareFileEligibility(original).allowed && !jevCompareFileEligibility(card).allowed,
                 'including the rebase reverses eligibility');
             ackEq(other.dataset.ackCompareHidden, '1', 'unrelated files still stay hidden');
+            ackDeepEq(indexedCode(), ['Native line'], 'chat ignores both the hidden file and the inactive panel');
             toggle.click();
             await Promise.resolve();
             ackAssert(!jevCompareFileEligibility(original).allowed && jevCompareFileEligibility(card).allowed,
