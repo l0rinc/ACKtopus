@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.362
+// @version      1.363
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -8721,7 +8721,11 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             });
             clearRow.appendChild(btn);
         };
-        addClearButton('🗑️ Clear cache for this PR', () => clearCacheForPR());
+        addClearButton(
+            '🗑️ Clear cache for this PR',
+            () => clearCacheForPR(),
+            'Clears LLM results, cached GitHub data, and saved chat discussions for this PR',
+        );
         addClearButton(
             '💣 Clear all caches',
             () => clearAllCaches(),
@@ -8732,7 +8736,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         const resetAllBtn = document.createElement('button');
         resetAllBtn.textContent = '☢ Factory reset';
         resetAllBtn.title =
-            'Deletes caches, custom instructions, preferences, and usage stats. Keeps API keys and turns off Jev. Cannot be undone.';
+            'Deletes caches, chat discussions, the PR queue, custom instructions, preferences, and usage stats. Keeps API keys and turns off Jev. Cannot be undone.';
         Object.assign(resetAllBtn.style, {
             padding: '4px 12px',
             fontSize: '11px',
@@ -8746,7 +8750,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         resetAllBtn.addEventListener('click', () => {
             if (
                 !confirm(
-                    'This will delete caches, custom instructions, preferences, and usage stats, keep API keys, and turn off Jev. Continue?',
+                    'This will delete caches, chat discussions, the PR queue, custom instructions, preferences, and usage stats, keep API keys, and turn off Jev. Continue?',
                 )
             )
                 return;
