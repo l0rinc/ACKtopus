@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.402
+// @version      1.403
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -2623,27 +2623,17 @@
         ];
     }
 
+    // The controls still waiting in a reveal state. Opening them empties the lists.
+    function countRevealItems({ paginationBtns, timelineLoadMore, minimized, outdated, loadDiffs, resolved }) {
+        return [paginationBtns, timelineLoadMore, minimized, outdated, loadDiffs, resolved]
+            .reduce((count, items) => count + items.length, 0);
+    }
+
     function getRevealAllState() {
         const hiddenCount = getHiddenCount();
         const { paginationBtns, timelineLoadMore, minimized, outdated, loadDiffs } = getLoadableElements();
-        const resolved = getCollapsedResolved();
-        return {
-            hiddenCount,
-            paginationBtns,
-            timelineLoadMore,
-            minimized,
-            outdated,
-            loadDiffs,
-            resolved,
-            total:
-                hiddenCount +
-                paginationBtns.length +
-                timelineLoadMore.length +
-                minimized.length +
-                outdated.length +
-                loadDiffs.length +
-                resolved.length,
-        };
+        const items = { paginationBtns, timelineLoadMore, minimized, outdated, loadDiffs, resolved: getCollapsedResolved() };
+        return { hiddenCount, ...items, total: hiddenCount + countRevealItems(items) };
     }
 
     function getConversationLoaderElements() {
@@ -3078,14 +3068,18 @@
         return acks;
     }
 
+    // Variants such as re-ACK, utACK, crACK and "Code review ACK" count as plain ACKs.
+    const ACK_VARIANT = String.raw`(?:(?:re|ut|cr)-?|code[- ]review\s+)`;
+    const POSTED_ACK_RE = new RegExp(
+        String.raw`^(?:(Concept|Approach)\s+|${ACK_VARIANT})?(t?ACK|NACK)(?=\s|[:.!]|$)(.*)$`, 'i');
+    const POSTED_ACK_START_RE = new RegExp(
+        String.raw`^\s*(?:\*\*|__)?(?:(?:Concept|Approach)\s+|${ACK_VARIANT})?(?:t?ACK|NACK)\b`, 'i');
+
     function parsePostedAck(body, user, url, at, head) {
         if (!user || /^(DrahtBot|.+\[bot\])$/i.test(user) || !url) return null;
         const firstLine = String(body || '').trimStart().split(/\r?\n/, 1)[0].trim();
         const declaration = firstLine.replace(/^(\*\*|__)([^*_]+)\1(?=\s|[:.!]|$)/, '$2');
-        // Variants such as re-ACK, utACK, crACK and "Code review ACK" count as plain ACKs.
-        const match = declaration.match(
-            /^(?:(Concept|Approach)\s+|re-?|ut-?|cr-?|code[- ]review\s+)?(t?ACK|NACK)(?=\s|[:.!]|$)(.*)$/i,
-        );
+        const match = declaration.match(POSTED_ACK_RE);
         if (!match) return null;
         const [, scope, vote, suffix] = match;
         const sha = /^\s+(?:`|\[)?([0-9a-f]{7,40})(?=[\s`\].,:;!?)]|$)/i.exec(suffix)?.[1]?.toLowerCase();
@@ -3107,7 +3101,7 @@
         const head = getImmediatePRHeadSHA();
         const acks = new Map();
         for (const body of document.querySelectorAll(MARKDOWN_BODY_SELECTOR)) {
-            if (!/^\s*(?:\*\*|__)?(?:(?:Concept|Approach|code[- ]review)\s+|(?:re|ut|cr)-?)?(?:t?ACK|NACK)\b/i.test(body.textContent) ||
+            if (!POSTED_ACK_START_RE.test(body.textContent) ||
                 body.parentElement?.closest(MARKDOWN_BODY_SELECTOR) || body.closest(COMMENT_DRAFT_SELECTOR) ||
                 body.closest(PR_DESCRIPTION_ROOT_SELECTOR)) continue;
             const container = body.closest(ANCHORED_COMMENT_SELECTOR) || body.closest(POSTED_COMMENT_CONTAINER_SELECTOR);
@@ -4144,22 +4138,8 @@
             };
         }
         const { minimized, outdated, loadDiffs } = getLoadableElements();
-        const resolved = getCollapsedResolved();
-        return {
-            paginationBtns,
-            timelineLoadMore,
-            minimized,
-            outdated,
-            loadDiffs,
-            resolved,
-            total:
-                paginationBtns.length +
-                timelineLoadMore.length +
-                minimized.length +
-                outdated.length +
-                loadDiffs.length +
-                resolved.length,
-        };
+        const items = { paginationBtns, timelineLoadMore, minimized, outdated, loadDiffs, resolved: getCollapsedResolved() };
+        return { ...items, total: countRevealItems(items) };
     }
 
     function openReviewCommentRevealState(state, attempted = new WeakSet()) {
@@ -4230,9 +4210,7 @@
                 }
 
                 if (!popup) popup = makeStatusPopup('Opening collapsed sections to find linked review comment...');
-                const remaining = [state.paginationBtns, state.timelineLoadMore, state.resolved, state.minimized,
-                    state.outdated, state.loadDiffs].reduce((count, items) => count + items.length, 0);
-                popup.textContent = `Opening collapsed sections to find linked review comment... ${remaining} remaining`;
+                popup.textContent = `Opening collapsed sections to find linked review comment... ${countRevealItems(state)} remaining`;
                 const result = openReviewCommentRevealState(state, attempted);
                 if (await ackSleep(result.loader ? 1200 : result.opened ? 350 : 500)) return false;
                 if (result.loader || result.opened === 0) state = null;
@@ -5006,7 +4984,8 @@
         if (userAck.sha) return userAck.sha;
 
         // Strategy 1: scan all visible comment bodies by this user for "ACK <sha>"
-        const ackShaRe = /\b(?:(?:re|ut|cr)-?)?(?:ACK|tACK|Concept ACK|Approach ACK|Stale ACK)\s+([0-9a-f]{7,40})\b/i;
+        const ackShaRe = new RegExp(
+            String.raw`\b${ACK_VARIANT}?(?:ACK|tACK|Concept ACK|Approach ACK|Stale ACK)\s+([0-9a-f]{7,40})\b`, 'i');
         // ACK text usually carries a short hash. Prefer the full hash from a
         // linked commit URL in the same body when it matches.
         const ackShaFromBody = (bodyEl) => {
@@ -22551,12 +22530,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const head = data.headRefOid || data.head?.sha || '';
         // Only an explicit revision-bound ACK can be declared stale. A newer
         // current ACK or withdrawal supersedes an earlier ACK.
+        const revisionAckRe = new RegExp(String.raw`(?:^|\n)\s*${ACK_VARIANT}?t?ACK\b[^\n]*?\b([a-f0-9]{7,40})\b`, 'i');
         const ackEvents = byViewer.flatMap((c) => {
             const prose = String(c.body || '').replace(/```[\s\S]*?```/g, '').split('\n')
                 .filter((line) => !/^\s*>/.test(line)).join('\n').replace(/[*_`]/g, '');
-            const ack = prose.match(
-                /(?:^|\n)\s*(?:re-?|ut-?|cr-?|code[- ]review\s+)?(?:tACK|ACK)\b[^\n]*?\b([a-f0-9]{7,40})\b/i,
-            );
+            const ack = prose.match(revisionAckRe);
             const withdrew = /(?:^|\n)\s*(?:NACK|withdraw(?:n|ing)?\s+(?:my\s+)?ACK)\b/i.test(prose);
             if (!ack && !withdrew) return [];
             return [{ sha: withdrew ? '' : ack[1].toLowerCase(), at: c.submittedAt || c.createdAt || '' }];
