@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.342
+// @version      1.343
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -24600,10 +24600,17 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             btn.style.opacity = '0.92';
             btn.style.borderColor = 'var(--borderColor-default, #d0d7de)';
         });
-        btn.addEventListener('pointerdown', (e) => {
+        const proofreadTitle = (e) => {
             e.preventDefault();
             e.stopPropagation();
             runProofreadOnPRTitle(btn).catch((err) => console.error('ACKtopus: PR title proofread failed:', err));
+        };
+        btn.addEventListener('pointerdown', (e) => {
+            if (!(e.button > 0)) proofreadTitle(e);
+        });
+        // The pointer already ran on pointerdown; detail 0 is a keyboard click.
+        btn.addEventListener('click', (e) => {
+            if (e.detail === 0) proofreadTitle(e);
         });
 
         if (titleInputEl?.parentElement) {
