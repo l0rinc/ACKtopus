@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.345
+// @version      1.346
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -18778,6 +18778,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         return text.slice(start, end + '-----END PGP SIGNATURE-----'.length);
     }
 
+    // openpgp.js checks the signature first and the state of the key second.
+    // These messages mean the signature matched but the key could not vouch for it.
+    const PGP_KEY_STATE_ERROR_RE = /primary (?:user|key)|valid signing key|signing key with key ID/i;
+    const pgpRefreshedKeys = new Set();
+
     async function verifyPGPSignature(cleartextArmored) {
         if (typeof openpgp === 'undefined') return { status: 'error', reason: 'openpgp.js not loaded' };
         try {
@@ -18800,7 +18805,15 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             try {
                 await sig.verified;
             } catch (err) {
-                return { status: 'invalid', reason: err.message || String(err) };
+                const reason = err.message || String(err);
+                if (!PGP_KEY_STATE_ERROR_RE.test(reason)) return { status: 'invalid', reason };
+                // The stored key may predate a renewal, so fetch it again once per session.
+                if (!pgpRefreshedKeys.has(keyIdHex)) {
+                    pgpRefreshedKeys.add(keyIdHex);
+                    pgpKeyCache.delete(keyIdHex);
+                    return verifyPGPSignature(cleartextArmored);
+                }
+                return { status: 'error', reason };
             }
             return { status: 'valid', keyId: keyIdHex, fingerprint: publicKey.getFingerprint().toUpperCase() };
         } catch (err) {
@@ -35639,6 +35652,14 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             openpgp.readKey = async () => ({ getFingerprint: () => 'abcd' });
             openpgp.verify = async () => ({ signatures: [{ verified: Promise.reject(new Error('Rejected signature')) }] });
             ackEq((await verifyPGPSignature('fixture')).status, 'invalid');
+            let fetches = 0;
+            fetchPGPKey = async () => { fetches++; return 'fixture key'; };
+            openpgp.verify = async () => ({ signatures: [{ verified: Promise.reject(new Error('Primary key is expired')) }] });
+            ackEq((await verifyPGPSignature('fixture')).status, 'error', 'an unusable key does not make the signature invalid');
+            ackEq(fetches, 2, 'a possibly outdated key is fetched again once');
+            await verifyPGPSignature('fixture');
+            ackEq(fetches, 3, 'later checks do not refresh the key again');
+            pgpRefreshedKeys.delete('ABCD');
         } finally { openpgp = originalPGP; fetchPGPKey = originalFetch; }
     });
 
