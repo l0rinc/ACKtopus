@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.410
+// @version      1.411
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14425,7 +14425,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             renderRobotThreadMessages();
         };
         window.addEventListener(ROBOT_CHAT_HISTORY_CLEARED_EVENT, onRobotHistoryCleared);
-        activeThreadId =robotThreads[0]?.id || createRobotThread().id;
+        activeThreadId = robotThreads[0]?.id || createRobotThread().id;
         renderRobotThreadList();
         renderRobotThreadMessages();
 
