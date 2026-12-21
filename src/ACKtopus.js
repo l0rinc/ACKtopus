@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.372
+// @version      1.373
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -13157,6 +13157,19 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         el._ackHighlightRestore = { orig, timer };
     }
 
+    // One line per visible comment, so a model can tell which [ref:N] it is.
+    function formatCommentReferenceIndex(pageIndex, limit = 200) {
+        return (pageIndex || [])
+            .map((item, idx) => {
+                if (item?.type !== 'comment') return '';
+                const place = item.file ? ` (${item.file}${item.line ? `:${item.line}` : ''})` : '';
+                return `[ref:${idx}] ${item.author}${place}: ${String(item.text || '').replace(/\s+/g, ' ').slice(0, 160)}`;
+            })
+            .filter(Boolean)
+            .slice(-limit)
+            .join('\n');
+    }
+
     // The linkable items a reply cites, in a form that can be stored with it.
     // A sparse array keeps the numbers; storage needs null for the gaps.
     function citedPageItems(text, pageIndex) {
@@ -14291,16 +14304,17 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     const copyableRecipe = isCopyableRecipe(recipe);
                     // Reproducer/audio prompts are copied out for downstream agents - no [ref:N] citations.
                     // Maintainer summaries stay on the page - keep citations for navigation.
-                    const citationInstructions =
-                        !promptRecipe && chatPageIndex.length
-                            ? `\n\nIMPORTANT: When you mention a specific comment or thread that still matters, cite it with [ref:N] markers so the user can navigate to it.`
-                            : '';
+                    const commentRefs = promptRecipe || copyPromptOnly ? '' : formatCommentReferenceIndex(pageIndex);
+                    const citationInstructions = commentRefs
+                        ? `\n\nIMPORTANT: When you mention a specific comment or thread that still matters, cite it with the [ref:N] marker listed under COMMENT REFERENCES so the user can navigate to it.`
+                        : '';
                     const system = getRecipeSystemPrompt(recipe, extraInstr, citationInstructions);
                     const sourceContext = wrapPromptBlock(
                         recipeCfg.sourceContextLabel || 'FULL PR CONTEXT SOURCE MATERIAL',
                         fullContext,
                     );
-                    const userContent = `${sourceContext}\n\n${recipeCfg.finalTask}`;
+                    const userContent = [sourceContext, wrapPromptBlock('COMMENT REFERENCES', commentRefs), recipeCfg.finalTask]
+                        .filter(Boolean).join('\n\n');
                     const generatedPrompt = copyableRecipe ? formatLLMPromptPreview(system, userContent) : '';
                     const modelOverride = getHighContextModelOverride(provider);
                     const reasoningEffort = getHighContextReasoningEffort(provider);
@@ -53563,6 +53577,14 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         const html = 'No refs here [ref:5]';
         ackEq(linkifyRefs(html, null), html, 'null index returns unchanged');
         ackEq(linkifyRefs(html, []), html, 'empty index returns unchanged');
+    });
+
+    ackTest('comment references name the visible comment behind each number', () => {
+        ackEq(formatCommentReferenceIndex([
+            { type: 'comment', author: 'alice', text: 'Please\nadd a test' },
+            { type: 'code', text: 'int a;' },
+            { type: 'comment', author: 'bob', text: 'Done', file: 'a.cpp', line: '7' },
+        ]), '[ref:0] alice: Please add a test\n[ref:2] bob (a.cpp:7): Done');
     });
 
     ackTest('saved replies keep the comments they cite', () => {
