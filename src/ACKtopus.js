@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.374
+// @version      1.375
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -11492,10 +11492,10 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
               )
             : [];
         const candidates = commitMatches.length ? commitMatches : fileDiffs;
-        const lineMatches = (diffLine) =>
-            [diffLine?.right, diffLine?.left, diffLine?.blobLineNumber]
-                .filter((value) => value !== undefined && value !== null)
-                .some((value) => String(value) === wantedLine);
+        // Old and new line numbers overlap. Comments usually refer to the new side.
+        const findTargetLine = (lines) => ['right', 'blobLineNumber', 'left']
+            .map((side) => lines.findIndex((diffLine) => String(diffLine?.[side] ?? '') === wantedLine))
+            .find((idx) => idx >= 0) ?? -1;
         const lineSign = (diffLine, raw) => {
             if (/^[ +\-]/.test(raw)) return raw;
             const type = String(diffLine?.type || '').toUpperCase();
@@ -11505,7 +11505,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         };
         for (const diff of candidates) {
             const lines = diff.diffLines || [];
-            const targetIdx = lines.findIndex(lineMatches);
+            const targetIdx = findTargetLine(lines);
             if (targetIdx < 0) continue;
             let hunkIdx = targetIdx;
             while (hunkIdx > 0 && String(lines[hunkIdx]?.type || '').toUpperCase() !== 'HUNK') hunkIdx--;
@@ -54461,6 +54461,17 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         ackEq(collectEmbeddedDiffContents(root), first, 'reuses the walk for the same payload');
         ackEq(collectEmbeddedDiffContents(null).length, 0, 'handles pages without a payload');
         ackEq(getEmbeddedDiffLineContext('', '', ''), '', 'skips the lookup without a file and line');
+    });
+
+    ackTest('embedded diff context prefers the new side for an ambiguous line number', () => {
+        const line = (text, left, right) => ({ text, html: text, left, right });
+        const far = Array.from({ length: 20 }, (_, i) => line(` filler ${i}`, 100 + i, 200 + i));
+        const out = formatEmbeddedDiffLineContext(
+            [{ path: 'a.cpp', diffLines: [line('-old line', 12, null), ...far, line('+new line', null, 12)] }],
+            'a.cpp',
+            '12',
+        );
+        ackAssert(out.includes('new line') && !out.includes('old line'), `uses the new side: ${out}`);
     });
 
     ackTest('embedded diff context recovers commented code for pending copies', () => {
