@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.359
+// @version      1.360
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -7361,7 +7361,7 @@ Do not output a diff. If code is needed, show a minimal snippet or a full functi
 INLINE ANNOTATIONS: In the summary, context, files_overview, why_care, performance_simplifications, concerns, message_check, and depends fields, annotate only unfamiliar terms that a competent C++ developer needs to understand the review. Use the syntax {{term||short explanation}} - e.g. {{IBD||Initial Block Download: syncing the full chain from genesis}}. Do not annotate ordinary class names, symbols, or project terms that the surrounding text already explains. Do NOT annotate in the pseudocode field (use # comments there instead). Keep explanations under 100 chars.
 
 Use these rules when evaluating message_check:
-${getReviewCommitMessageRules()}`,
+${BITCOIN_CORE_COMMIT_MESSAGE_RULES}`,
         reimplementation: `Write the actual self-contained, outcome-focused no-peek reproducer prompt for a coding agent.
 
 Internal generation rule: answer with the ready-to-paste target-agent prompt itself. Keep generation-only checks out of the prompt you output, including checks about whether the text is a prompt.
@@ -7406,7 +7406,7 @@ Start by stating the exact or inferred number of local commits to create from th
 How to keep the local branch reviewable: create exactly the stated number of implementation commits when the commit metadata is complete, tests that document existing behavior before a refactor should come first, real reproducers should live with fixes, each commit should compile or clearly explain why it cannot, and commit messages should explain the problem and result. After the implementation is correct and finished, add a deliberately excessive test phase as new local commits on top: unit tests, functional tests, fuzz targets or fuzz harness extensions, regression tests, boundary cases, failure modes, weird inputs, and every relevant corner case the project can reasonably support. Run those tests, fix any failures in additional local commits on top, and keep going until the feature is already ridiculously well tested rather than merely adequately covered.
 
 Carry these commit-message preferences into the generated prompt:
-${getReviewCommitMessageRules()}
+${BITCOIN_CORE_COMMIT_MESSAGE_RULES}
 
 ## Verification And Evidence
 The checks, tests, logs, benchmarks, or manual validation the target agent should produce, plus how to report missing evidence without guessing. Require exact commands and results for the implementation checks and for the excessive test phase, including which unit, functional, fuzz, sanitizer, or manual edge-case runs passed, failed, were fixed, or could not run.
@@ -8647,7 +8647,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         }
 
         for (const { key, label } of CONFIG_INSTRUCTION_DEFS) {
-            addInstruction(key, label, DEFAULT_INSTRUCTIONS[key]);
+            addInstruction(key, label, getDefaultInstruction(key));
         }
 
         // --- Options ---
@@ -51197,7 +51197,14 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
         const source = _ackSource;
         const configFn = source.slice(source.indexOf('function buildConfigPanel'), source.indexOf('function addUsage'));
         ackAssert(configFn.includes('CONFIG_INSTRUCTION_DEFS'), 'config panel uses instruction metadata');
-        ackAssert(configFn.includes('addInstruction(key, label, DEFAULT_INSTRUCTIONS[key])'), 'metadata drives fields');
+        ackAssert(configFn.includes('addInstruction(key, label, getDefaultInstruction(key))'), 'metadata drives fields');
+        for (const key of ['pseudocode', 'reimplementation']) {
+            ackAssert(getDefaultInstruction(key, '/bitcoin/bitcoin/pull/1').includes(BITCOIN_CORE_COMMIT_MESSAGE_RULES),
+                `${key} uses the Bitcoin Core rules there`);
+            const other = getDefaultInstruction(key, '/octo/demo/pull/1');
+            ackAssert(other.includes(getReviewCommitMessageRules('/octo/demo/pull/1')) &&
+                !other.includes(BITCOIN_CORE_COMMIT_MESSAGE_RULES), `${key} follows the repository after navigation`);
+        }
 
         const instructionDefs = source.slice(
             source.indexOf('const CONFIG_INSTRUCTION_DEFS'),
