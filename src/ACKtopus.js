@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.366
+// @version      1.367
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -13960,6 +13960,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const viewerLogin = getCurrentGitHubLogin();
             const seen = new Set(chatPageIndex.map(findSearchItemKey).filter(Boolean));
             const found = [];
+            let failedBatches = 0;
             let persistedAssistantIndex = -1;
             if (pr && !isIssue && repoMirrorUrlForPath()) {
                 status.textContent = 'Checking PR size for mirror routing...';
@@ -13971,7 +13972,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const persistFindProgress = () => {
                 const thread = robotThreads.find((thread) => thread.id === threadId);
                 if (!thread) return;
-                const content = findSearchMarkdown(found);
+                const note = failedBatches ? `Search incomplete: ${failedBatches} part(s) could not be read.` : '';
+                const content = [note, found.length || !note ? findSearchMarkdown(found) : ''].filter(Boolean).join('\n\n');
                 if (persistedAssistantIndex < 0) {
                     thread.messages.push({ role: 'assistant', content });
                     persistedAssistantIndex = thread.messages.length - 1;
@@ -14012,6 +14014,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                             chunk.length,
                         );
                     } catch (e) {
+                        failedBatches++;
+                        console.warn(`ACKtopus: /find could not read ${label}:`, e);
                         status.textContent = `Could not read ${label}: ${e.message || e}`;
                         continue;
                     }
@@ -14058,8 +14062,10 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             stopBtn.remove();
             status.textContent = cancelled || hiddenResult.stopped
                 ? `Stopped with ${found.length} result${found.length === 1 ? '' : 's'}.`
-                : `Done: found ${found.length} result${found.length === 1 ? '' : 's'}.`;
-            if (found.length === 0) {
+                : failedBatches
+                    ? `Incomplete: found ${found.length} result${found.length === 1 ? '' : 's'}, but ${failedBatches} part(s) could not be read.`
+                    : `Done: found ${found.length} result${found.length === 1 ? '' : 's'}.`;
+            if (found.length === 0 && !failedBatches) {
                 const empty = document.createElement('div');
                 empty.textContent = 'No matching comments found.';
                 empty.style.color = '#8b949e';
