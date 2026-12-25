@@ -1,0 +1,213 @@
+// Exercise the actual compiled script, trusted clicks and RTC data channel.
+// No saved profile, real media devices, external model or GitHub writes.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { chromium } from 'playwright-core';
+
+interface MockRequest {
+    method: string;
+    url: string;
+    data?: string;
+    onload?(response: { status: number; responseText: string; responseHeaders: string }): void;
+}
+
+declare global {
+    interface Window {
+        fixture: {
+            failLoad: boolean;
+            order: string[];
+            errors: string[];
+            tracks: MediaStreamTrack[];
+            messages: string[];
+            start: string;
+            send(action: string, target: string, line: string): void;
+        };
+    }
+}
+
+// This entire function executes in a fresh, network-isolated Chrome page.
+function installFixture() {
+    const order: string[] = [], errors: string[] = [], messages: string[] = [], tracks: MediaStreamTrack[] = [];
+    const values = new Map<string, unknown>([['llm_openai_key', 'fixture'], ['jev_enabled', false]]);
+    const base = 'a'.repeat(40), first = 'b'.repeat(40), head = 'c'.repeat(40);
+    const commits = [first, head].map((sha, index) => ({
+        sha, parents: [{ sha: index ? first : base }],
+        commit: { message: index ? 'Check the inclusive boundary' : 'Count the last item\n\nKeep the first one.' },
+    }));
+    const patches = [
+        'diff --git a/lib.cc b/lib.cc\n--- a/lib.cc\n+++ b/lib.cc\n@@ -1,3 +1,3 @@ count\n int count(int n) {\n-    return n;\n+    return n + 1;\n }\n',
+        'diff --git a/test.cc b/test.cc\n--- a/test.cc\n+++ b/test.cc\n@@ -3,1 +3,2 @@\n int n = 4;\n+assert(count(n) == 5);\n',
+    ];
+    const description = 'Number the seats from zero. See #10.';
+    const comment = (id: number, body: string) => ({
+        id, body, user: { login: 'viewer' }, created_at: '2026-01-01T00:00:00Z',
+        html_url: `https://github.com/org/demo/pull/12#discussion_r${id}`,
+    });
+    const plan = {
+        opening: 'Seat four is the fifth seat.',
+        followUps: [{ id: 'F1', assessment: 'Check seat zero.', evidence: { id: '1.1', line: 'R2' } }],
+        tests: [{ id: 'T1', problem: 'How many seats are there?', operations: [
+            { id: 'T1.1', phase: 'setup', summary: 'Start with seat four.' },
+            { id: 'T1.2', phase: 'check', summary: 'Count all five seats.' },
+        ] }],
+    };
+    let lane: RTCDataChannel;
+    window.fixture = {
+        failLoad: false, order, errors, messages, tracks, start: '',
+        send(action, target, line) {
+            const id = crypto.randomUUID();
+            const item = { type: 'function_call', name: 'review', arguments: JSON.stringify({ action, target, line }), call_id: id };
+            for (const event of [{ type: 'response.output_item.done', item }, { type: 'response.completed' }]) {
+                lane.send(JSON.stringify({ type: 'response.event', delegation_id: id, event }));
+            }
+        },
+    };
+    const microphone = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async (options) => {
+        if (options?.video !== false) throw new Error('Unexpected camera request');
+        order.push('mic');
+        const stream = await microphone(options);
+        tracks.push(...stream.getTracks());
+        return stream;
+    };
+    async function answer(sdp: string) {
+        const peer = new RTCPeerConnection();
+        peer.ondatachannel = (event) => {
+            lane = event.channel;
+            lane.onopen = () => lane.send(JSON.stringify({ type: 'session.started', session: { id: 'local' } }));
+            lane.onmessage = ({ data }) => {
+                messages.push(data);
+                if (JSON.parse(data).type === 'session.close') {
+                    lane.send(JSON.stringify({ type: 'session.closed' }));
+                }
+            };
+            lane.onclose = () => peer.close();
+        };
+        await peer.setRemoteDescription({ type: 'offer', sdp });
+        await peer.setLocalDescription(await peer.createAnswer());
+        if (peer.iceGatheringState !== 'complete') await new Promise<void>((done) => {
+            peer.onicegatheringstatechange = () => { if (peer.iceGatheringState === 'complete') done(); };
+        });
+        return peer.localDescription!.sdp;
+    }
+    function request({ method, url, data = '', onload }: MockRequest) {
+        const reply = (value: unknown, status = 200) => queueMicrotask(() => onload?.({
+            status, responseText: typeof value === 'string' ? value : JSON.stringify(value), responseHeaders: '',
+        }));
+        if (method === 'POST' && url === 'https://api.openai.com/v1/chat/completions') {
+            order.push('plan');
+            for (const text of [description, 'After your ACK', 'Original text absent', 'Done', 'return n + 1;', 'T1.2']) {
+                if (!data.includes(text)) errors.push('Missing planner evidence ' + text);
+            }
+            if (data.includes('unpublished draft')) errors.push('Sent a pending comment');
+            const delta = { content: JSON.stringify(plan) };
+            reply('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+        } else if (method === 'POST' && url === 'https://api.openai.com/v1/live/sessions') {
+            order.push('live');
+            const { session, transport } = JSON.parse(data);
+            window.fixture.start = session.input[1].content[0].text;
+            for (const text of [description, plan.opening, ...patches, ...commits.map((c) => c.commit.message)]) {
+                if (!session.input[0].content[0].text.includes(text)) errors.push('Missing voice context ' + text);
+            }
+            void answer(transport.sdp).then((sdp) => reply({ transport: { sdp } }, 201));
+        } else if (!['GET', 'HEAD'].includes(method)) {
+            errors.push(`Unexpected ${method} ${url}`);
+            reply('', 405);
+        } else if (url.endsWith('/pulls/12')) {
+            if (window.fixture.failLoad) reply('Simulated outage', 500);
+            else reply({ title: 'Count seats', body: description, base: { sha: base }, head: { sha: head }, commits: 2 });
+        } else if (url.includes('/pulls/12/commits?')) reply(commits);
+        else if (url.endsWith('/pull/12.patch')) reply(commits.map(({ sha }, i) =>
+            `From ${sha} Mon Sep 17 00:00:00 2001\nSubject: [PATCH] ok\n\n${patches[i]}`).join(''));
+        else if (url.includes('/issues/12/comments?')) reply([comment(1, 'ACK ' + first)]);
+        else if (url.includes('/pulls/12/reviews?')) reply([{ ...comment(2, ''), submitted_at: '2026-01-01T00:00:00Z' }]);
+        else if (url.includes('/pulls/12/comments?')) reply([
+            { ...comment(3, '\x60\x60\x60diff\n-    return n;\n+    return n + 1;\n\x60\x60\x60'), path: 'lib.cc', pull_request_review_id: 2 },
+            { ...comment(4, 'Done'), user: { login: 'author' }, in_reply_to_id: 3, pull_request_review_id: 2 },
+            { ...comment(5, 'unpublished draft'), in_reply_to_id: 3, pull_request_review_id: 6 },
+        ]);
+        else if (url.endsWith('/' + head + '/lib.cc')) reply('int count(int n) {\n    return n + 1;\n}');
+        else reply([]);
+    }
+    Object.assign(window, {
+        GM_getValue: (key: string, fallback: unknown) => values.has(key) ? values.get(key) : fallback,
+        GM_setValue: (key: string, value: unknown) => values.set(key, value),
+        GM_deleteValue: (key: string) => values.delete(key),
+        GM_listValues: () => [...values.keys()], GM_setClipboard() {}, GM_xmlhttpRequest: request,
+    });
+}
+
+const browser = await chromium.launch({
+    channel: 'chrome', headless: true,
+    args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--host-resolver-rules=MAP * ~NOTFOUND'],
+});
+try {
+    const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1360, height: 975 } });
+    const url = 'https://github.com/org/demo/pull/12/changes/' + 'b'.repeat(40);
+    const errors: string[] = [];
+    await context.route('**/*', (route) => {
+        const req = route.request();
+        if (!['GET', 'HEAD'].includes(req.method())) errors.push(req.method() + ' ' + req.url());
+        if (req.url() !== url || req.resourceType() !== 'document') return route.abort();
+        return route.fulfill({
+            contentType: 'text/html',
+            headers: { 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'" },
+            body: `<!doctype html><meta name="user-login" content="viewer"><main style="margin:150px 20px">
+                <div data-testid="diff-file" data-path="lib.cc"><h3>lib.cc</h3><table>
+                <tr><td id="diff-abcR2" data-line-number="2">2</td>
+                <td class="blob-code blob-code-addition">    return n + 1;</td></tr></table></div></main>`,
+        });
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(12_000);
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(url);
+    await page.evaluate(installFixture);
+    for (const file of ['node_modules/openpgp/dist/openpgp.min.js', 'node_modules/diff/dist/diff.min.js',
+        'node_modules/marked/lib/marked.umd.js', 'src/ACKtopus.js']) {
+        await page.evaluate(readFileSync(file, 'utf8') + '\n;void 0');
+    }
+    const guide = page.locator('#ack-voice-review');
+    const button = (name: string) => guide.getByRole('button', { name, exact: true });
+    const click = (name: string) => button(name).click();
+    const robot = page.locator('[data-ack-toolbar-dropdown-trigger="robot-recipe"]').locator('xpath=preceding-sibling::*[1]');
+    await page.evaluate(() => { window.fixture.failLoad = true; });
+    await robot.click({ delay: 620 });
+    await button('Retry').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.fixture.order), []);
+    await page.evaluate(() => { window.fixture.failLoad = false; });
+    await click('Retry');
+    await click('Guide only');
+    await button('Start voice').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.fixture.order), ['plan']);
+    await click('Follow-up');
+    await guide.locator('[data-branch="F1"]').click();
+    await guide.getByText('Original text absent', { exact: false }).waitFor();
+    await click('Inspect cited line');
+    await page.locator('[data-ack-voice-line]').waitFor();
+    await click('Tests');
+    for (const step of ['T1', 'T1.check', 'T1.2']) await guide.locator(`[data-branch="${step}"]`).click();
+    await guide.locator('.test-card .line').click();
+    await click('Start voice');
+    await click('Mute');
+    assert.equal(await page.evaluate(() => window.fixture.tracks[0].enabled), false);
+    assert.match(await page.evaluate(() => window.fixture.start), /Resume at review stop 2\.1 R4/);
+    await click('Unmute');
+    await page.evaluate(() => window.getSelection()!.selectAllChildren(document.querySelector('.blob-code-addition')!));
+    await click('Discuss');
+    await page.waitForFunction(() => window.fixture.messages.some((m) => m.includes('Selection') && m.includes('n + 1')));
+    await page.evaluate(() => window.fixture.send('show', '1.1', 'R2'));
+    await guide.locator('.line.selected').filter({ hasText: 'return n + 1' }).waitFor();
+    await page.waitForFunction(() => window.fixture.messages.some((m) => m.includes('response.create')));
+    await click('End');
+    await page.waitForFunction(() => window.fixture.messages.some((m) => m.includes('session.close')));
+    const result = await page.evaluate(() => ({
+        order: window.fixture.order, errors: window.fixture.errors, tracks: window.fixture.tracks.map((t) => t.readyState),
+    }));
+    assert.deepEqual([...errors, ...result.errors], []);
+    assert.deepEqual(result.order, ['plan', 'mic', 'live']);
+    assert.deepEqual(result.tracks, ['ended']);
+    console.log('Voice walkthrough passed in isolated Chrome with a local WebRTC peer.');
+} finally {
+    await browser.close();
+}

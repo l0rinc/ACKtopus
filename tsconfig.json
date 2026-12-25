@@ -1,15 +1,14 @@
 {
   "compilerOptions": {
-    "target": "es2016",
-    "module": "commonjs",
-    "allowJs": true,
-    "checkJs": false,
-    "noEmit": true,
-    "esModuleInterop": true,
-    "forceConsistentCasingInFileNames": true,
+    "target": "ES2023",
+    "rootDir": "src",
+    "module": "preserve",
+    "moduleDetection": "legacy",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": [],
     "strict": true,
-    "skipLibCheck": true,
-    "outDir": "dist"
+    "noEmitOnError": true,
+    "forceConsistentCasingInFileNames": true
   },
-  "include": ["src"]
+  "include": ["src/**/*.ts"]
 }

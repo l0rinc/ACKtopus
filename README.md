@@ -211,11 +211,19 @@ Settings can define repo mirror mappings such as `bitcoin/bitcoin=https://mirror
 
 ### 🤖 Robot recipes / Chat
 
-**Hold the Robot button for half a second** or choose **Review walkthrough** from its dropdown. A short click still runs the selected recipe. On a comparison page, click 🤖. Opening the walkthrough reads GitHub data without starting an AI request or opening the microphone.
+**Hold the Robot button for half a second** or choose **Review walkthrough** from its dropdown. A short click still runs the selected recipe. On a comparison page, click 🤖. The button animates as you hold it and while the guide is working. The progress bar counts five steps from loading GitHub data and mapping changes through guide preparation, microphone access and connection. The first two steps run locally with GitHub data. The guide waits for your choice before contacting OpenAI.
 
 Use **Map** to see the stack, choose a commit for its message, then step through stops or individual changed lines. **Back** returns to the exact stop after a detour. **Find** searches the loaded diffs and **Callers** looks for possible calls and declarations there. These matches cannot establish that a function has no other callers. The guide highlights matching code on GitHub and keeps a separate diff in the panel so you can visit another commit without leaving the page.
 
 **Guide only** uses the saved OpenAI key to prepare a spoken introduction, before and after summary, definitions, commit pitches and a suggested reading order. Where the evidence supports one, a clickable flow chart traces an example through the code. The guide sends PR details, messages, patches and related work to OpenAI, including private code when you start it on a private repository. Large inputs use excerpts. The panel identifies missing patches. It keeps the prepared revision until you close the guide.
+
+**Trace an example** gives a prediction for the same input before and after a commit, a way to challenge it and a possible alternative. **Key line** and **Show test** jump to cited changed lines when those references exist in the loaded patches. Check that the suggested test actually exercises the behavior. **Next unseen** helps you return to skipped changes after a detour. The count tracks visits to individual changed lines in this panel and never marks a file reviewed on GitHub.
+
+**Follow-up** shows your latest written vote, your GitHub approval or request for changes, and the last identified code ACK. Only a code ACK with a verified revision establishes the comparison point. If the author added commits, jump to the first one after your ACK. After a force-push, expand **Changed hunks since your ACK** to compare earlier and current patch excerpts when both revisions can be read. Check the surrounding code and any changes to the base as well.
+
+The guide prioritizes your own comments and replies claiming a fix, with up to 18 threads and checks against up to four files at the pinned head. An exact match can still be in the wrong place, and an equivalent edit may look different. Preparing the guide includes these posted comments and source excerpts. Pending reviews are excluded. An unavailable discussion, unsupported comparison or unresolvable ACK can leave part of this context unknown.
+
+**Tests** opens a collapsible tree of detected test excerpts. With a prepared guide, start with the everyday problem and an example. Expand **Set up**, **Do** and **Expect** for short pseudocode steps, then open an operation for its exact lines. The steps keep their execution order, including checks of the starting state and intermediate results. Click a line for the surrounding diff. Ask the voice guide to open the same branches or say “I know this part, next” to skip familiar background. A patch may show only part of a test. The local outline uses names, file paths and common assertion patterns, so it can miss custom frameworks. The original changes are always available in the full walkthrough.
 
 **Prepare & talk** prepares that same guide before requesting the microphone. [OpenAI Live](https://developers.openai.com/api/docs/guides/voice-webrtc) receives the initial review context including the patches that fit. The status shows how many were included. Ask the AI guide to go deeper, show the caller, compare a move, explain a test or return to the previous stop. The guide can retrieve more of the loaded changes and check surrounding source at the selected revision. Selections, pointed-at code, commit text and posted comment context follow your view automatically. **Discuss** directs the conversation to that focus.
 
@@ -379,7 +387,11 @@ The Overview, Conversation and Files changed views share comment identity and fi
 
 ## Development checks
 
-Local commits do not update an installed Tampermonkey copy: the userscript's update URL points to GitHub `master`. To try changes from this checkout, paste the contents of `src/ACKtopus.js` into the ACKtopus script in Tampermonkey, save, and reload the GitHub page. Jev badges also require the setting to be enabled and a TypeSafe key to be saved.
+Tampermonkey runs the checked-in [JavaScript userscript](src/ACKtopus.js). Installing that file needs no compiler. The standard installation checks GitHub `master` for updates, so local commits have no effect on it.
+
+Edit [ACKtopus.ts](src/ACKtopus.ts) and its declarations in `src/`. With Node 22.18+ or a current LTS, run `npm ci` once, then `npm run build`. The build type-checks the application and its embedded tests before replacing the JavaScript. Commit the regenerated file alongside the TypeScript.
+
+For development in Chrome, [allow Tampermonkey access to file URLs](https://www.tampermonkey.net/faq.php?locale=en&q=Q402) in the extension's details. After building, replace the contents of the **existing** ACKtopus entry in the Tampermonkey dashboard with `dist/ACKtopus.local.user.js` and save once. This small loader keeps the script's name and namespace, disables remote updates and loads the compiled file from this checkout. Keep `npm run watch` running while editing, then reload the page after a successful build. Refresh the loader if the checkout moves or the userscript header changes. To resume normal updates, restore the full `src/ACKtopus.js` in that entry.
 
 Bitcoin Core unit and functional test commands always enable wallet, external-signer, ZMQ, embedded ASMap, test binaries, command-line tools, benchmarks, and the chainstate helper with its kernel library.
 They use Debug builds and `-j10`, explicitly overriding disabled components in an existing CMake cache.
@@ -392,7 +404,7 @@ ACKtopus routes its GitHub reads through shared cached helpers. REST cache ident
 
 Comment enhancements process changed subtrees, avoid searching neighboring comments for editors, and filter possible controls before measuring their layout. Unchanged classes and ACKtopus-only decoration classes do not queue another editor refresh.
 
-- `pnpm run check` runs a Node syntax check over the userscript.
-- `pnpm run build` runs TypeScript over the JavaScript source without emitting files.
+- `npm test` checks the build tools and the userscript, rejects a stale generated file and runs Node's JavaScript syntax check.
+- `npm run test:voice` also launches an isolated headless instance of Google Chrome, which needs to be installed. It exercises the compiled userscript with a fake microphone, a local WebRTC peer and simulated responses. It has no access to your logged-in profile or keys. The test blocks outbound page requests.
 - The in-browser self-test runner runs when you click its button in ACKtopus settings. Opening Settings does not run tests or reset page state. Fixtures run in a sandboxed frame with mock settings and network access blocked. DOM checks inspect a copy of the current GitHub page. Settings reports skipped checks with reasons when the current tab or page state lacks the required controls.
 - Console errors from `collector.github.com/github/collect` are GitHub Hydro analytics failures, not ACKtopus requests.
