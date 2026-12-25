@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.423
+// @version      1.424
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -3049,7 +3049,7 @@
         if (!match)
             return null;
         const [, scope, vote, suffix] = match;
-        const sha = /^\s+(?:`|\[)?([0-9a-f]{7,40})(?=[\s`\].,:;!?)]|$)/i.exec(suffix)?.[1]?.toLowerCase();
+        const sha = /^(?:\s*:\s*|\s+)(?:`|\[|\()?([0-9a-f]{7,40})(?=[\s`\].,:;!?)]|$)/i.exec(suffix)?.[1]?.toLowerCase();
         if (!scope && !sha && !/^(?:[:.!]|\s*$)/.test(suffix))
             return null;
         const kind = vote.toLowerCase() === 'tack' ? 'tACK' : vote.toUpperCase();
@@ -13497,7 +13497,7 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
         }
         return items.filter(Boolean);
     }
-    function voiceDiscussion(viewer, head, results) {
+    function voiceDiscussion(viewer, head, results, author = '') {
         const published = (index) => results[index]?.status === 'fulfilled' ? results[index].value : [];
         const submitted = published(1).filter((r) => r.submitted_at && !/^PENDING$/i.test(r.state || ''));
         // Dismissing a vote doesn't unpublish the suggestions in its threads.
@@ -13509,6 +13509,7 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
         const candidates = [];
         let vote;
         let codeAck;
+        let objection;
         // A GitHub approval can have an empty body or only approve the approach.
         // Keep this evidence separate from an explicit code ACK.
         let decision;
@@ -13545,6 +13546,8 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
                         ack.sha = row.commit_id;
                     if (!vote || ack.at >= vote.at)
                         vote = ack;
+                    if (/\bNACK$/i.test(ack.type) && (!objection || ack.at >= objection.at))
+                        objection = ack;
                     if (ack.sha && /^(?:t?ACK)$/i.test(ack.type) && (!codeAck || ack.at >= codeAck.at))
                         codeAck = ack;
                     if (!row.body.trim().includes('\n'))
@@ -13572,19 +13575,30 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
         candidates.sort((a, b) => b.rank - a.rank || b.date.localeCompare(a.date));
         const partial = results.some((r) => r.status === 'rejected') || candidates.length > 18 ||
             candidates.some(({ rows }) => rows.length > 5);
-        return { viewerKnown: !!login, vote, codeAck, decision, partial, threads: candidates.slice(0, 18).map(({ rows, mine: own }, index) => {
+        if (!codeAck || (objection && objection.at < codeAck.at))
+            objection = undefined;
+        return { viewerKnown: !!login, vote, codeAck, objection, decision, partial, threads: candidates.slice(0, 18).map(({ rows, mine: own }, index) => {
                 const root = rows[0];
-                // Keep an earlier request by the viewer even in a long exchange.
-                const excerpt = rows.length > 5 ? [root, ...rows.slice(-4)] : rows;
-                if (own && !excerpt.some(mine))
-                    excerpt[1] = rows.findLast(mine);
-                const edit = root.path && voiceRequestedEdit(voiceExcerpt(root.body, Infinity));
+                // A reviewer can revise a suggestion later. Keep that request even
+                // if a long exchange follows, excluding counterexamples in replies.
+                let edit;
+                const request = root.path ? rows.findLast((r) => {
+                    const user = r.user?.login?.toLowerCase();
+                    if (r !== root && (!user || user === author.toLowerCase() ||
+                        (!mine(r) && user !== root.user?.login?.toLowerCase())))
+                        return false;
+                    edit = voiceRequestedEdit(voiceExcerpt(r.body, Infinity)) || undefined;
+                    return !!edit;
+                }) : undefined;
+                const keep = new Set([root, request, rows.findLast(mine)].filter((r) => !!r));
+                for (let i = rows.length - 1; i >= 0 && keep.size < 5; i--)
+                    keep.add(rows[i]);
+                const excerpt = rows.filter((row) => keep.has(row));
                 return {
-                    id: 'F' + (index + 1), url: root.html_url, path: root.path, mine: own,
-                    edit: edit || undefined,
+                    id: 'F' + (index + 1), url: (request || root).html_url, path: root.path, mine: own, edit,
                     thread: excerpt.map((r) => {
                         let text = voiceExcerpt(r.body, 600);
-                        if (r === root && edit && !text.includes(edit.newLine)) {
+                        if (r === request && edit && !text.includes(edit.newLine)) {
                             text += '\nRequested replacement\n\x60\x60\x60\n' + voiceExcerpt(edit.newLine, 600) + '\n\x60\x60\x60';
                         }
                         return `@${r.user?.login || '?'} ${(r.submitted_at || r.created_at || '').slice(0, 10)}\n${text}`;
@@ -13594,7 +13608,7 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
                 };
             }) };
     }
-    // Parse the original request before truncating the display or adding replies.
+    // Parse each request before truncating the display or joining the thread.
     function voiceRequestedEdit(body) {
         const first = body.replace(/\r\n/g, '\n');
         const suggestion = first.match(/^\x60{3}suggestion[ \t]*\n([\s\S]*?)\n\x60{3}[ \t]*$/im)?.[1];
@@ -13656,6 +13670,10 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
         const vote = history.codeAck || history.vote;
         if (!vote || !/^(?:t?ACK)$/i.test(vote.type) || !vote.sha)
             return;
+        if (history.objection || (history.decision?.type === 'Requested changes' && history.decision.at >= vote.at)) {
+            history.since = 'A subsequent objection needs re-review. No changes are assumed to be covered by the earlier ACK.';
+            return;
+        }
         history.since = 'Could not verify the ACKed revision. Check the original review.';
         let sha = vote.sha;
         const stack = review.commits.filter((c) => !c.historical);
@@ -13702,7 +13720,7 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
         signal.throwIfAborted();
         if (rows.every((r) => r.status === 'rejected'))
             return;
-        const history = voiceDiscussion(getCurrentGitHubLogin(), review.head, rows);
+        const history = voiceDiscussion(getCurrentGitHubLogin(), review.head, rows, review.author);
         const paths = new Map();
         for (const thread of history.threads) {
             const path = thread.path;
@@ -13752,7 +13770,8 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
             h.viewerKnown === false ? 'GitHub login unavailable. Could not identify your reviews.' : 'No personal ACK identified';
         const earlier = h.codeAck && h.vote !== h.codeAck && 'Previous code review · ' + describe(h.codeAck);
         const decision = h.decision && 'Your GitHub review · ' + describe(h.decision);
-        return [summary, earlier, decision, h.since, h.partial && 'Partial discussion only.', full && h.changes, full &&
+        const objection = h.objection && h.objection !== h.vote && 'Later objection · ' + describe(h.objection);
+        return [summary, earlier, objection, decision, h.since, h.partial && 'Partial discussion only.', full && h.changes, full &&
                 h.threads.map((t) => [t.id, t.mine && 'Your thread', t.path, t.thread, t.original, t.evidence].filter(Boolean).join('\n')).join('\n\n'),
         ].filter(Boolean).join('\n');
     }
@@ -13794,6 +13813,8 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
             links.append(link('Latest vote ↗', history.vote.url));
         if (history.codeAck && history.codeAck !== history.vote)
             links.append(link('Prior code ACK ↗', history.codeAck.url));
+        if (history.objection && history.objection !== history.vote)
+            links.append(link('Later objection ↗', history.objection.url));
         if (history.decision && history.decision.url !== history.vote?.url && history.decision.url !== history.codeAck?.url) {
             links.append(link('GitHub review ↗', history.decision.url));
         }
@@ -36580,6 +36601,29 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         review.history = voiceDiscussion('', review.head, rows);
         ackAssert(voiceHistoryBrief(review).includes('login unavailable'));
     });
+    ackTest('Voice preserves an explicit ACK revision but suspends the baseline after an objection', async () => {
+        const review = voiceFixture();
+        const pr = { owner: 'org', repo: 'demo', pr: 12 };
+        const prior = review.commits[0].sha;
+        const vote = (id, body) => ({
+            id, body, user: { login: 'me' }, created_at: `2026-01-0${id}T00:00:00Z`,
+            html_url: 'https://github.com/org/demo/pull/12#issuecomment-' + id,
+        });
+        const ack = { ...vote(1, '**tACK**: ' + prior), commit_id: review.head, submitted_at: vote(1, '').created_at };
+        const history = async (...comments) => {
+            const h = voiceDiscussion('me', review.head, [
+                { status: 'fulfilled', value: comments }, { status: 'fulfilled', value: [ack] }, { status: 'fulfilled', value: [] },
+            ]);
+            await voiceAckChanges(review, pr, h, new AbortController().signal);
+            return h;
+        };
+        ackEq((await history()).baseline, prior, 'named revision wins over submission revision');
+        const blocked = await history(vote(2, 'NACK'), vote(3, 'Concept ACK'));
+        ackEq(blocked.codeAck?.sha, prior, 'retains the historical review');
+        ackEq(blocked.objection?.type, 'NACK');
+        ackEq(blocked.baseline, undefined, 'a later concept vote cannot restore an earlier code ACK');
+        ackEq((await history(vote(2, 'Concept NACK'), vote(3, `ACK (${review.head})`))).baseline, review.head);
+    });
     ackTest('Voice verifies long suggestions before trimming the thread and keeps replies distinct', () => {
         const review = voiceFixture();
         const vote = { id: 1, submitted_at: '2026-01-01T00:00:00Z', html_url: 'https://github.com/org/demo/pull/12' };
@@ -36602,6 +36646,17 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackEq(voiceThreadEvidence(thread, code + '\n' + code).currentLine, undefined);
         review.history = history;
         ackAssert(!Object.hasOwn(voiceHistoryData(review, thread.id), 'edit'), 'raw replacement stays local');
+        const revised = { ...root, id: 4, in_reply_to_id: 2, html_url: vote.html_url + '#discussion_r4',
+            body: 'A revised request.\n\x60\x60\x60suggestion\nupdated();\n\x60\x60\x60' };
+        const more = Array.from({ length: 8 }, (_, i) => ({ ...reply, id: i + 5, body: 'Discussing this.' }));
+        const followUp = voiceDiscussion('me', review.head, [
+            { status: 'fulfilled', value: [] }, { status: 'fulfilled', value: [vote] },
+            { status: 'fulfilled', value: [root, revised, ...more, { ...reply, id: 13 }] },
+        ], 'author').threads[0];
+        ackEq(followUp.edit?.newLine, 'updated();');
+        ackEq(followUp.url, revised.html_url);
+        ackAssert(followUp.thread.includes('revised request') && followUp.thread.includes('Done.'));
+        ackEq(voiceThreadEvidence(followUp, code + '\nupdated();').currentLine, 3);
     });
     ackTest('Voice follows a Removed reply to a plain fenced replacement even on an outdated line', () => {
         const review = voiceFixture();

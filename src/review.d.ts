@@ -155,6 +155,7 @@ interface VoiceHistory {
     viewerKnown?: boolean;
     vote?: PostedAck;
     codeAck?: PostedAck;
+    objection?: PostedAck;
     decision?: Pick<PostedAck, 'url' | 'at' | 'sha'> & { type: 'Approved' | 'Requested changes' };
     baseline?: string;
     since?: string;
