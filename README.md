@@ -119,11 +119,13 @@ _Settings for tokens, providers, maintainer list, caches, and compact toolbar be
 - Revealing hidden conversations, issue timeline items, resolved threads, minimized comments, outdated sections, and deferred diffs in bulk
 - Navigating long PRs by comment, file, and commit, with optional timeline noise filtering
 - Reviewing diffs with GitHub-side whitespace and comment-minimizing checkboxes
+- Walking through a PR commit by commit and line by line, including its tests and what changed since your ACK, with an optional AI voice guide
 - Reviewing with LLM chat, local reproducer prompts, maintainer summaries, commit lightbulbs, selection helpers, and cached PR/commit infographics
 - Proofreading comments, PR descriptions, and selected prose with a diff preview before applying changes
 - Proofreading post and reply drafts on X using the configured model provider
 - Starting pending GitHub reviews and opening the review dialog from the Conversation tab
 - Keeping a personal PR review queue
+- Opening a PR for a branch you just pushed or force-pushed
 
 ## IRC discussion reader
 
