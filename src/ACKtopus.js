@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.446
+// @version      1.447
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -37075,10 +37075,26 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             return commit.stops.map((stop) => voiceMoveEvidence(commit, stop)?.differing);
         };
         ackDeepEq(changes(original, original.with(3, '        ||')), [['L4'], ['R5']], 'changing AND to OR changes the result');
+        const wrapped = ['namespace orders', '{', ...original, '}'];
+        ackDeepEq(changes(original, wrapped), [['L1'], ['R2', 'R4', 'R5', 'R10']]); // TODO The namespace surrounds the unchanged function.
+        const cases = [1, 2, 3].flatMap((n) => [`case ${n}:`, '    Save();', '    break;']);
+        const before = ['switch (op) {', ...cases, 'default: Fail();', '}'];
+        const after = ['switch (op) {', ...cases.slice(3), 'default: Abort();', '}'];
+        ackDeepEq(changes(before, after)[1], ['R3', 'R6', 'R9']); // TODO Removing case 1 leaves cases 2 and 3 intact.
         const calls = ['void Send() {', '    Validate();', '    Write();', '    Close();', '}'];
         const reordered = calls.with(1, calls[2]).with(2, calls[1]);
         ackDeepEq(changes(calls, reordered).map((keys) => keys?.length), [1, 1], 'writing before validation deserves a highlight');
         ackDeepEq(changes(original, ['', ...original]), [[], []], 'an added blank line does not change the condition');
+    });
+    ackTest('Voice review distinguishes an in-place edit from a similar block elsewhere', () => {
+        const commit = voiceCommit({ sha: 'a'.repeat(40) }, 'diff --git a/old.cc b/old.cc\n--- a/old.cc\n+++ b/old.cc\n@@ -1,4 +1,6 @@\n' +
+            '-Prepare();\n-Validate();\n-Send();\n-Close();\n' +
+            '+if (ready) {\n+    Prepare();\n+    Validate();\n+    Send();\n+    Close();\n+}\n' +
+            'diff --git a/new.cc b/new.cc\n--- a/new.cc\n+++ b/new.cc\n@@ -1 +1,6 @@\n // Retry\n' +
+            '+void Retry() {\n+    Prepare();\n+    Validate();\n+    Send();\n+}\n', 1);
+        ackDeepEq(commit.stops.map((s) => s.changes.length), [10, 5]);
+        const paths = commit.stops.map((s) => voiceMoveEvidence(commit, s)?.path);
+        ackDeepEq(paths, ['new.cc', 'old.cc']); // TODO All four calls remain in old.cc behind a guard.
     });
     ackTest('Voice guide and move button agree on where the selected code went', () => {
         const first = ['void First() {', '    Start();', '    Execute();', '    Finish();', '}'];
