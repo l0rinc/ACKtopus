@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.441
+// @version      1.442
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -36994,19 +36994,20 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const changed = voiceCommit({ sha: 'b'.repeat(40) }, commits[0].patch.replace('+    return a + 1;', '+    return a;'), 1);
         ackAssert(!voiceMoveEvidence(changed, changed.stops[1]), 'move with edits is not marked identical');
     });
+    // One removal hunk can supply blocks to several different files.
+    function voiceMoveFixture(removed, ...blocks) {
+        const add = blocks.map((lines, i) => `diff --git a/new${i}.h b/new${i}.h\n--- a/new${i}.h\n+++ b/new${i}.h\n` +
+            `@@ -1 +1,${lines.length + 1} @@\n #pragma once\n` + lines.map((line) => '+' + line + '\n').join('')).join('');
+        return voiceCommit({ sha: 'b'.repeat(40) }, 'diff --git a/old.cc b/old.cc\n--- a/old.cc\n+++ b/old.cc\n' +
+            `@@ -1,${removed.flat().length + removed.length} +1,${removed.length} @@\n` +
+            removed.map((lines) => lines.map((line) => '-' + line + '\n').join('') + ' // end\n').join('') + add, 1);
+    }
     ackTest('Voice review separates a pure move from a move that also edits, reindents or drops lines', () => {
         const old = ['int Total(const Items& items)', '{', '    int total{0};', '    for (const auto& item : items) total += item.size;',
             '    LogDebug("counted");', '    return total;', '}'];
         const removed = [old];
-        const commitFor = (...blocks) => {
-            const add = blocks.map((lines, i) => `diff --git a/new${i}.h b/new${i}.h\n--- a/new${i}.h\n+++ b/new${i}.h\n` +
-                `@@ -1 +1,${lines.length + 1} @@\n #pragma once\n` + lines.map((line) => '+' + line + '\n').join('')).join('');
-            return voiceCommit({ sha: 'b'.repeat(40) }, 'diff --git a/old.cc b/old.cc\n--- a/old.cc\n+++ b/old.cc\n' +
-                `@@ -1,${removed.flat().length + removed.length} +1,${removed.length} @@\n` +
-                removed.map((lines) => lines.map((line) => '-' + line + '\n').join('') + ' // end\n').join('') + add, 1);
-        };
         const labels = (...blocks) => {
-            const commit = commitFor(...blocks);
+            const commit = voiceMoveFixture(removed, ...blocks);
             return commit.stops.map((stop) => {
                 const match = voiceMoveEvidence(commit, stop);
                 return match && voiceMoveLabel(match);
@@ -37018,7 +37019,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackEq(labels(old.map((line) => '    ' + line))[1], 'Similar to 7 lines in old.cc · only spacing or order changed ↗');
         ackDeepEq(labels(edited, edited), [undefined, undefined, undefined], 'two equal candidates leave the origin open');
         ackDeepEq(labels(['int Total(const Items& items)', '{', '    return items.Sum(Weight::VIRTUAL, Rounding::UP);', '}']), [undefined, undefined], 'a rewrite is not a move');
-        const commit = commitFor(edited);
+        const commit = voiceMoveFixture(removed, edited);
         const body = document.createElement('div');
         voiceShowCommit(testDouble({ review: { ...voiceFixture(), commits: [commit] } }), body, { commit, stop: commit.stops[1] });
         ackDeepEq(Array.from(body.querySelectorAll('.edited'), (line) => line.textContent), ['R5+    for (const auto& item : items) total += item.weight;']);
@@ -37026,6 +37027,48 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         removed.push(small);
         ackDeepEq(labels(edited, small), ['4 identical lines in new1.h · 7 other changes here ↗', 'Similar to 7 lines in old.cc · 1 differs here, 2 only there ↗',
             '4 identical lines from old.cc · nothing else changed here ↗'], 'a larger similar block does not replace identical text');
+    });
+    ackTest('Voice move candidates stay ambiguous when a duplicate straddles the comparison limit', () => {
+        const original = ['void SendReport() {', '    Prepare();', '    Send();', '    Close();', '}'];
+        const edited = original.with(2, '    SendAgain();');
+        const filler = Array.from({ length: 149 }, (_, i) => ['void LongUnrelatedFunction' + i + '() {', '    CallSomethingUnrelated();', '    Finish();', '}']);
+        const commit = voiceMoveFixture([original], ...filler, edited, edited);
+        ackEq(commit.stops.length, 152);
+        ackEq(voiceMoveEvidence(commit, commit.stops[0])?.path, 'new149.h'); // TODO Both destinations contain the same edited function.
+    });
+    ackTest('Voice move highlights preserve standalone operators and execution order', () => {
+        const original = ['bool CanSend(const Order& order)', '{', '    return order.IsOpen()', '        &&', '        order.IsPaid();', '}'];
+        const changes = (before, after) => {
+            const commit = voiceMoveFixture([before], after);
+            return commit.stops.map((stop) => voiceMoveEvidence(commit, stop)?.differing);
+        };
+        ackDeepEq(changes(original, original.with(3, '        ||')), [[], []]); // TODO Changing AND to OR changes the result.
+        const calls = ['void Send() {', '    Validate();', '    Write();', '    Close();', '}'];
+        const reordered = calls.with(1, calls[2]).with(2, calls[1]);
+        ackDeepEq(changes(calls, reordered).map((keys) => keys?.length), [0, 0]); // TODO Writing before validation deserves a highlight.
+        ackDeepEq(changes(original, ['', ...original]), [[], []], 'an added blank line does not change the condition');
+    });
+    ackTest('Voice guide and move button agree on where the selected code went', () => {
+        const first = ['void First() {', '    Start();', '    Execute();', '    Finish();', '}'];
+        const second = ['void Second() {', '    SomethingElse();', '}'];
+        const commit = voiceMoveFixture([first, second], first.with(2, '    ExecuteTwice();'), second);
+        const review = { ...voiceFixture(), commits: [commit] };
+        const stops = commit.stops;
+        const body = document.createElement('div');
+        const deck = testDouble({ review, jump: (dest) => { target = dest?.stop?.path; } });
+        let target;
+        const inspect = (key) => {
+            const position = voicePosition(review, stops[0].id, key);
+            const data = voicePositionData(review, position);
+            body.replaceChildren();
+            voiceShowCommit(deck, body, position);
+            target = undefined;
+            body.querySelector('button.quiet')?.click();
+            return ['blockMatch' in data && data.blockMatch?.path, target, body.querySelector('.line.edited')?.textContent];
+        };
+        ackEq(stops[0].rows[2].text, '    Execute();');
+        ackDeepEq(inspect('L3'), ['new1.h', 'new1.h', undefined]); // TODO The selected call moved to new0.h with an edit.
+        ackDeepEq(inspect('L7'), ['new1.h', 'new1.h', undefined], 'the second function moved intact');
     });
     ackTest('Voice review loads one consistent PR revision, retries a missing patch and stops after navigation', async () => {
         const original = { gmFetch, fetchGithubDiffOrPatchText, fetchFullCommitPatch };
