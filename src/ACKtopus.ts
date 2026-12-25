@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.450
+// @version      1.451
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -18147,8 +18147,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
     // never decide whether a revision gets highlights.
     const HISTORY_DIFF_OPTIONS = { maxEditLength: 128 };
 
-    // Pair occurrences of the same token and keep the longest increasing
-    // sequence of matches. This takes O(n log n) even for repetitive input.
+    // Keep the longest increasing sequence of matching positions. A repeated
+    // token can still match later if an earlier pairing would cross a change.
     function* changedTokenRanges(before: string[], after: string[]) {
         // Keep repeated words in an inserted paragraph from taking matches
         // away from the unchanged text on either side.
@@ -18158,17 +18158,19 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             beforeEnd--;
             afterEnd--;
         }
-        const positions = new Map<string, number[]>();
-        for (let j = afterEnd - 1; j >= start; j--) {
+        const positions = new Map<string, { indices: number[]; uses: number; next: number }>();
+        for (let j = start; j < afterEnd; j++) {
             const word = after[j];
             if (!word.trim()) continue;
-            if (!positions.has(word)) positions.set(word, []);
-            positions.get(word)!.push(j);
+            if (!positions.has(word)) positions.set(word, { indices: [], uses: 0, next: 0 });
+            positions.get(word)!.indices.push(j);
+        }
+        for (let i = start; i < beforeEnd; i++) {
+            const entry = positions.get(before[i]);
+            if (entry) entry.uses++;
         }
         const tails: TokenAnchor[] = [];
-        for (let i = start; i < beforeEnd; i++) {
-            const j = positions.get(before[i])?.pop();
-            if (j === undefined) continue;
+        const match = (i: number, j: number) => {
             let lo = 0, hi = tails.length;
             while (lo < hi) {
                 const mid = (lo + hi) >>> 1;
@@ -18176,6 +18178,19 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 else hi = mid;
             }
             tails[lo] = { i, j, previous: tails[lo - 1] };
+        };
+        for (let i = start; i < beforeEnd; i++) {
+            const entry = positions.get(before[i]);
+            if (!entry) continue;
+            const { indices, uses } = entry;
+            // Pair very frequent tokens in order to keep the candidate count
+            // linear. Otherwise try every pairing, right to left so the same
+            // input token cannot extend a sequence more than once.
+            if (Math.min(uses, indices.length) > 4) {
+                if (entry.next < indices.length) match(i, indices[entry.next++]);
+            } else {
+                for (let k = indices.length - 1; k >= 0; k--) match(i, indices[k]);
+            }
         }
         const matches = [{ i: before.length, j: after.length }];
         for (let match = tails.at(-1); match; match = match.previous) matches.push(match);
@@ -37197,6 +37212,21 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const reordered = calls.with(1, calls[2]).with(2, calls[1]);
         ackDeepEq(changes(calls, reordered).map((keys) => keys?.length), [1, 1], 'writing before validation deserves a highlight');
         ackDeepEq(changes(original, ['', ...original]), [[], []], 'an added blank line does not change the condition');
+    });
+
+    ackTest('Large moves and edit history keep the surviving repeated statement unchanged', () => {
+        const calls = (name: string, n: number) => Array.from({ length: n }, (_, i) => `${name}(${i});`);
+        const rest = [...calls('Keep', 102), '}'];
+        const before = ['void Run() {', ...calls('Old', 65), 'break;', 'Process();', 'Save();', 'break;', 'Close();', ...rest];
+        const after = ['void Run() {', ...calls('New', 65), 'Process();', 'Write();', 'break;', 'Stop();', ...rest];
+        // The 65 replacements alone exceed the bounded shortest-edit search.
+        for (const [from, to] of [[before, after], [after, before]]) {
+            const commit = voiceMoveFixture([from], to);
+            const changed = commit.stops.map((stop) => voiceMoveEvidence(commit, stop)!.differing.length);
+            const [removed, added] = from === before ? [68, 67] : [67, 68];
+            ackDeepEq(changed, [removed, added], 'only one break was added or removed');
+            ackDeepEq(countDiffLines(from.join('\n'), to.join('\n'), HISTORY_DIFF_OPTIONS), { added, removed });
+        }
     });
 
     ackTest('Voice review distinguishes an in-place edit from a similar block elsewhere', () => {
