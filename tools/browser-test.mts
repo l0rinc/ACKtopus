@@ -70,9 +70,8 @@ const browser = await chromium.launch({
 });
 try {
     const errors: string[] = [];
-    const skipped = new Set<string>();
-    let total = 0;
-    for (const [tab, body] of [['', conversation], ['/changes', changes]]) {
+    // The tabs share nothing, so run them side by side.
+    const results = await Promise.all([['', conversation], ['/changes', changes]].map(async ([tab, body]) => {
         const context = await browser.newContext({ serviceWorkers: 'block' });
         const url = 'https://github.com/org/demo/pull/12' + tab;
         await context.route('**/*', route => {
@@ -118,22 +117,19 @@ try {
         assert.ok(result.passed > 0);
         assert.equal(result.passed + result.skippedTests.length, result.total);
         assert.equal(await page.locator('iframe.ack-self-test-frame').count(), 0);
-        if (!tab) {
-            assert.equal(await page.locator('#reaction').getAttribute('aria-pressed'), 'true');
-            for (const { name } of result.skippedTests) skipped.add(name);
-            total = result.total;
-        } else {
-            assert.equal(await page.locator('textarea[name="comment[body]"]').inputValue(), 'Keep this draft.');
-            assert.equal(result.total, total);
-            const absent = new Set(result.skippedTests.map(test => test.name));
-            for (const name of skipped) if (!absent.has(name)) skipped.delete(name);
-        }
-        console.log(`${tab || '/conversation'} passed ${result.passed} of ${total}, ${result.skippedTests.length} skipped`);
+        if (!tab) assert.equal(await page.locator('#reaction').getAttribute('aria-pressed'), 'true');
+        else assert.equal(await page.locator('textarea[name="comment[body]"]').inputValue(), 'Keep this draft.');
+        console.log(`${tab || '/conversation'} passed ${result.passed} of ${result.total}, ${result.skippedTests.length} skipped`);
         await context.close();
-    }
+        return result;
+    }));
+    const [first, second] = results;
     assert.deepEqual(errors, []);
-    assert.deepEqual([...skipped], [], 'Checks that never ran on either tab');
-    console.log(`All ${total} checks passed across both pages.`);
+    assert.equal(second.total, first.total);
+    const absent = new Set(second.skippedTests.map(test => test.name));
+    const never = first.skippedTests.map(test => test.name).filter(name => absent.has(name));
+    assert.deepEqual(never, [], 'Checks that never ran on either tab');
+    console.log(`All ${first.total} checks passed across both pages.`);
 } finally {
     await browser.close();
 }
