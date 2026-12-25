@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.428
+// @version      1.429
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -3190,7 +3190,7 @@
         err.githubRepoAccessDenied = true;
         return err;
     }
-    function rememberGithubPatRepoAccess(url, headers, access) {
+    function rememberGithubPatRepoAccess(url, headers, access, fromCache = false) {
         if (!headers?.Authorization)
             return;
         const repoKey = githubApiRepoKey(url);
@@ -3200,6 +3200,13 @@
         const key = githubPatRepoAccessKey(repoKey, pat);
         if (!key || repoKey.toLowerCase() !== currentGithubRepoKey().toLowerCase())
             return;
+        // Cached metadata can spare a probe on a new page. It predates any
+        // live result on this page, including a failed Settings check.
+        if (fromCache) {
+            if (!_githubPatRepoAccess.has(key))
+                _githubPatRepoAccess.set(key, access);
+            return;
+        }
         _githubPatRepoAccess.set(key, access);
         refreshGithubPatStatus();
         if (access !== 'denied' || _githubPatRepoAccessWarned.has(key))
@@ -3241,17 +3248,28 @@
         if (existing)
             return existing;
         const url = `https://api.github.com/repos/${repoKey.split('/').map(encodeURIComponent).join('/')}`;
+        // Only a check started after the rejection can lift the pause. An
+        // earlier repository read may still be in flight when another request
+        // returns 401.
+        const retrying = force && pat === _githubBadPat;
+        function resumeToken() {
+            if (!retrying || pat !== githubPatValue() || pat !== _githubBadPat)
+                return;
+            _githubBadPat = '';
+            refreshGithubPatStatus();
+        }
         const request = gmFetch(url, {
             freshForMs: force ? 0 : 30000,
             skipRepoAccessProbe: true,
             ...(force && { requireAuth: true, headers: { Authorization: githubAuthHeaderValue(pat) } }),
         }).then(() => {
-            if (force && pat === githubPatValue() && pat === _githubBadPat) {
-                _githubBadPat = '';
-                refreshGithubPatStatus();
-            }
+            resumeToken();
             return true;
-        }).catch((error) => {
+        }, (error) => {
+            // A permission response supersedes an old 401 for other reads,
+            // while this repository keeps its restriction and warning.
+            if (error?.githubRepoAccessDenied || (error?.status === 403 && !isGithubRateLimitedError(error)))
+                resumeToken();
             if (error?.githubRepoAccessDenied)
                 throw githubRepoAccessError(repoKey, url);
             throw error;
@@ -3274,12 +3292,14 @@
         }
         catch (error) {
             const code = error?.status;
-            if (saved === githubPatValue() && repoKey === currentGithubRepoKey() && code !== 401 && code !== 404) {
-                status.dataset.checkError = isGithubRateLimitedError(error)
-                    ? 'GitHub rate limited the check. Try again after the limit resets.'
-                    : code === 403
-                        ? GITHUB_PAT_RESTRICTED
-                        : `Could not verify the token${code ? ` (HTTP ${code})` : ''}. Try again later.`;
+            const limited = isGithubRateLimitedError(error);
+            // Authentication and permission failures already have a status.
+            // Keep only the temporary failures local to this Settings panel.
+            if (saved === githubPatValue() && repoKey === currentGithubRepoKey() && (limited || ![401, 403, 404].includes(code ?? 0))) {
+                const reason = code ? ` (HTTP ${code})` : '';
+                status.dataset.checkError = limited
+                    ? `GitHub rate limited the check${reason}. Try again after the limit resets.`
+                    : `Could not verify the token${reason}. Try again later.`;
             }
         }
         finally {
@@ -3343,7 +3363,11 @@
         input.style.borderColor = invalid || denied ? '#d29922' : '#30363d';
     }
     function refreshGithubPatStatus() {
-        updateGithubPatStatus(document.querySelector('#ack-github-pat'), document.getElementById('ack-github-pat-status'));
+        const status = document.getElementById('ack-github-pat-status');
+        if (!status)
+            return;
+        delete status.dataset.checkError;
+        updateGithubPatStatus(document.querySelector('#ack-github-pat'), status);
     }
     function githubResponseSnippet(response) {
         return String(response?.responseText || '').slice(0, 120);
@@ -3734,7 +3758,7 @@
             Math.max(0, Math.min(GITHUB_HTTP_CACHE_MAX_AGE_MS, Number(freshForMs) || 0));
         if (cached && freshness > 0 && githubHttpCacheIsFresh(url, cached, freshness)) {
             if (currentRepoRequest && apiPath === repoRootPath)
-                rememberGithubPatRepoAccess(url, baseHeaders, 'allowed');
+                rememberGithubPatRepoAccess(url, baseHeaders, 'allowed', true);
             return Promise.resolve(cached.data);
         }
         const request = new Promise((resolve, reject) => {
@@ -51752,7 +51776,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const auth = [];
         input.value = 'test-recheck-token';
         GM_setValue('github_pat', input.value);
-        const replies = [401, 503, 403, 200];
+        const replies = [401, 503, 403, 401, 404, 200];
         GM_xmlhttpRequest = (options) => {
             auth.push(options.headers?.Authorization || '');
             const code = replies.shift();
@@ -51766,14 +51790,80 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             ackEq(auth.length, 1, 'opening Settings does not automatically retry rejected credentials');
             await verifyGithubPatForCurrentRepo(input, status, true);
             ackAssert(status.title.includes('503') && !status.dataset.checking, 'a service error does not leave a pending check');
+            ackEq(patAuthHeaderValue(), '', 'a failed connection or GitHub outage cannot restore the token');
             await verifyGithubPatForCurrentRepo(input, status, true);
             ackAssert(status.title.includes('403'), 'explains a restriction separately');
+            ackEq(patAuthHeaderValue(), 'Bearer test-recheck-token', 'the restriction applies to this endpoint only');
+            await verifyGithubPatForCurrentRepo(input, status, true);
+            ackEq(patAuthHeaderValue(), '', 'a new rejection pauses the token again');
+            await verifyGithubPatForCurrentRepo(input, status, true);
+            ackAssert(status.title.includes('404') && !status.title.includes('401'), 'the current repository response supersedes the earlier rejection');
+            ackEq(githubPatRepoAccessState(currentGithubRepoKey()), 'denied', 'the failed repository stays blocked');
+            ackEq(patAuthHeaderValue(), 'Bearer test-recheck-token', 'other repositories can use the saved token');
             await verifyGithubPatForCurrentRepo(input, status, true);
             ackEq(status.textContent, '✅', 'a successful recheck replaces the stale rejection');
             ackEq(patAuthHeaderValue(), 'Bearer test-recheck-token', 'ordinary reads now use the token again');
             input.value = 'unsaved-value';
             await verifyGithubPatForCurrentRepo(input, status, true);
-            ackDeepEq(auth, Array(4).fill('Bearer test-recheck-token'), 'no anonymous retries or submission of a draft token');
+            ackDeepEq(auth, Array(6).fill('Bearer test-recheck-token'), 'no anonymous retries or submission of a draft token');
+        }
+        finally {
+            GM_xmlhttpRequest = originalRequest;
+            GM_deleteValue('github_pat');
+        }
+    });
+    ackTest('fresh GitHub responses replace a temporary Settings error', async () => {
+        const originalRequest = GM_xmlhttpRequest;
+        const input = document.createElement('input');
+        const status = document.createElement('span');
+        input.id = 'ack-github-pat';
+        input.value = 'test-settings-refresh';
+        status.id = 'ack-github-pat-status';
+        document.body.append(input, status);
+        GM_setValue('github_pat', input.value);
+        GM_xmlhttpRequest = ({ onload }) => onload({ status: 503, responseText: '' });
+        try {
+            const url = `https://api.github.com/repos/${currentGithubRepoKey()}`;
+            const headers = ghApiHeaders();
+            await verifyGithubPatForCurrentRepo(input, status);
+            ackAssert(status.title.includes('503'), 'reports the unavailable service');
+            rememberGithubPatRepoAccess(url, headers, 'allowed', true);
+            ackAssert(status.title.includes('503'), 'a cached response cannot erase the failure');
+            rememberGithubPatRepoAccess(url, headers, 'allowed');
+            ackEq(status.textContent, '✅', 'a newer authenticated read clears the transient error');
+            await verifyGithubPatForCurrentRepo(input, status);
+            ackAssert(status.title.includes('503'), 'a failed check overrides an old success');
+            rememberGithubAuthFailure({ status: 401, responseText: '' }, headers, url);
+            ackAssert(status.title.includes('401') && input.getAttribute('aria-invalid') === 'true', 'a new rejection matches the field state');
+        }
+        finally {
+            input.remove();
+            status.remove();
+            GM_xmlhttpRequest = originalRequest;
+            GM_deleteValue('github_pat');
+        }
+    });
+    ackTest('an earlier repository check cannot undo a newer token rejection', async () => {
+        const originalRequest = GM_xmlhttpRequest;
+        const requests = [];
+        const input = document.createElement('input');
+        const status = document.createElement('span');
+        input.value = 'test-pending-token';
+        GM_setValue('github_pat', input.value);
+        GM_xmlhttpRequest = (options) => { requests.push(options); };
+        try {
+            const pending = verifyGithubPatForCurrentRepo(input, status);
+            const graph = patGraphQL('query { viewer { login } }', {}).catch(error => error);
+            requests[1].onload({ status: 401, responseText: '' });
+            ackEq((await graph).status, 401);
+            requests[0].onload({ status: 200, responseText: '{}' });
+            await pending;
+            ackEq(patAuthHeaderValue(), '', 'the newer rejection still pauses ordinary reads');
+            ackAssert(status.title.includes('401'), 'the old success cannot turn the token green');
+            const retry = verifyGithubPatForCurrentRepo(input, status, true);
+            requests[2].onload({ status: 200, responseText: '{}' });
+            await retry;
+            ackEq(status.textContent, '✅', 'a check after the rejection can restore the token');
         }
         finally {
             GM_xmlhttpRequest = originalRequest;

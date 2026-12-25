@@ -415,7 +415,7 @@ In Settings, **Create fine-grained read token** opens GitHub’s form with Pull 
 
 On a pull request or issue, **Recheck saved token** asks GitHub for repository metadata with the saved token and reports the result beside the field and in the console. A green check confirms access to that metadata. Individual endpoints may need additional permissions. A public fallback cannot turn the check green.
 
-- After HTTP 401, ACKtopus pauses the token on this page. Save a replacement or use **Recheck saved token** to resume after a successful check.
+- After HTTP 401, ACKtopus pauses the token on this page. Save a replacement or use **Recheck saved token**. A new 403 or 404 restriction applies to the affected endpoint or repository. A timeout or rate limit leaves the pause in place.
 - HTTP 403 can apply to a single endpoint. Check repository access and organization restrictions. Other endpoints can still use the token. Rate limits are reported separately.
 - HTTP 404 on the repository itself triggers page and DOM fallbacks for that repository. A missing comment or pull request leaves the token enabled.
 
