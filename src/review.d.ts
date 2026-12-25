@@ -33,8 +33,8 @@ interface VoiceMove {
     count: number;
     exact: boolean;
     others: number; // remaining changes in this stop
-    differing: string[]; // changed lines here without an identical line there
-    missing: number; // changed lines there without an identical line here
+    differing: string[]; // edited or reordered line IDs in this block
+    missing: number; // corresponding count in the other block
 }
 
 interface VoiceBlock {

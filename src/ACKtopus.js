@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.444
+// @version      1.445
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14660,36 +14660,39 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 groups.get(text).push({ stop, sign, rows, weight });
             }
         }
-        // Lines of a block without an identical line in the other one. Braces and blank lines carry no evidence.
-        const unmatched = ({ rows }, other) => {
-            const left = new Map();
-            for (const { text } of other.rows)
-                left.set(text.trim(), (left.get(text.trim()) || 0) + 1);
-            return rows.filter(({ text }) => {
-                const count = left.get(text.trim()) || 0;
-                if (count)
-                    left.set(text.trim(), count - 1);
-                return !count && /\w/.test(text);
+        const record = (block, other, exact, differing, missing) => {
+            const { stop, sign, rows } = other;
+            const known = moves.get(block.stop.id);
+            if (known && ((known.exact && !exact) || known.count >= rows.length))
+                return;
+            moves.set(block.stop.id, {
+                id: stop.id, path: (sign === '-' && stop.oldPath) || stop.path, line: rows[0].key, sign, count: rows.length, exact,
+                others: block.stop.changes.length - block.rows.length, differing, missing,
             });
         };
-        const link = (pair, exact) => {
-            for (const [block, other] of [pair, [...pair].reverse()]) {
-                const { stop, sign, rows } = other;
-                const known = moves.get(block.stop.id);
-                if (known && ((known.exact && !exact) || known.count >= rows.length))
-                    continue;
-                moves.set(block.stop.id, {
-                    id: stop.id, path: (sign === '-' && stop.oldPath) || stop.path, line: rows[0].key, sign, count: rows.length, exact,
-                    others: block.stop.changes.length - block.rows.length,
-                    differing: exact ? [] : unmatched(block, other).map((row) => row.key), missing: exact ? 0 : unmatched(other, block).length,
-                });
+        const link = (from, to, exact) => {
+            const removed = [], added = [];
+            if (!exact) {
+                // Braces and operators make poor anchors for finding a move,
+                // but changing them or the order of calls can change behavior.
+                const before = from.rows.filter((row) => row.text.trim());
+                const after = to.rows.filter((row) => row.text.trim());
+                const key = (row) => row.text.trim() + (row.noNewline ? '' : '\n');
+                for (const range of changedTokenRanges(before.map(key), after.map(key))) {
+                    for (let i = range.oldStart; i < range.oldEnd; i++)
+                        removed.push(before[i].key);
+                    for (let i = range.newStart; i < range.newEnd; i++)
+                        added.push(after[i].key);
+                }
             }
+            record(from, to, exact, removed, added.length);
+            record(to, from, exact, added, removed.length);
         };
         const rest = [];
         for (const group of groups.values()) {
             const [a, b] = group;
             if (group.length === 2 && a.sign !== b.sign && a.stop !== b.stop)
-                link(group, true);
+                link(a, b, true);
             else if (!b)
                 rest.push(a);
             else {
@@ -14740,7 +14743,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         }
         for (const [from, { partner }] of best) {
             if (from.sign === '-' && !from.ambiguous && partner && !partner.ambiguous && best.get(partner)?.partner === from) {
-                link([from, partner], false);
+                link(from, partner, false);
             }
         }
         return moves;
@@ -14755,9 +14758,9 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             const rest = match.others ? `${match.others} other change${match.others === 1 ? '' : 's'} here` : 'nothing else changed here';
             return `${match.count} identical lines ${match.sign === '-' ? 'from' : 'in'} ${match.path} · ${rest} ↗`;
         }
-        const edits = [match.differing.length && `${match.differing.length} differ${match.differing.length === 1 ? 's' : ''} here`, match.missing && `${match.missing} only there`]
-            .filter(Boolean).join(', ');
-        return `Similar to ${match.count} lines in ${match.path} · ${edits || 'only spacing or order changed'} ↗`;
+        const edits = match.differing.length || match.missing
+            ? `${match.differing.length} changed here, ${match.missing} there` : 'only whitespace differs';
+        return `Similar to ${match.count} lines in ${match.path} · ${edits} ↗`;
     }
     function voiceSearch(review, query, callers = false) {
         const text = String(query || '').trim();
@@ -15606,7 +15609,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             const line = voiceLineButton(deck, commit, stop, candidate, candidate === row);
             if (match?.differing.includes(candidate.key)) {
                 line.classList.add('edited');
-                line.title = 'No identical line in ' + match.path;
+                line.title = 'Changed or reordered relative to ' + match.path;
             }
             code.append(line);
         }
@@ -37040,8 +37043,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         };
         ackDeepEq(labels(old), ['7 identical lines in new0.h · nothing else changed here ↗', '7 identical lines from old.cc · nothing else changed here ↗']);
         const edited = old.map((line) => line.replace('item.size', 'item.weight')).filter((line) => !line.includes('LogDebug'));
-        ackDeepEq(labels(edited), ['Similar to 6 lines in new0.h · 2 differ here, 1 only there ↗', 'Similar to 7 lines in old.cc · 1 differs here, 2 only there ↗']);
-        ackEq(labels(old.map((line) => '    ' + line))[1], 'Similar to 7 lines in old.cc · only spacing or order changed ↗');
+        ackDeepEq(labels(edited), ['Similar to 6 lines in new0.h · 2 changed here, 1 there ↗', 'Similar to 7 lines in old.cc · 1 changed here, 2 there ↗']);
+        ackEq(labels(old.map((line) => '    ' + line))[1], 'Similar to 7 lines in old.cc · only whitespace differs ↗');
         ackDeepEq(labels(edited, edited), [undefined, undefined, undefined], 'two equal candidates leave the origin open');
         ackDeepEq(labels(['int Total(const Items& items)', '{', '    return items.Sum(Weight::VIRTUAL, Rounding::UP);', '}']), [undefined, undefined], 'a rewrite is not a move');
         const commit = voiceMoveFixture(removed, edited);
@@ -37050,7 +37053,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackDeepEq(Array.from(body.querySelectorAll('.edited'), (line) => line.textContent), ['R5+    for (const auto& item : items) total += item.weight;']);
         const small = ['int Nothing(const Items&)', '{', '    return 0;', '}'];
         removed.push(small);
-        ackDeepEq(labels(edited, small), ['4 identical lines in new1.h · 7 other changes here ↗', 'Similar to 7 lines in old.cc · 1 differs here, 2 only there ↗',
+        ackDeepEq(labels(edited, small), ['4 identical lines in new1.h · 7 other changes here ↗', 'Similar to 7 lines in old.cc · 1 changed here, 2 there ↗',
             '4 identical lines from old.cc · nothing else changed here ↗'], 'a larger similar block does not replace identical text');
     });
     ackTest('Voice move candidates stay ambiguous when a duplicate straddles the comparison limit', () => {
@@ -37067,10 +37070,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const commit = voiceMoveFixture([before], after);
             return commit.stops.map((stop) => voiceMoveEvidence(commit, stop)?.differing);
         };
-        ackDeepEq(changes(original, original.with(3, '        ||')), [[], []]); // TODO Changing AND to OR changes the result.
+        ackDeepEq(changes(original, original.with(3, '        ||')), [['L4'], ['R5']], 'changing AND to OR changes the result');
         const calls = ['void Send() {', '    Validate();', '    Write();', '    Close();', '}'];
         const reordered = calls.with(1, calls[2]).with(2, calls[1]);
-        ackDeepEq(changes(calls, reordered).map((keys) => keys?.length), [0, 0]); // TODO Writing before validation deserves a highlight.
+        ackDeepEq(changes(calls, reordered).map((keys) => keys?.length), [1, 1], 'writing before validation deserves a highlight');
         ackDeepEq(changes(original, ['', ...original]), [[], []], 'an added blank line does not change the condition');
     });
     ackTest('Voice guide and move button agree on where the selected code went', () => {
