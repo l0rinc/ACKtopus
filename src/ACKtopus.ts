@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.439
+// @version      1.440
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -35850,12 +35850,6 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             jumpDiffSearchToken++;
             jumpDiffSearchRunning = false;
         };
-        const scheduleJumpDiffSearch = () => {
-            // Patches are independent of the search term. Keep one loader across keystrokes.
-            if (jumpDiffSearchRunning || commitDiffSearchText.size === commits.length) return;
-            if (jumpDiffSearchTimer) clearTimeout(jumpDiffSearchTimer);
-            jumpDiffSearchTimer = window.setTimeout(runJumpDiffSearch, 250);
-        };
         const closeJumpMenu = () => {
             cancelJumpDiffSearch();
             jumpMenu.style.display = 'none';
@@ -35872,9 +35866,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 document.addEventListener('keydown', onJumpKeydown, true);
             }
             jumpQuery = normalizeCommitSearchQuery(jumpSearch.value);
-            // Closing stops the downloads but keeps the text, so reopening continues them.
-            if (jumpQuery) scheduleJumpDiffSearch();
-            else cancelJumpDiffSearch();
+            if (!jumpQuery) cancelJumpDiffSearch();
             diffMatches = 0;
             let first = -1;
             for (const [idx, item] of jumpItems.entries()) {
@@ -35929,6 +35921,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const filterJumpItems = (e: Event) => {
             if ('isComposing' in e && e.isComposing) return;
             openJumpMenu();
+            // Patches are independent of the search term. Keep one loader across keystrokes.
+            if (!jumpQuery || jumpDiffSearchRunning || commitDiffSearchText.size === commits.length) return;
+            if (jumpDiffSearchTimer) clearTimeout(jumpDiffSearchTimer);
+            jumpDiffSearchTimer = window.setTimeout(runJumpDiffSearch, 250);
         };
         jumpSearch.addEventListener('focus', () => {
             jumpSearch.style.borderColor = '#58a6ff';
@@ -64548,22 +64544,16 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             ackEq(calls, 4, 'no search while composing');
         }));
 
-    ackTest('commit chooser continues an interrupted diff search when it reopens with the same text', () =>
-        withCommitChooser(async ({ bar, search, escape, tick }) => {
-            fetchCommitPatch = () => new Promise<string>(() => {});
-            await search('needle');
-            ackAssert(bar.textContent.includes('Searching diffs 0/6'), 'started');
-            escape();
-            const loaded: string[] = [];
-            fetchCommitPatch = async (_pr, sha) => {
-                loaded.push(sha);
-                return '+needle';
-            };
-            bar.querySelector<HTMLInputElement>('input[type="search"]')!.click();
+    ackTest('commit chooser reports the search during the typing delay and starts over when reopened', () =>
+        withCommitChooser(async ({ bar, search, escape }) => {
+            fetchCommitPatch = async () => '+needle';
+            const typed = search('needle');
             ackAssert(bar.textContent.includes('Searching diffs 0/6'), 'does not ask for text that is already there');
-            await tick();
-            ackEq(new Set(loaded).size, 6, 'loads every missing patch');
-            ackAssert(bar.textContent.includes('Diff search complete, 6 hits'), 'finds the kept text');
+            await typed;
+            ackAssert(bar.textContent.includes('Diff search complete, 6 hits'), 'finds every patch');
+            escape();
+            bar.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!.click();
+            ackEq(bar.querySelector<HTMLInputElement>('input[type="search"]')!.value, '', 'the commit button shows every commit again');
         }));
 
     ackTest('commit chooser updates only the matching row as each patch arrives', () =>
