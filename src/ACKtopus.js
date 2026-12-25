@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.429
+// @version      1.430
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -35426,9 +35426,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             return (commitDiffSearchText.get(commit.sha) || '').includes(query);
         };
         const updateJumpDiffStatus = () => {
+            const loaded = commitDiffSearchText.size;
+            // The first patches load after a short typing delay.
+            const searching = jumpDiffSearchRunning ||
+                (!!jumpQuery && loaded < commits.length && !commitDiffFailedAt.size);
             emptyJumpSearch.style.display = activeJumpIdx < 0 ? 'block' : 'none';
             if (activeJumpIdx < 0) {
-                emptyJumpSearch.textContent = jumpDiffSearchRunning
+                emptyJumpSearch.textContent = searching
                     ? 'No matching commits yet, still searching diffs'
                     : 'No matching commits';
             }
@@ -35437,16 +35441,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 jumpDiffStatus.textContent = '';
                 return;
             }
-            const loaded = commitDiffSearchText.size;
             const hits = diffMatches ? `, ${diffMatches} hit${diffMatches === 1 ? '' : 's'}` : '';
             jumpDiffStatus.style.display = 'block';
-            jumpDiffStatus.textContent = jumpDiffSearchRunning
+            jumpDiffStatus.textContent = searching
                 ? `Searching diffs ${loaded}/${commits.length}${hits}`
                 : loaded === commits.length
                     ? `Diff search complete${hits}`
-                    : commitDiffFailedAt.size
-                        ? `Diff search incomplete, ${commitDiffFailedAt.size} could not be loaded`
-                        : 'Type to search commit diffs';
+                    : `Diff search incomplete, ${commitDiffFailedAt.size} could not be loaded`;
         };
         const paintJumpItem = (item) => {
             const idx = Number(item.dataset.ackIndex || '-1');
@@ -35496,6 +35497,14 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             jumpDiffSearchToken++;
             jumpDiffSearchRunning = false;
         };
+        const scheduleJumpDiffSearch = () => {
+            // Patches are independent of the search term. Keep one loader across keystrokes.
+            if (jumpDiffSearchRunning || commitDiffSearchText.size === commits.length)
+                return;
+            if (jumpDiffSearchTimer)
+                clearTimeout(jumpDiffSearchTimer);
+            jumpDiffSearchTimer = window.setTimeout(runJumpDiffSearch, 250);
+        };
         const closeJumpMenu = () => {
             cancelJumpDiffSearch();
             jumpMenu.style.display = 'none';
@@ -35513,7 +35522,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 document.addEventListener('keydown', onJumpKeydown, true);
             }
             jumpQuery = normalizeCommitSearchQuery(jumpSearch.value);
-            if (!jumpQuery)
+            // Closing stops the downloads but keeps the text, so reopening continues them.
+            if (jumpQuery)
+                scheduleJumpDiffSearch();
+            else
                 cancelJumpDiffSearch();
             diffMatches = 0;
             let first = -1;
@@ -35582,12 +35594,6 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             if ('isComposing' in e && e.isComposing)
                 return;
             openJumpMenu();
-            // Patches are independent of the search term. Keep one loader across keystrokes.
-            if (!jumpQuery || jumpDiffSearchRunning || commitDiffSearchText.size === commits.length)
-                return;
-            if (jumpDiffSearchTimer)
-                clearTimeout(jumpDiffSearchTimer);
-            jumpDiffSearchTimer = window.setTimeout(runJumpDiffSearch, 250);
         };
         jumpSearch.addEventListener('focus', () => {
             jumpSearch.style.borderColor = '#58a6ff';
@@ -59720,6 +59726,22 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         await search('other', true);
         ackEq(escape(true), false, 'IME may dismiss its own popup');
         ackEq(calls, 4, 'no search while composing');
+    }));
+    ackTest('commit chooser continues an interrupted diff search when it reopens with the same text', () => withCommitChooser(async ({ bar, search, escape, tick }) => {
+        fetchCommitPatch = () => new Promise(() => { });
+        await search('needle');
+        ackAssert(bar.textContent.includes('Searching diffs 0/6'), 'started');
+        escape();
+        const loaded = [];
+        fetchCommitPatch = async (_pr, sha) => {
+            loaded.push(sha);
+            return '+needle';
+        };
+        bar.querySelector('input[type="search"]').click();
+        ackAssert(bar.textContent.includes('Searching diffs 0/6'), 'does not ask for text that is already there');
+        await tick();
+        ackEq(new Set(loaded).size, 6, 'loads every missing patch');
+        ackAssert(bar.textContent.includes('Diff search complete, 6 hits'), 'finds the kept text');
     }));
     ackTest('commit chooser updates only the matching row as each patch arrives', () => withCommitChooser(async ({ bar, search, tick }) => {
         let finish;
