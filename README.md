@@ -211,6 +211,16 @@ Settings can define repo mirror mappings such as `bitcoin/bitcoin=https://mirror
 
 ### 🤖 Robot recipes / Chat
 
+**Hold the Robot button for half a second** or choose **Review walkthrough** from its dropdown. A short click still runs the selected recipe. On a comparison page, click 🤖. Opening the walkthrough reads GitHub data without starting an AI request or opening the microphone.
+
+Use **Map** to see the stack, choose a commit for its message, then step through stops or individual changed lines. **Back** returns to the exact stop after a detour. **Find** searches the loaded diffs and **Callers** looks for possible calls and declarations there. These matches cannot establish that a function has no other callers. The guide highlights matching code on GitHub and keeps a separate diff in the panel so you can visit another commit without leaving the page.
+
+**Guide only** uses the saved OpenAI key to prepare a spoken introduction, before and after summary, definitions, commit pitches and a suggested reading order. Where the evidence supports one, a clickable flow chart traces an example through the code. The guide sends PR details, messages, patches and related work to OpenAI, including private code when you start it on a private repository. Large inputs use excerpts. The panel identifies missing patches. It keeps the prepared revision until you close the guide.
+
+**Prepare & talk** prepares that same guide before requesting the microphone. [OpenAI Live](https://developers.openai.com/api/docs/guides/voice-webrtc) receives the initial review context including the patches that fit. The status shows how many were included. Ask the AI guide to go deeper, show the caller, compare a move, explain a test or return to the previous stop. The guide can retrieve more of the loaded changes and check surrounding source at the selected revision. Selections, pointed-at code, commit text and posted comment context follow your view automatically. **Discuss** directs the conversation to that focus.
+
+The separate **Share tab** control requires a browser that can verify capture of this tab. Sharing includes all visible content, including drafts. Mute keeps the call running. End, closing the panel, opening Settings, hiding the tab or leaving the review stops capture. An open guide survives switching tabs. There is no automatic reconnect. ACKtopus does not save transcripts. [Live pricing](https://developers.openai.com/api/docs/pricing#live-session-duration) depends on session duration and video use. Preparation and delegated model work cost extra. The usage counter tracks preparation, excluding the Live session and its delegated calls.
+
 The Robot dropdown opens chat and review tools using the active Claude, ChatGPT, or Gemini provider.
 
 - **Chat** lets you ask about the page, navigate with `/find ...`, or request review questions with `/quiz`. When chat or a quiz needs the PR patch, ACKtopus rechecks the PR metadata and reuses the patch if both the head and base commit IDs still match.
