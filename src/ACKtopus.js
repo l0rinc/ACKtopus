@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.448
+// @version      1.449
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14745,7 +14745,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         for (const from of largest('-')) {
             for (const to of added) {
                 const enough = Math.max(3, Math.max(from.lines, to.lines) * 0.6);
-                if (Math.min(from.lines, to.lines) < enough || (from.stop === to.stop && !from.ambiguous && !to.ambiguous))
+                if (Math.min(from.lines, to.lines) < enough)
                     continue;
                 let shared = 0;
                 for (const [line, count] of from.texts)
@@ -14756,10 +14756,13 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 consider(to, from, shared);
             }
         }
+        // A stronger match in the same hunk is evidence of an in-place edit.
+        // Let it compete above, but never offer it as a jump.
         for (const [from, { partner }] of best) {
-            if (from.sign === '-' && !from.ambiguous && partner && !partner.ambiguous && best.get(partner)?.partner === from) {
+            if (from.sign !== '-' || from.ambiguous || !partner || partner.ambiguous || from.stop === partner.stop)
+                continue;
+            if (best.get(partner)?.partner === from)
                 link(from, partner, false);
-            }
         }
         return moves;
     }
@@ -37105,7 +37108,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             '+void Retry() {\n+    Prepare();\n+    Validate();\n+    Send();\n+}\n', 1);
         ackDeepEq(commit.stops.map((s) => s.changes.length), [10, 5]);
         const paths = commit.stops.map((s) => voiceMoveEvidence(commit, s)?.path);
-        ackDeepEq(paths, ['new.cc', 'old.cc']); // TODO All four calls remain in old.cc behind a guard.
+        ackDeepEq(paths, [undefined, undefined], 'all four calls remain in old.cc behind a guard');
     });
     ackTest('Voice guide and move button agree on where the selected code went', () => {
         const first = ['void First() {', '    Start();', '    Execute();', '    Finish();', '}'];
