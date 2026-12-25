@@ -1,6 +1,6 @@
 {
   "name": "ACKtopus",
-  "version": "1.433.0",
+  "version": "1.434.0",
   "description": "",
   "scripts": {
     "check": "tsc -p tools && node tools/build.mts --check && node --check src/ACKtopus.js",

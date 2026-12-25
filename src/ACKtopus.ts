@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.433
+// @version      1.434
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14829,7 +14829,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             const rest = match.others ? `${match.others} other change${match.others === 1 ? '' : 's'} here` : 'nothing else changed here';
             return `${match.count} identical lines ${match.sign === '-' ? 'from' : 'in'} ${match.path} · ${rest} ↗`;
         }
-        const edits = [match.differing.length && `${match.differing.length} differ here`, match.missing && `${match.missing} only there`]
+        const edits = [match.differing.length && `${match.differing.length} differ${match.differing.length === 1 ? 's' : ''} here`, match.missing && `${match.missing} only there`]
             .filter(Boolean).join(', ');
         return `Similar to ${match.count} lines in ${match.path} · ${edits || 'only spacing or order changed'} ↗`;
     }
@@ -15449,7 +15449,10 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
     function voiceButton(label: string, click: (event: MouseEvent) => void, className = '', title = '') {
         const button = voiceNode('button', className, label);
         button.type = 'button';
-        if (title) button.title = title;
+        if (title) {
+            button.title = title;
+            if (label && !/\w/.test(label)) button.setAttribute('aria-label', title);
+        }
         button.addEventListener('click', (event) => {
             event.stopPropagation();
             click(event);
@@ -16010,7 +16013,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             lookup.hidden = false;
             const missing = review.commits.filter((c) => !c.patch).length;
             const unavailable = !review.history && hasConcretePullRequest(review.repo);
-            const summary = missing ? `${missing} patches unavailable. Their messages are included. ` : unavailable ? 'Discussion unavailable. ' : '';
+            const summary = (missing ? `${missing === 1 ? '1 patch' : missing + ' patches'} unavailable. The commit messages are included. ` : '') +
+                (unavailable ? 'Discussion unavailable. ' : '');
             deck.stage(3, summary + (isProviderAvailable('openai')
                 ? 'Choose Prepare & talk for voice, or Guide only to read without a microphone.'
                 : 'Set an OpenAI key to prepare a guide or start voice.'), true);
@@ -37098,7 +37102,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         };
         ackDeepEq(labels(old), ['7 identical lines in new0.h · nothing else changed here ↗', '7 identical lines from old.cc · nothing else changed here ↗']);
         const edited = old.map((line) => line.replace('item.size', 'item.weight')).filter((line) => !line.includes('LogDebug'));
-        ackDeepEq(labels(edited), ['Similar to 6 lines in new0.h · 2 differ here, 1 only there ↗', 'Similar to 7 lines in old.cc · 1 differ here, 2 only there ↗']);
+        ackDeepEq(labels(edited), ['Similar to 6 lines in new0.h · 2 differ here, 1 only there ↗', 'Similar to 7 lines in old.cc · 1 differs here, 2 only there ↗']);
         ackEq(labels(old.map((line) => '    ' + line))[1], 'Similar to 7 lines in old.cc · only spacing or order changed ↗');
         ackDeepEq(labels(edited, edited), [undefined, undefined, undefined], 'two equal candidates leave the origin open');
         ackDeepEq(labels(['int Total(const Items& items)', '{', '    return items.Sum(Weight::VIRTUAL, Rounding::UP);', '}']), [undefined, undefined], 'a rewrite is not a move');
@@ -37498,6 +37502,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackDeepEq(seen, ['Pitch 1', 'L1', 'L2', 'L3', 'R2', 'R3', 'R4', 'Pitch 2', 'L41', 'R41', 'R42']);
         ackEq(voiceStep(review, voicePosition(review, '2.1', 'R43')!, 'line', -1)!.row!.key, 'R42');
         ackAssert(!voicePosition(review, '1.1', 'R1'), 'does not confuse the old and new sides');
+        const nav = document.createElement('div');
+        voiceNavigation(testDouble<VoiceDeck>({ review, position: {}, history: [] }), nav);
+        ackDeepEq(Array.from(nav.querySelectorAll('.bar:first-child button'), (button) => button.getAttribute('aria-label')),
+            ['Previous commit', 'Next commit'], 'arrows have names');
         ackDeepEq(voiceSearch(review, 'CountItems', true).map((hit) => hit.line), ['L1', 'R2', 'R41']);
         ackDeepEq(voiceSearch(review, '.*', true), [], 'model input cannot supply a pattern');
     });
