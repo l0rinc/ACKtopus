@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.426
+// @version      1.427
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -3194,7 +3194,7 @@
     // UI (reactions, reviews, edits), prefer clicking native UI elements over
     // API calls. This avoids PAT permission requirements and uses GitHub's own
     // session/CSRF tokens. For reads, try API with PAT (5000 req/hr), but
-    // retry without auth on 401 (still works at 60 req/hr on public repos).
+    // retry without auth on 401 or a permission-related 403 for public reads.
     // This prevents a misconfigured/expired PAT from breaking everything.
     // =========================================================================
 
@@ -3223,7 +3223,6 @@
     }
 
     let _rateLimitWarned = false;
-    let _patInvalidWarned = '';
     let _githubBadPat = '';
     const _githubRateLimitedUntil = new Map<string, number>();
     const _githubPatRepoAccess = new Map<string, string>();
@@ -3295,44 +3294,61 @@
         const key = githubPatRepoAccessKey(repoKey, pat);
         if (!key || repoKey.toLowerCase() !== currentGithubRepoKey().toLowerCase()) return Promise.resolve(true);
         const known = _githubPatRepoAccess.get(key);
-        if (!force && known === 'allowed') return Promise.resolve(true);
+        if (!force && (known === 'allowed' || known === 'restricted')) return Promise.resolve(true);
         if (!force && known === 'denied') {
             return Promise.reject(githubRepoAccessError(repoKey, `https://api.github.com/repos/${repoKey}`));
         }
-        const existing = _githubPatRepoAccessRequests.get(key);
+        // A Settings check needs GitHub's answer for the saved token, even
+        // after a 401. An ordinary read can succeed anonymously.
+        const requestKey = force ? `verify:${key}` : key;
+        const existing = _githubPatRepoAccessRequests.get(requestKey);
         if (existing) return existing;
         const url = `https://api.github.com/repos/${repoKey.split('/').map(encodeURIComponent).join('/')}`;
         const request = gmFetch(url, {
             freshForMs: force ? 0 : 30000,
             skipRepoAccessProbe: true,
+            ...(force && { requireAuth: true, headers: { Authorization: githubAuthHeaderValue(pat) } }),
         }).then(() => {
-            // A rejected PAT may have succeeded only through gmFetch's
-            // anonymous public-repository fallback. Let the dependent read use
-            // that same fallback without calling the PAT verified.
-            if (pat !== githubPatValue() || pat === _githubBadPat) {
+            if (force && pat === githubPatValue() && pat === _githubBadPat) {
+                _githubBadPat = '';
                 refreshGithubPatStatus();
-                return true;
             }
-            // A cached authenticated repository response is still valid proof
-            // for this exact PAT cache bucket, even when no network callback ran.
-            _githubPatRepoAccess.set(key, 'allowed');
-            refreshGithubPatStatus();
             return true;
         }).catch((error: unknown) => {
-            if (githubPatRepoAccessState(repoKey, pat) === 'denied') throw githubRepoAccessError(repoKey, url);
+            if ((error as GithubRequestError)?.githubRepoAccessDenied) throw githubRepoAccessError(repoKey, url);
             throw error;
         });
-        return trackPendingRequest(_githubPatRepoAccessRequests, key, request);
+        return trackPendingRequest(_githubPatRepoAccessRequests, requestKey, request);
     }
 
-    function verifyGithubPatForCurrentRepo(input: HTMLInputElement, status: HTMLSpanElement) {
+    const GITHUB_PAT_RESTRICTED = 'GitHub refused the repository check (HTTP 403). Check repository access and organization restrictions.';
+
+    async function verifyGithubPatForCurrentRepo(input: HTMLInputElement, status: HTMLSpanElement, manual = false) {
         const repoKey = currentGithubRepoKey();
         const saved = githubPatValue();
-        if (!repoKey || !saved || normalizeGithubPatInput(input?.value) !== saved) return;
+        if (!repoKey || !saved || normalizeGithubPatInput(input.value) !== saved || status.dataset.checking) return;
+        if (!manual && saved === _githubBadPat) return;
+        status.dataset.checking = 'true';
+        delete status.dataset.checkError;
         updateGithubPatStatus(input, status);
-        ensureGithubPatRepoAccess(repoKey, { force: true }).catch(() => {}).finally(() => {
-            if (input?.isConnected && status?.isConnected) updateGithubPatStatus(input, status);
-        });
+        try {
+            await ensureGithubPatRepoAccess(repoKey, { force: true });
+        } catch (error) {
+            const code = (error as GithubRequestError)?.status;
+            if (saved === githubPatValue() && repoKey === currentGithubRepoKey() && code !== 401 && code !== 404) {
+                status.dataset.checkError = isGithubRateLimitedError(error)
+                    ? 'GitHub rate limited the check. Try again after the limit resets.'
+                    : code === 403
+                      ? GITHUB_PAT_RESTRICTED
+                      : `Could not verify the token${code ? ` (HTTP ${code})` : ''}. Try again later.`;
+            }
+        } finally {
+            delete status.dataset.checking;
+            updateGithubPatStatus(input, status);
+            if (manual && saved === githubPatValue() && repoKey === currentGithubRepoKey() && saved === normalizeGithubPatInput(input.value)) {
+                ackLogEvent(`GitHub token check. ${status.title}`, undefined, status.textContent === '✅' ? 'log' : 'warn');
+            }
+        }
     }
 
     function updateGithubPatStatus(input: HTMLInputElement | null, status: HTMLElement | null) {
@@ -3342,19 +3358,31 @@
         const repoKey = currentGithubRepoKey();
         const repoAccess = githubPatRepoAccessState(repoKey, pat);
         const denied = !!pat && repoAccess === 'denied';
-        const verified = !!pat && repoAccess === 'allowed';
-        const [icon, color, title] = invalid
-            ? ['⚠️', '#d29922', 'GitHub rejected this token. It may be expired, invalid, or missing required permissions.']
-            : denied
-              ? ['⚠️', '#d29922', `Token is valid but cannot read ${repoKey}. Grant this repository and its Pull requests, Issues, and Contents read permissions.`]
-              : verified
-                ? ['✅', '#3fb950', `Token verified for ${repoKey}.`]
-                : pat
-                  ? ['●', '#8b949e', repoKey ? `Token configured; checking access to ${repoKey}.` : 'Token configured; open a repository to verify its access.']
-              : ['', '', ''];
+        const saved = !!pat && pat === githubPatValue();
+        function describeToken() {
+            if (!pat) return ['', ''];
+            if (saved && status?.dataset.checking) return ['…', `Checking access to ${repoKey}…`];
+            if (saved && status?.dataset.checkError) return ['⚠️', status.dataset.checkError];
+            if (invalid) return ['⚠️', 'GitHub rejected this token (HTTP 401). Check whether it expired or was revoked. Save a replacement or recheck the saved token.'];
+            if (denied) return ['⚠️', `GitHub could not find ${repoKey} with this token (HTTP 404). Check the repository selection and resource owner.`];
+            if (repoAccess === 'restricted') return ['⚠️', GITHUB_PAT_RESTRICTED];
+            if (repoAccess === 'allowed') return ['✅', `The token can read ${repoKey} metadata. Individual endpoints may require additional permissions.`];
+            if (!saved) return ['●', 'Save the new token before checking it.'];
+            return ['●', repoKey ? 'Token configured.' : 'Open a pull request or issue to check the saved token.'];
+        }
+        const [icon, title] = describeToken();
+        const color = icon === '⚠️' ? '#d29922' : icon === '✅' ? '#3fb950' : '#8b949e';
         status.textContent = icon;
         status.style.color = color;
         status.title = title;
+        const recheck = status.parentElement?.querySelector<HTMLButtonElement>('#ack-github-pat-check');
+        if (recheck) recheck.disabled = !saved || !repoKey || !!status.dataset.checking;
+        const detail = status.parentElement?.querySelector<HTMLElement>('#ack-github-pat-detail');
+        if (detail) {
+            detail.textContent = title;
+            detail.style.color = icon === '⚠️' ? color : '#8b949e';
+            detail.hidden = !title;
+        }
         if (title) status.setAttribute('aria-label', title);
         else status.removeAttribute('aria-label');
         if (invalid || denied) input.setAttribute('aria-invalid', 'true');
@@ -3400,7 +3428,11 @@
     }
 
     function isGithubRateLimitResponse(response: TransportResponse) {
-        return (response?.status === 403 || response?.status === 429) && /rate limit/i.test(response?.responseText || '');
+        return response?.status === 429 || (response?.status === 403 && (
+            /rate limit/i.test(response.responseText || '') ||
+            githubResponseHeader(response, 'x-ratelimit-remaining') === '0' ||
+            !!githubResponseHeader(response, 'retry-after')
+        ));
     }
 
     function isGithubRateLimitedError(err: unknown) {
@@ -3410,7 +3442,7 @@
     function githubApiAuthLabel(headers: HeaderMap = {}) {
         if (headers.Authorization) return 'authenticated';
         const pat = githubPatValue();
-        if (pat && pat === _githubBadPat) return 'anonymous, configured PAT disabled after 401/403';
+        if (pat && pat === _githubBadPat) return 'anonymous, configured PAT disabled after 401';
         if (pat) return 'anonymous fallback';
         return 'anonymous, no GitHub PAT configured';
     }
@@ -3461,19 +3493,23 @@
         return err;
     }
 
-    function rememberGithubBadPat(response: TransportResponse, headers: HeaderMap) {
-        if (!response || isGithubRateLimitResponse(response)) return;
+    function rememberGithubAuthFailure(response: TransportResponse, headers: HeaderMap, url: string) {
+        if (response.status !== 401 && response.status !== 403) return;
         const pat = githubPatValue();
         if (!pat || headers?.Authorization !== githubAuthHeaderValue(pat)) return;
+        const api = url === 'https://api.github.com/graphql' ? 'GraphQL' : 'REST';
+        // A forbidden endpoint can coexist with working reads elsewhere.
+        if (response.status === 403) {
+            const key = `403:${api}:${githubPatRepoAccessKey(githubApiRepoKey(url), pat)}`;
+            if (_githubPatRepoAccessWarned.has(key)) return;
+            _githubPatRepoAccessWarned.add(key);
+            ackLogEvent(`GitHub ${api} refused a request (HTTP 403). Check repository access and token permissions. Other requests can still use the token.`, undefined, 'warn');
+            return;
+        }
+        if (_githubBadPat === pat) return;
         _githubBadPat = pat;
         refreshGithubPatStatus();
-        if (_patInvalidWarned !== pat) {
-            _patInvalidWarned = pat;
-            ackLogEvent(`PAT rejected (HTTP ${response.status})`, {
-                action: 'Disabled the configured token for this page session',
-                guidance: 'Paste only the token value in ACKtopus settings, or check whether it expired or can read this repository.',
-            }, 'warn');
-        }
+        ackLogEvent(`GitHub ${api} rejected the saved token (HTTP 401). ACKtopus paused it on this page. Recheck it or save a replacement in Settings.`, undefined, 'warn');
     }
 
     function githubTransportError(url: string, label: string, event: Partial<TransportResponse>) {
@@ -3720,7 +3756,7 @@
         return new Error(`GitHub data changed while loading ${url}; retry the request`);
     }
 
-    let gmFetch = function gmFetch(url: string, { anonymous = false, headers: extraHeaders = {}, freshForMs, skipRepoAccessProbe = false }: GithubReadOptions = {}): Promise<GithubJson> {
+    let gmFetch = function gmFetch(url: string, { anonymous = false, requireAuth = false, headers: extraHeaders = {}, freshForMs, skipRepoAccessProbe = false }: GithubReadOptions = {}): Promise<GithubJson> {
         const resetGeneration = _githubJsonResetGeneration;
         const baseHeaders: HeaderMap = { ...(anonymous ? { Accept: 'application/vnd.github+json' } : ghApiHeaders()) };
         for (const [name, value] of Object.entries(extraHeaders || {})) {
@@ -3729,6 +3765,7 @@
             if (anonymous && /^(authorization|cookie|proxy-authorization)$/i.test(normalized)) continue;
             baseHeaders[normalized] = value;
         }
+        if (requireAuth && !baseHeaders.Authorization) return Promise.reject(new Error('GitHub token required'));
         const repoKey = githubApiRepoKey(url);
         const currentRepo = currentGithubRepoKey();
         const repoRootPath = repoKey ? `/repos/${repoKey}`.toLowerCase() : '';
@@ -3741,20 +3778,22 @@
         if (!anonymous && !skipRepoAccessProbe && baseHeaders.Authorization && currentRepoRequest && apiPath !== repoRootPath) {
             return ensureGithubPatRepoAccess(repoKey).then(() => gmFetch(url, {
                 anonymous,
+                requireAuth,
                 headers: extraHeaders,
                 freshForMs,
                 skipRepoAccessProbe: true,
             }));
         }
         const generation = githubHttpCacheGeneration(url);
-        const requestKey = `${githubHttpCacheKey(url, baseHeaders, anonymous)}:${resetGeneration}:${generation}`;
+        const requestKey = `${githubHttpCacheKey(url, baseHeaders, anonymous)}:${resetGeneration}:${generation}:${requireAuth}`;
         const pending = _githubJsonRequests.get(requestKey);
         if (pending) return pending;
 
         const cached = readGithubHttpCache(url, baseHeaders, Date.now(), anonymous);
         const freshness = freshForMs === undefined ? githubHttpFreshForMs(url) :
             Math.max(0, Math.min(GITHUB_HTTP_CACHE_MAX_AGE_MS, Number(freshForMs) || 0));
-        if (cached && githubHttpCacheIsFresh(url, cached, freshness)) {
+        if (cached && freshness > 0 && githubHttpCacheIsFresh(url, cached, freshness)) {
+            if (currentRepoRequest && apiPath === repoRootPath) rememberGithubPatRepoAccess(url, baseHeaders, 'allowed');
             return Promise.resolve(cached.data);
         }
 
@@ -3794,7 +3833,14 @@
                             reject(githubHttpError(r, url));
                             return;
                         }
-                        rememberGithubBadPat(r, headers);
+                        rememberGithubAuthFailure(r, headers, url);
+                        if (r.status === 403 && currentRepoRequest && apiPath === repoRootPath) {
+                            rememberGithubPatRepoAccess(url, headers, 'restricted');
+                        }
+                        if (requireAuth) {
+                            reject(githubHttpError(r, url));
+                            return;
+                        }
                         const fallbackBaseHeaders = { ...baseHeaders };
                         delete fallbackBaseHeaders.Authorization;
                         const fallbackCached = readGithubHttpCache(url, fallbackBaseHeaders);
@@ -3933,7 +3979,10 @@
                         if (persistent && !force) rememberGithubHttpCache(url, baseHeaders, response, data);
                         resolve(data);
                     } else {
-                        if (apiRequest) rememberGithubRateLimit(response, headers);
+                        if (apiRequest) {
+                            if (isGithubRateLimitResponse(response)) rememberGithubRateLimit(response, headers);
+                            else rememberGithubAuthFailure(response, headers, url);
+                        }
                         reject(githubHttpError(response, url));
                     }
                 },
@@ -8702,14 +8751,16 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         Object.assign(ghDesc.style, { fontSize: '11px', color: '#8b949e', marginBottom: '6px' });
         panel.appendChild(ghDesc);
         const ghRow = document.createElement('div');
-        Object.assign(ghRow.style, { display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' });
+        Object.assign(ghRow.style, { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', marginBottom: '4px' });
         const ghInput = document.createElement('input');
         ghInput.type = 'password';
         ghInput.value = githubPatValue();
         ghInput.placeholder = 'github_pat_... or ghp_...';
         ghInput.id = 'ack-github-pat';
+        ghInput.setAttribute('aria-describedby', 'ack-github-pat-detail');
         Object.assign(ghInput.style, {
             flex: '1',
+            minWidth: '0',
             padding: '6px 10px',
             background: '#0d1117',
             border: '1px solid #30363d',
@@ -8722,9 +8773,19 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         const ghStatus = document.createElement('span');
         ghStatus.id = 'ack-github-pat-status';
         Object.assign(ghStatus.style, { fontSize: '13px', minWidth: '18px', textAlign: 'center' });
+        const ghCheck = document.createElement('button');
+        ghCheck.type = 'button';
+        ghCheck.id = 'ack-github-pat-check';
+        ghCheck.className = 'btn btn-sm';
+        ghCheck.textContent = 'Recheck saved token';
+        ghCheck.addEventListener('click', () => void verifyGithubPatForCurrentRepo(ghInput, ghStatus, true));
+        const ghDetail = document.createElement('small');
+        ghDetail.id = 'ack-github-pat-detail';
+        ghDetail.setAttribute('role', 'status');
+        Object.assign(ghDetail.style, { flexBasis: '100%', fontSize: '12px' });
+        ghRow.append(ghStatus, ghCheck, ghDetail);
         updateGithubPatStatus(ghInput, ghStatus);
         ghInput.addEventListener('input', () => updateGithubPatStatus(ghInput, ghStatus));
-        ghRow.appendChild(ghStatus);
         panel.appendChild(ghRow);
         const ghHelp = document.createElement('a');
         ghHelp.href =
@@ -19468,7 +19529,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                     }
                     if (resp.status < 200 || resp.status >= 300) {
                         if (isGithubRateLimitResponse(resp)) rememberGithubRateLimit(resp, headers);
-                        else if (resp.status === 401 || resp.status === 403) rememberGithubBadPat(resp, headers);
+                        else rememberGithubAuthFailure(resp, headers, url);
                         reject(githubHttpError(resp, url));
                         return;
                     }
@@ -38404,7 +38465,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const oldHeaders = { Authorization: 'Bearer old-token' };
         const newHeaders = { Authorization: 'Bearer replacement-token' };
         GM_setValue('github_pat', 'replacement-token');
-        rememberGithubBadPat({ status: 401, responseText: '' }, oldHeaders);
+        rememberGithubAuthFailure({ status: 401, responseText: '' }, oldHeaders, 'https://api.github.com/graphql');
         ackEq(_githubBadPat, '', 'a late rejection cannot disable the replacement token');
         const repoKey = currentGithubRepoKey();
         rememberGithubPatRepoAccess(`https://api.github.com/repos/${repoKey}`, oldHeaders, 'denied');
@@ -54343,15 +54404,110 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         ackAssert(helpers.includes('Bearer ${pat}'), 'uses GitHub documented Bearer auth format');
     });
 
-    ackTest('gmFetch retries without auth on 401/403 (bad PAT fallback)', () => {
-        const source = _ackSource;
-        const fn = source.slice(source.indexOf('function gmFetch'), source.indexOf('function gmFetchText'));
-        const helpers = sourceSection(source, 'function githubPatValue', 'function githubTransportError');
-        ackAssert(fn.includes('r.status === 401'), 'detects 401');
-        ackAssert(fn.includes('headers.Authorization'), 'only retries if PAT was set');
-        ackAssert(fn.includes("Accept: 'application/vnd.github+json'"), 'retries with accept header only (no auth)');
-        ackAssert(helpers.includes('_patInvalidWarned'), 'warns once about invalid PAT');
-        ackAssert(fn.includes('isGithubRateLimitResponse(r)'), 'does NOT retry on rate limit (that needs auth, not less auth)');
+    ackTest('gmFetch retries a forbidden public read without disabling the token or verifying it anonymously', async () => {
+        const originalRequest = GM_xmlhttpRequest;
+        const repo = currentGithubRepoKey();
+        const auth: boolean[] = [];
+        GM_setValue('github_pat', 'scoped-token');
+        GM_xmlhttpRequest = (options) => {
+            auth.push(!!options.headers?.Authorization);
+            options.onload!({ status: auth.length === 1 ? 403 : 200, responseText: '{}' });
+        };
+        try {
+            await ensureGithubPatRepoAccess(repo);
+            ackDeepEq(auth, [true, false], 'ordinary reads retain the public fallback');
+            ackEq(githubPatRepoAccessState(repo), 'restricted', 'the fallback does not verify the saved token');
+            await gmFetch(`https://api.github.com/repos/${repo}/pulls/12345`);
+            ackDeepEq(auth, [true, false, true], 'other endpoints can still use the token');
+            ackEq(githubPatRepoAccessState(repo), 'allowed', 'a successful authenticated read is evidence of access');
+            GM_xmlhttpRequest = ({ onload }) => onload!({ status: 403, responseText: 'Forbidden' });
+            const error = await patGraphQL('query { viewer { login } }', {}).catch(e => e);
+            ackEq(error.status, 403, 'returns the forbidden GraphQL status');
+            ackEq(patAuthHeaderValue(), 'Bearer scoped-token', 'GraphQL permission failure does not disable REST or GraphQL');
+        } finally {
+            GM_xmlhttpRequest = originalRequest;
+            GM_deleteValue('github_pat');
+        }
+    });
+
+    ackTest('GitHub token recheck sends the saved token even after a rejection and recovers without a page reload', async () => {
+        const originalRequest = GM_xmlhttpRequest;
+        const input = document.createElement('input');
+        const status = document.createElement('span');
+        const auth: string[] = [];
+        input.value = 'test-recheck-token';
+        GM_setValue('github_pat', input.value);
+        const replies = [401, 503, 403, 200];
+        GM_xmlhttpRequest = (options) => {
+            auth.push(options.headers?.Authorization || '');
+            const code = replies.shift()!;
+            options.onload!({ status: code, responseText: code === 200 ? '{}' : 'untrusted diagnostic' });
+        };
+        try {
+            await verifyGithubPatForCurrentRepo(input, status);
+            ackAssert(status.title.includes('401') && !status.title.includes('untrusted diagnostic'), 'a safe reason is shown');
+            ackEq(patAuthHeaderValue(), '', 'normal calls pause after a rejection');
+            await verifyGithubPatForCurrentRepo(input, status);
+            ackEq(auth.length, 1, 'opening Settings does not automatically retry rejected credentials');
+            await verifyGithubPatForCurrentRepo(input, status, true);
+            ackAssert(status.title.includes('503') && !status.dataset.checking, 'a service error does not leave a pending check');
+            await verifyGithubPatForCurrentRepo(input, status, true);
+            ackAssert(status.title.includes('403'), 'explains a restriction separately');
+            await verifyGithubPatForCurrentRepo(input, status, true);
+            ackEq(status.textContent, '✅', 'a successful recheck replaces the stale rejection');
+            ackEq(patAuthHeaderValue(), 'Bearer test-recheck-token', 'ordinary reads now use the token again');
+            input.value = 'unsaved-value';
+            await verifyGithubPatForCurrentRepo(input, status, true);
+            ackDeepEq(auth, Array(4).fill('Bearer test-recheck-token'), 'no anonymous retries or submission of a draft token');
+        } finally {
+            GM_xmlhttpRequest = originalRequest;
+            GM_deleteValue('github_pat');
+        }
+    });
+
+    ackTest('GitHub token check cannot join an ordinary public fallback in flight', async () => {
+        const originalRequest = GM_xmlhttpRequest;
+        const requests: RequestOptions[] = [];
+        const repo = currentGithubRepoKey();
+        GM_setValue('github_pat', 'parallel-check-token');
+        GM_xmlhttpRequest = (options) => { requests.push(options); };
+        try {
+            const ordinary = ensureGithubPatRepoAccess(repo);
+            const check = ensureGithubPatRepoAccess(repo, { force: true }).catch(error => error);
+            ackEq(requests.length, 2, 'different authentication guarantees have different in-flight keys');
+            requests[0].onload!({ status: 401, responseText: '' });
+            requests[1].onload!({ status: 401, responseText: '' });
+            ackEq(requests.length, 3, 'only the ordinary request retries');
+            requests[2].onload!({ status: 200, responseText: '{}' });
+            await ordinary;
+            ackEq((await check).status, 401, 'the check reports the original rejection');
+            ackEq(githubPatRepoAccessState(repo), '', 'an anonymous response never verifies the token');
+        } finally {
+            GM_xmlhttpRequest = originalRequest;
+            GM_deleteValue('github_pat');
+        }
+    });
+
+    ackTest('GitHub rate limits are recognized even without an English response body', async () => {
+        ackAssert(isGithubRateLimitResponse({ status: 429, responseText: '' }), 'HTTP 429 suffices');
+        ackAssert(isGithubRateLimitResponse({ status: 403, responseHeaders: 'Retry-After: 60', responseText: '' }), 'secondary limit');
+        ackAssert(!isGithubRateLimitResponse({ status: 403, responseHeaders: 'X-RateLimit-Remaining: 12', responseText: '' }), 'ordinary forbidden response');
+        const originalRequest = GM_xmlhttpRequest;
+        let calls = 0;
+        GM_setValue('github_pat', 'rate-limit-test');
+        GM_xmlhttpRequest = ({ onload }) => {
+            calls++;
+            onload!({ status: 403, responseHeaders: 'X-RateLimit-Remaining: 0', responseText: '' });
+        };
+        try {
+            const result = await ensureGithubPatRepoAccess(currentGithubRepoKey()).catch(error => error);
+            ackAssert(isGithubRateLimitedError(result), 'header-only 403 is a rate limit');
+            ackEq(calls, 1, 'does not retry anonymously');
+            ackEq(patAuthHeaderValue(), 'Bearer rate-limit-test', 'the token stays enabled');
+        } finally {
+            GM_xmlhttpRequest = originalRequest;
+            GM_deleteValue('github_pat');
+        }
     });
 
     ackTest('GitHub HTTP cache identifies PR endpoints without exposing credentials', () => {
@@ -54528,11 +54684,9 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const originalRequest = GM_xmlhttpRequest;
         const originalPat = GM_getValue('github_pat', null);
         const previousBadPat = _githubBadPat;
-        const previousWarned = _patInvalidWarned;
         const requests: RequestOptions[] = [];
         try {
             GM_setValue('github_pat', 'github-cache-fallback-token');
-            _patInvalidWarned = 'github-cache-fallback-token';
             GM_xmlhttpRequest = (opts) => {
                 requests.push(opts);
                 opts.onload?.(requests.length === 1
@@ -54548,7 +54702,6 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             if (originalPat === null) GM_deleteValue('github_pat');
             else GM_setValue('github_pat', originalPat);
             _githubBadPat = previousBadPat;
-            _patInvalidWarned = previousWarned;
         }
     });
 
@@ -54808,7 +54961,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         ackAssert(helpers.includes('githubApiAuthLabel(headers)'), 'rate-limit errors include auth state');
         ackAssert(helpers.includes('function isGithubRateLimitedError'), 'has rate-limit error predicate');
         ackAssert(helpers.includes('githubRateLimitPreflightError'), 'has preflight skip helper');
-        ackAssert(helpers.includes('rememberGithubBadPat'), 'has bad-PAT memoization helper');
+        ackAssert(helpers.includes('rememberGithubAuthFailure'), 'has bad-PAT memoization helper');
         ackAssert(helpers.includes('refreshGithubPatStatus();'), 'refreshes an open settings panel after PAT rejection');
         ackAssert(helpers.includes('rememberGithubRateLimit'), 'has rate-limit memoization helper');
         ackAssert(!helpers.includes('auth:${headers.Authorization}'), 'does not store Authorization header in rate-limit bucket key');
@@ -54901,7 +55054,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const fn = source.slice(source.indexOf('function gmFetch'), source.indexOf('function gmFetchText'));
         ackAssert(fn.includes('ghApiHeaders()'), 'captures request headers once');
         ackAssert(fn.includes('githubRateLimitPreflightError(url, headers)'), 'skips known rate-limited auth bucket');
-        ackAssert(fn.includes('rememberGithubBadPat(r, headers)'), 'memoizes invalid PAT before retrying anonymously');
+        ackAssert(fn.includes('rememberGithubAuthFailure(r, headers, url)'), 'memoizes invalid PAT before retrying anonymously');
         ackAssert(fn.includes('fallbackPreflight'), 'checks anonymous rate limit before fallback request');
         ackAssert(fn.includes('rememberGithubRateLimit(r2, fallbackHeaders)'), 'memoizes anonymous fallback rate limit');
     });
@@ -54966,7 +55119,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             options.onload!({ status: hasToken ? 401 : 404, responseText: '', responseHeaders: '' });
         };
         try {
-            const failure = await ensureGithubPatRepoAccess(repoKey, { force: true }).catch(error => error);
+            const failure = await ensureGithubPatRepoAccess(repoKey).catch(error => error);
             ackDeepEq(authenticated, [true, false], 'tries the public read after the token is rejected');
             ackEq(_githubBadPat, token, 'records the authentication failure');
             ackEq(failure?.status, 404, 'the unauthenticated read could not see the repository');
@@ -64990,7 +65143,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         ackAssert(patFn.includes('GM_xmlhttpRequest'), 'uses GM_xmlhttpRequest (bypasses CORS)');
         ackAssert(patFn.includes('Authorization'), 'sends Authorization header');
         ackAssert(patFn.includes('resp.status < 200 || resp.status >= 300'), 'rejects non-success HTTP responses');
-        ackAssert(patFn.includes('rememberGithubBadPat(resp, headers)'), 'disables a rejected PAT');
+        ackAssert(patFn.includes('rememberGithubAuthFailure(resp, headers, url)'), 'disables a rejected PAT');
         ackAssert(patFn.includes('rememberGithubRateLimit(resp, headers)'), 'records GraphQL rate limits');
         ackAssert(patFn.includes('githubHttpError(resp, url)'), 'reports HTTP status and response context');
 
@@ -65004,7 +65157,6 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     ackTest('patGraphQL rejects HTTP failures and disables a rejected PAT', async () => {
         const originalRequest = GM_xmlhttpRequest;
         GM_setValue('github_pat', 'graphql-test-token');
-        _patInvalidWarned = 'graphql-test-token';
         try {
             GM_xmlhttpRequest = ({ onload }) => {
                 onload?.({ status: 401, responseText: '{"message":"Bad credentials"}' });
@@ -66777,7 +66929,6 @@ ${error}`);
             prFileCategories = null;
             selectedFormat = 'ack';
             _rateLimitWarned = false;
-            _patInvalidWarned = '';
             _githubBadPat = '';
             _githubRateLimitedUntil.clear();
             _githubPatRepoAccess.clear();

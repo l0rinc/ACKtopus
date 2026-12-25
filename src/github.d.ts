@@ -37,6 +37,7 @@ type GithubJson = ReturnType<typeof JSON.parse>;
 
 interface GithubReadOptions {
     anonymous?: boolean;
+    requireAuth?: boolean;
     headers?: HeaderMap;
     freshForMs?: number;
     skipRepoAccessProbe?: boolean;
