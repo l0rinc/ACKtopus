@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.447
+// @version      1.448
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14791,12 +14791,21 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             if (!exact) {
                 // Braces and operators make poor anchors for finding a move,
                 // but changing them or the order of calls can change behavior.
-                const before = from.rows.filter((row) => row.text.trim());
-                const after = to.rows.filter((row) => row.text.trim());
-                const key = (row: VoiceRow) => row.text.trim() + (row.noNewline ? '' : '\n');
-                for (const range of changedTokenRanges(before.map(key), after.map(key))) {
-                    for (let i = range.oldStart; i < range.oldEnd; i++) removed.push(before[i].key);
-                    for (let i = range.newStart; i < range.newEnd; i++) added.push(after[i].key);
+                const lines = (block: VoiceBlock) => block.rows.filter((row) => row.text.trim())
+                    .map((row) => ({ key: row.key, text: row.text.trim() + (row.noNewline ? '' : '\n') }));
+                const before = lines(from), after = lines(to);
+                // Prefer a shortest edit for repeated lines. Bound the search
+                // as in the history viewer and keep highlights on large rewrites.
+                const edits = Diff.diffArrays(before, after, { maxEditLength: 128, comparator: (a, b) => a.text === b.text });
+                if (edits) {
+                    for (const part of edits) {
+                        if (part.added || part.removed) (part.added ? added : removed).push(...part.value.map((row) => row.key));
+                    }
+                } else {
+                    for (const range of changedTokenRanges(before.map((r) => r.text), after.map((r) => r.text))) {
+                        for (let i = range.oldStart; i < range.oldEnd; i++) removed.push(before[i].key);
+                        for (let i = range.newStart; i < range.newEnd; i++) added.push(after[i].key);
+                    }
                 }
             }
             record(from, to, exact, removed, added.length);
@@ -37177,11 +37186,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         };
         ackDeepEq(changes(original, original.with(3, '        ||')), [['L4'], ['R5']], 'changing AND to OR changes the result');
         const wrapped = ['namespace orders', '{', ...original, '}'];
-        ackDeepEq(changes(original, wrapped), [['L1'], ['R2', 'R4', 'R5', 'R10']]); // TODO The namespace surrounds the unchanged function.
+        ackDeepEq(changes(original, wrapped), [[], ['R2', 'R3', 'R10']], 'the namespace surrounds the unchanged function');
         const cases = [1, 2, 3].flatMap((n) => [`case ${n}:`, '    Save();', '    break;']);
         const before = ['switch (op) {', ...cases, 'default: Fail();', '}'];
         const after = ['switch (op) {', ...cases.slice(3), 'default: Abort();', '}'];
-        ackDeepEq(changes(before, after)[1], ['R3', 'R6', 'R9']); // TODO Removing case 1 leaves cases 2 and 3 intact.
+        ackDeepEq(changes(before, after)[1], ['R9'], 'removing case 1 leaves cases 2 and 3 intact');
         const calls = ['void Send() {', '    Validate();', '    Write();', '    Close();', '}'];
         const reordered = calls.with(1, calls[2]).with(2, calls[1]);
         ackDeepEq(changes(calls, reordered).map((keys) => keys?.length), [1, 1], 'writing before validation deserves a highlight');
