@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.431
+// @version      1.432
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14631,40 +14631,98 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         const start = Math.max(0, Math.min(stop.rows.length - size, (row ? stop.rows.indexOf(row) : 0) - Math.floor(size / 2)));
         return stop.rows.slice(start, start + size);
     }
-    // Only claim text identity for a unique, substantial run present on
-    // opposite sides of one commit. A matching body says nothing about linkage.
-    function voiceMoveEvidence(commit, stop) {
-        if (!commit.moves) {
-            const groups = new Map();
-            commit.moves = new Map();
-            for (const part of commit.stops) {
-                let start = 0;
-                while (start < part.rows.length) {
-                    const { sign } = part.rows[start];
-                    let end = start + 1;
-                    while (end < part.rows.length && part.rows[end].sign === sign)
-                        end++;
-                    if (sign !== ' ' && end - start >= 2) {
-                        const block = part.rows.slice(start, end);
-                        const key = block.map((r) => r.text + (r.noNewline ? '' : '\n')).join('');
-                        if (key.replace(/\s/g, '').length >= 24) {
-                            if (!groups.has(key))
-                                groups.set(key, []);
-                            groups.get(key).push({ id: part.id, path: part.path, line: block[0].key, sign, count: block.length });
-                        }
-                    }
-                    start = end;
-                }
-            }
-            for (const group of groups.values()) {
-                const [a, b] = group;
-                if (group.length !== 2 || a.sign === b.sign || a.id === b.id)
-                    continue;
-                commit.moves.set(a.id, b);
-                commit.moves.set(b.id, a);
+    // A substantial block found once on each side of a commit is evidence of a
+    // move. Identical text wins. Otherwise pair blocks that share most of their
+    // lines, ignoring indentation. Matching text says nothing about linkage.
+    function findVoiceMoves(stops) {
+        const moves = new Map();
+        const blocks = [];
+        for (const stop of stops) {
+            let rows = [];
+            for (const row of stop.rows) {
+                if (row.sign !== rows[0]?.sign)
+                    blocks.push({ stop, sign: row.sign, rows: rows = [], weight: 0, lines: 0 });
+                rows.push(row);
             }
         }
+        // Lines of a block without an identical line in the other one. Braces and blank lines carry no evidence.
+        const unmatched = ({ rows }, other) => {
+            const left = new Map();
+            for (const { text } of other.rows)
+                left.set(text.trim(), (left.get(text.trim()) || 0) + 1);
+            return rows.filter(({ text }) => {
+                const count = left.get(text.trim()) || 0;
+                if (count)
+                    left.set(text.trim(), count - 1);
+                return !count && /\w/.test(text);
+            });
+        };
+        const link = (pair, exact) => {
+            for (const [block, other] of [pair, [...pair].reverse()]) {
+                const { stop, sign, rows } = other;
+                if ((moves.get(block.stop.id)?.count || 0) >= rows.length)
+                    continue;
+                moves.set(block.stop.id, {
+                    id: stop.id, path: (sign === '-' && stop.oldPath) || stop.path, line: rows[0].key, sign, count: rows.length, exact,
+                    others: block.stop.changes.length - block.rows.length,
+                    differing: unmatched(block, other).map((row) => row.key), missing: unmatched(other, block).length,
+                });
+            }
+        };
+        const groups = new Map();
+        for (const block of blocks) {
+            if (block.sign === ' ' || block.rows.length < 2)
+                continue;
+            const text = block.rows.map((r) => r.text + (r.noNewline ? '' : '\n')).join('');
+            block.weight = text.replace(/\s/g, '').length;
+            if (block.weight < 24)
+                continue;
+            block.lines = block.rows.filter((r) => /\w/.test(r.text)).length;
+            groups.set(text, [...(groups.get(text) || []), block]);
+        }
+        const rest = [];
+        for (const group of groups.values()) {
+            const [a, b] = group;
+            if (group.length === 2 && a.sign !== b.sign && a.stop !== b.stop)
+                link(group, true);
+            else
+                rest.push(...group);
+        }
+        // Bound the comparison in a large commit, keeping the most telling blocks.
+        const largest = (sign) => rest.filter((b) => b.sign === sign).sort((a, b) => b.weight - a.weight).slice(0, 150);
+        const similar = [];
+        const added = largest('+');
+        for (const from of largest('-')) {
+            for (const to of added) {
+                const enough = Math.max(3, Math.max(from.lines, to.lines) * 0.6);
+                if (from.stop === to.stop || Math.min(from.lines, to.lines) < enough)
+                    continue;
+                const shared = to.lines - unmatched(to, from).length;
+                if (shared >= enough)
+                    similar.push({ pair: [from, to], shared });
+            }
+        }
+        for (const item of similar) {
+            const rival = similar.some((other) => other !== item && other.shared >= item.shared &&
+                other.pair.some((block, side) => block === item.pair[side]));
+            if (!rival)
+                link(item.pair, false);
+        }
+        return moves;
+    }
+    function voiceMoveEvidence(commit, stop) {
+        commit.moves ||= findVoiceMoves(commit.stops);
         return commit.moves.get(stop.id);
+    }
+    // Separate a pure move from one that hides an edit
+    function voiceMoveLabel(match) {
+        if (match.exact) {
+            const rest = match.others ? `${match.others} other change${match.others === 1 ? '' : 's'} here` : 'nothing else changed here';
+            return `${match.count} identical lines ${match.sign === '-' ? 'from' : 'in'} ${match.path} · ${rest} ↗`;
+        }
+        const edits = [match.differing.length && `${match.differing.length} differ here`, match.missing && `${match.missing} only there`]
+            .filter(Boolean).join(', ');
+        return `Similar to ${match.count} lines in ${match.path} · ${edits || 'only spacing or order changed'} ↗`;
     }
     function voiceSearch(review, query, callers = false) {
         const text = String(query || '').trim();
@@ -14737,7 +14795,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 route: commit.stops.slice(0, 60).map((s) => [s.id, s.path, s.heading, s.why]),
             };
         return { ...data, id: stop.id, path: stop.path, oldPath: stop.oldPath, heading: stop.heading,
-            why: stop.why, line: row && voiceRowLabel(row), lines: stop.rows.length, exactBlockMatch: voiceMoveEvidence(commit, stop),
+            why: stop.why, line: row && voiceRowLabel(row), lines: stop.rows.length, blockMatch: voiceMoveEvidence(commit, stop),
             code: voiceExcerpt(stop.metadata || voiceRowsAround(stop, row, 55).map(voiceRowLabel).join('\n'), 8000) };
     }
     // A line number can refer to very different code in the combined PR diff.
@@ -15338,6 +15396,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
 #ack-voice-review .code .source { white-space:pre-wrap; font:12px/1.6 ui-monospace,monospace; padding:1px 8px }
 #ack-voice-review .code .add { color:#b8f5cb; background:#133127 }
 #ack-voice-review .code .del { color:#ffc4be; background:#391f26 }
+#ack-voice-review .code .line.edited { box-shadow:inset 3px 0 #b98cff }
 #ack-voice-review .code .line.selected { box-shadow:inset 3px 0 #f5bd61; color:#ffdfab; background:#3a3022 }
 #ack-voice-review .code .line:hover { background:#21344a }
 #ack-voice-review .code .key { min-width:5.5ch; color:#8fa9bd; text-align:right }
@@ -15498,15 +15557,21 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             return;
         const match = voiceMoveEvidence(commit, stop);
         if (match) {
-            body.append(voiceButton(`${match.count} identical lines ${match.sign === '-' ? 'from' : 'in'} ${match.path} ↗`, () => deck.jump(voicePosition(review, match.id, match.line)), 'quiet'));
+            body.append(voiceButton(voiceMoveLabel(match), () => deck.jump(voicePosition(review, match.id, match.line)), 'quiet'));
         }
         const idx = row ? stop.changes.indexOf(row) : -1;
         if (row && idx >= 0)
             body.append(voiceNode('div', 'sub note', `Change ${idx + 1} of ${stop.changes.length} · ${row.sign === '-' ? 'parent' : 'commit'} ${row.key.slice(1)}`));
         const code = voiceNode('div', 'code');
         const rows = voiceRowsAround(stop, row, 51);
-        for (const candidate of rows)
-            code.append(voiceLineButton(deck, commit, stop, candidate, candidate === row));
+        for (const candidate of rows) {
+            const line = voiceLineButton(deck, commit, stop, candidate, candidate === row);
+            if (match?.differing.includes(candidate.key)) {
+                line.classList.add('edited');
+                line.title = 'No identical line in ' + match.path;
+            }
+            code.append(line);
+        }
         body.append(code);
         if (row) {
             const selected = code.querySelector('.selected');
@@ -36911,6 +36976,33 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackDeepEq(commits[1].stops[0].rows.map((row) => row.key), ['R40', 'L41', 'R41', 'R42', 'R43']);
         const changed = voiceCommit({ sha: 'b'.repeat(40) }, commits[0].patch.replace('+    return a + 1;', '+    return a;'), 1);
         ackAssert(!voiceMoveEvidence(changed, changed.stops[1]), 'move with edits is not marked identical');
+    });
+    ackTest('Voice review separates a pure move from a move that also edits, reindents or drops lines', () => {
+        const old = ['int Total(const Items& items)', '{', '    int total{0};', '    for (const auto& item : items) total += item.size;',
+            '    LogDebug("counted");', '    return total;', '}'];
+        const commitFor = (...blocks) => {
+            const add = blocks.map((lines, i) => `diff --git a/new${i}.h b/new${i}.h\n--- a/new${i}.h\n+++ b/new${i}.h\n` +
+                `@@ -1 +1,${lines.length + 1} @@\n #pragma once\n` + lines.map((line) => '+' + line + '\n').join('')).join('');
+            return voiceCommit({ sha: 'b'.repeat(40) }, 'diff --git a/old.cc b/old.cc\n--- a/old.cc\n+++ b/old.cc\n' +
+                `@@ -1,${old.length + 1} +1 @@\n` + old.map((line) => '-' + line + '\n').join('') + ' // end\n' + add, 1);
+        };
+        const labels = (...blocks) => {
+            const commit = commitFor(...blocks);
+            return commit.stops.map((stop) => {
+                const match = voiceMoveEvidence(commit, stop);
+                return match && voiceMoveLabel(match);
+            });
+        };
+        ackDeepEq(labels(old), ['7 identical lines in new0.h · nothing else changed here ↗', '7 identical lines from old.cc · nothing else changed here ↗']);
+        const edited = old.map((line) => line.replace('item.size', 'item.weight')).filter((line) => !line.includes('LogDebug'));
+        ackDeepEq(labels(edited), ['Similar to 6 lines in new0.h · 2 differ here, 1 only there ↗', 'Similar to 7 lines in old.cc · 1 differ here, 2 only there ↗']);
+        ackEq(labels(old.map((line) => '    ' + line))[1], 'Similar to 7 lines in old.cc · only spacing or order changed ↗');
+        ackDeepEq(labels(edited, edited), [undefined, undefined, undefined], 'two equal candidates leave the origin open');
+        ackDeepEq(labels(['int Total(const Items& items)', '{', '    return items.Sum(Weight::VIRTUAL, Rounding::UP);', '}']), [undefined, undefined], 'a rewrite is not a move');
+        const commit = commitFor(edited);
+        const body = document.createElement('div');
+        voiceShowCommit(testDouble({ review: { ...voiceFixture(), commits: [commit] } }), body, { commit, stop: commit.stops[1] });
+        ackDeepEq(Array.from(body.querySelectorAll('.edited'), (line) => line.textContent), ['R5+    for (const auto& item : items) total += item.weight;']);
     });
     ackTest('Voice review verifies map anchors and preserves every change despite missing or invented plan IDs', () => {
         const review = voiceFixture();

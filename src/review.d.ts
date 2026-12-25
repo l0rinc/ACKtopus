@@ -31,6 +31,18 @@ interface VoiceMove {
     line: string;
     sign: string;
     count: number;
+    exact: boolean;
+    others: number; // remaining changes in this stop
+    differing: string[]; // changed lines here without an identical line there
+    missing: number; // changed lines there without an identical line here
+}
+
+interface VoiceBlock {
+    stop: VoiceStop;
+    sign: string;
+    rows: VoiceRow[];
+    weight: number;
+    lines: number; // without braces and blank lines
 }
 
 interface VoiceCommit {
