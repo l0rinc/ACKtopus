@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.432
+// @version      1.433
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -32082,13 +32082,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         return llmAggregateCacheKey('llm_lightbulb', pr, provider, input);
     }
 
-    // Batch results are keyed by 8-char SHA prefixes, but older caches and some
-    // model answers use 7-char or full hashes; fall back to a 6-char prefix.
-    // A model can shorten a SHA. Never show one commit's explanation on
-    // another commit just because the first few characters happen to agree.
+    // Batches ask for 8-character keys, but a model can answer with 7 characters
+    // or the full SHA. Never show one commit's explanation on another commit just
+    // because the first few characters happen to agree.
     function commitEntryLookup(map: Record<string, unknown>, commits: Pick<CommitInfo, 'sha'>[]) {
         const byPrefix = new Map<string, string[]>();
-        for (const { sha } of commits) {
+        // A page can list the same commit in two rows
+        for (const sha of new Set(commits.map((commit) => commit.sha))) {
             const prefix = sha.slice(0, 7);
             const bucket = byPrefix.get(prefix);
             if (bucket) bucket.push(sha);
@@ -64317,6 +64317,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         ackEq(commitEntryLookup({ aaaaaaaa: 'both' }, commits)(a), undefined);
         ackEq(commitEntryLookup({ aaaaaacc: 'wrong' }, commits)(b), undefined);
         ackEq(commitEntryLookup({ aaaaaaa: 'unique' }, [{ sha: a }])(a), 'unique');
+        ackEq(commitEntryLookup({ aaaaaaaa: 'listed twice' }, [{ sha: a }, { sha: a }])(a), 'listed twice');
     });
 
     async function withCommitChooser(run: (controls: {
