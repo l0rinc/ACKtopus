@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.435
+// @version      1.436
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -37012,6 +37012,103 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const body = document.createElement('div');
         voiceShowCommit(testDouble({ review: { ...voiceFixture(), commits: [commit] } }), body, { commit, stop: commit.stops[1] });
         ackDeepEq(Array.from(body.querySelectorAll('.edited'), (line) => line.textContent), ['R5+    for (const auto& item : items) total += item.weight;']);
+    });
+    ackTest('Voice review loads one consistent PR revision, retries a missing patch and stops after navigation', async () => {
+        const original = { gmFetch, fetchGithubDiffOrPatchText, fetchFullCommitPatch };
+        const oldUrl = location.href;
+        const [first, second] = voiceFixture().commits;
+        const mail = (commit) => `From ${commit.sha} Mon Sep 17 00:00:00 2001\nSubject: [PATCH] subject\n\n${commit.patch}-- \n2.34.1\n\n`;
+        const details = { title: 'Counting', body: 'Why', commits: 2, head: { sha: second.sha }, base: { sha: 'a'.repeat(40) } };
+        const retried = [];
+        const load = () => loadVoiceReview(new AbortController().signal, () => { });
+        const failure = () => load().then(() => '', errorMessage);
+        try {
+            history.replaceState(null, '', '/org/demo/pull/12');
+            gmFetch = async (url) => url.includes('/commits?') ? [first, second].map((c) => ({
+                sha: c.sha, parents: [{ sha: c.parent }], commit: { message: c.message },
+            })) : details;
+            fetchGithubDiffOrPatchText = async () => mail(first);
+            fetchFullCommitPatch = async (_repo, sha) => { retried.push(sha); return mail(second); };
+            const review = await load();
+            ackDeepEq(retried, [second.sha], 'asks only for the patch missing from the series');
+            ackDeepEq(review.commits.map((c) => c.patch), [first.patch, second.patch]);
+            ackDeepEq([review.head, review.base, review.description], [second.sha, details.base.sha, 'Why']);
+            fetchFullCommitPatch = async () => { throw new Error('offline'); };
+            const partial = await load();
+            ackEq(partial.commits[1].patch, '', 'keeps the message of a commit without a patch');
+            details.commits = 3;
+            ackAssert((await failure()).includes('disagree'), 'an incomplete list is refused');
+            details.commits = 2;
+            details.head.sha = 'd'.repeat(40);
+            ackAssert((await failure()).includes('disagree'), 'a push between the two reads is refused');
+            details.head.sha = second.sha;
+            fetchGithubDiffOrPatchText = async () => { history.replaceState(null, '', '/org/demo/pull/13'); return ''; };
+            ackAssert((await failure()).includes('page changed'), 'another PR never receives this review');
+        }
+        finally {
+            history.replaceState(null, '', oldUrl);
+            ({ gmFetch, fetchGithubDiffOrPatchText, fetchFullCommitPatch } = original);
+        }
+    });
+    ackTest('Voice review keeps renames and binary files as stops of their own', () => {
+        const stops = voiceReviewStops('diff --git a/old name.h b/new name.h\nsimilarity index 100%\nrename from old name.h\nrename to new name.h\n' +
+            'diff --git a/logo.png b/logo.png\nindex 1234567..7654321 100644\nBinary files a/logo.png and b/logo.png differ\n' +
+            'diff --git a/last.txt b/last.txt\n--- a/last.txt\n+++ b/last.txt\n@@ -1 +1 @@\n-one\n\\ No newline at end of file\n+one\n', 3);
+        ackDeepEq(stops.map((stop) => stop.id), ['3.1', '3.2', '3.3']);
+        ackAssert(stops[0].metadata.includes('rename to new name.h') && stops[1].metadata.includes('Binary files'));
+        ackDeepEq(stops[2].rows.map((row) => [row.key, !!row.noNewline]), [['L1', true], ['R1', false]], 'the final newline is the change');
+    });
+    ackTest('Voice related work reads linked PRs from this repository and never presents a title match as a link', async () => {
+        const originalFetch = gmFetch;
+        const urls = [];
+        const review = voiceFixture();
+        try {
+            gmFetch = async (url) => {
+                urls.push(new URL(url).pathname);
+                if (url.includes('/search/'))
+                    return { items: [{ number: 12, title: 'This PR' }, { number: 8, title: 'Faster counting' }] };
+                if (url.endsWith('/7'))
+                    throw new Error('missing');
+                return { title: 'Earlier work', state: 'closed', body: 'Background' };
+            };
+            review.description = 'Follow-up to #5, see https://github.com/org/demo/pull/6, #7, org#12 and https://github.com/other/demo/pull/9. Part of #12.';
+            const linked = await voiceRelatedWork(review);
+            ackDeepEq(urls, [5, 6, 7].map((n) => '/repos/org/demo/issues/' + n));
+            ackDeepEq(linked.map((text) => String(text).split(' (')[0]), ['Referenced #5', 'Referenced #6'], 'a failed read is left out');
+            review.description = '';
+            review.title = 'Counting items with vectors';
+            ackDeepEq(await voiceRelatedWork(review), ['Title match only, relationship unknown: #8 Faster counting']);
+        }
+        finally {
+            gmFetch = originalFetch;
+        }
+    });
+    ackTest('Voice highlights a GitHub line only on the exact commit, side and text', () => {
+        const review = voiceFixture();
+        const oldUrl = location.href;
+        const host = document.createElement('div');
+        setMarkup(host, '<div data-testid="diff-file" data-path="test.cc"><table><tbody>' +
+            '<tr><td id="diff-1aL41" data-line-number="41"></td><td class="blob-code blob-code-deletion">assert(n == 1);</td></tr>' +
+            '<tr><td id="diff-1aR42" data-line-number="42"></td><td class="blob-code blob-code-addition">assert(count == 2);</td></tr>' +
+            '</tbody></table></div>');
+        for (const cell of host.querySelectorAll('td'))
+            cell.getBoundingClientRect = () => new DOMRect(0, 0, 100, 24);
+        document.body.append(host);
+        try {
+            const cell = (id, line) => voiceNativeCell(review, voicePosition(review, id, line), host)?.textContent;
+            history.replaceState(null, '', '/org/demo/pull/12/commits/' + review.commits[1].sha);
+            ackEq(cell('2.1', 'R42'), 'assert(count == 2);');
+            ackEq(cell('2.1', 'L41'), 'assert(n == 1);');
+            ackEq(cell('2.1', 'R41'), undefined, 'the other side has different code on that line');
+            history.replaceState(null, '', '/org/demo/pull/12/commits/' + review.commits[0].sha);
+            ackEq(cell('2.1', 'R42'), undefined, 'another commit is on screen');
+            history.replaceState(null, '', '/org/demo/pull/12/files');
+            ackEq(cell('2.1', 'R42'), undefined, 'the combined diff numbers lines differently');
+        }
+        finally {
+            history.replaceState(null, '', oldUrl);
+            host.remove();
+        }
     });
     ackTest('Voice review verifies map anchors and preserves every change despite missing or invented plan IDs', () => {
         const review = voiceFixture();
