@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.451
+// @version      1.452
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14745,6 +14745,8 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         const added = largest('+');
         for (const from of largest('-')) {
             for (const to of added) {
+                if (from.ambiguous && to.ambiguous)
+                    continue;
                 const enough = Math.max(3, Math.max(from.lines, to.lines) * 0.6);
                 if (Math.min(from.lines, to.lines) < enough)
                     continue;
