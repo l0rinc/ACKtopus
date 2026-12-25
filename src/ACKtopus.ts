@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.443
+// @version      1.444
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -18130,10 +18130,9 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
     // never decide whether a revision gets highlights.
     const HISTORY_DIFF_OPTIONS = { maxEditLength: 128 };
 
-    // For extensive rewrites, pair occurrences of the same word and keep the
-    // longest increasing sequence of matches. This takes O(n log n) even
-    // for repetitive input. Keep whitespace with its neighboring words.
-    function alignHistoryTokens(before: string[], after: string[]) {
+    // Pair occurrences of the same token and keep the longest increasing
+    // sequence of matches. This takes O(n log n) even for repetitive input.
+    function* changedTokenRanges(before: string[], after: string[]) {
         // Keep repeated words in an inserted paragraph from taking matches
         // away from the unchanged text on either side.
         let start = 0, beforeEnd = before.length, afterEnd = after.length;
@@ -18164,19 +18163,12 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const matches = [{ i: before.length, j: after.length }];
         for (let match = tails.at(-1); match; match = match.previous) matches.push(match);
 
-        const parts: DiffPart[] = [];
-        const append = (type: DiffPart['type'], text: string) => {
-            if (!text) return;
-            const last = parts.at(-1);
-            if (last?.type === type) last.text += text;
-            else parts.push({ type, text });
-        };
         let oldStart = 0, newStart = 0;
         for (const { i, j } of matches.reverse()) {
             // Trim equal tokens on both sides of each changed stretch, including
             // spaces, tabs and the original line endings.
             while (oldStart < i && newStart < j && before[oldStart] === after[newStart]) {
-                append('same', before[oldStart++]);
+                oldStart++;
                 newStart++;
             }
             let oldEnd = i, newEnd = j;
@@ -18184,12 +18176,28 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 oldEnd--;
                 newEnd--;
             }
-            append('del', before.slice(oldStart, oldEnd).join(''));
-            append('add', after.slice(newStart, newEnd).join(''));
-            append('same', before.slice(oldEnd, i + 1).join(''));
+            if (oldStart < oldEnd || newStart < newEnd) yield { oldStart, oldEnd, newStart, newEnd };
             oldStart = i + 1;
             newStart = j + 1;
         }
+    }
+
+    function alignHistoryTokens(before: string[], after: string[]) {
+        const parts: DiffPart[] = [];
+        const append = (type: DiffPart['type'], text: string) => {
+            if (!text) return;
+            const last = parts.at(-1);
+            if (last?.type === type) last.text += text;
+            else parts.push({ type, text });
+        };
+        let cursor = 0;
+        for (const { oldStart, oldEnd, newStart, newEnd } of changedTokenRanges(before, after)) {
+            append('same', before.slice(cursor, oldStart).join(''));
+            append('del', before.slice(oldStart, oldEnd).join(''));
+            append('add', after.slice(newStart, newEnd).join(''));
+            cursor = oldEnd;
+        }
+        append('same', before.slice(cursor).join(''));
         return parts;
     }
 

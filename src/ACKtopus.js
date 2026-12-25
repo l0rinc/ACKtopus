@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.443
+// @version      1.444
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -18074,10 +18074,9 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
     // Bound Myers' search by edit distance, so machine speed and page load
     // never decide whether a revision gets highlights.
     const HISTORY_DIFF_OPTIONS = { maxEditLength: 128 };
-    // For extensive rewrites, pair occurrences of the same word and keep the
-    // longest increasing sequence of matches. This takes O(n log n) even
-    // for repetitive input. Keep whitespace with its neighboring words.
-    function alignHistoryTokens(before, after) {
+    // Pair occurrences of the same token and keep the longest increasing
+    // sequence of matches. This takes O(n log n) even for repetitive input.
+    function* changedTokenRanges(before, after) {
         // Keep repeated words in an inserted paragraph from taking matches
         // away from the unchanged text on either side.
         let start = 0, beforeEnd = before.length, afterEnd = after.length;
@@ -18114,6 +18113,26 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const matches = [{ i: before.length, j: after.length }];
         for (let match = tails.at(-1); match; match = match.previous)
             matches.push(match);
+        let oldStart = 0, newStart = 0;
+        for (const { i, j } of matches.reverse()) {
+            // Trim equal tokens on both sides of each changed stretch, including
+            // spaces, tabs and the original line endings.
+            while (oldStart < i && newStart < j && before[oldStart] === after[newStart]) {
+                oldStart++;
+                newStart++;
+            }
+            let oldEnd = i, newEnd = j;
+            while (oldEnd > oldStart && newEnd > newStart && before[oldEnd - 1] === after[newEnd - 1]) {
+                oldEnd--;
+                newEnd--;
+            }
+            if (oldStart < oldEnd || newStart < newEnd)
+                yield { oldStart, oldEnd, newStart, newEnd };
+            oldStart = i + 1;
+            newStart = j + 1;
+        }
+    }
+    function alignHistoryTokens(before, after) {
         const parts = [];
         const append = (type, text) => {
             if (!text)
@@ -18124,25 +18143,14 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             else
                 parts.push({ type, text });
         };
-        let oldStart = 0, newStart = 0;
-        for (const { i, j } of matches.reverse()) {
-            // Trim equal tokens on both sides of each changed stretch, including
-            // spaces, tabs and the original line endings.
-            while (oldStart < i && newStart < j && before[oldStart] === after[newStart]) {
-                append('same', before[oldStart++]);
-                newStart++;
-            }
-            let oldEnd = i, newEnd = j;
-            while (oldEnd > oldStart && newEnd > newStart && before[oldEnd - 1] === after[newEnd - 1]) {
-                oldEnd--;
-                newEnd--;
-            }
+        let cursor = 0;
+        for (const { oldStart, oldEnd, newStart, newEnd } of changedTokenRanges(before, after)) {
+            append('same', before.slice(cursor, oldStart).join(''));
             append('del', before.slice(oldStart, oldEnd).join(''));
             append('add', after.slice(newStart, newEnd).join(''));
-            append('same', before.slice(oldEnd, i + 1).join(''));
-            oldStart = i + 1;
-            newStart = j + 1;
+            cursor = oldEnd;
         }
+        append('same', before.slice(cursor).join(''));
         return parts;
     }
     function historyWordDiff(before, after) {
