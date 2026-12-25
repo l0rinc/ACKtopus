@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.434
+// @version      1.435
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -5620,6 +5620,11 @@
     // branch. Commit dates can't tell us when a rebased branch was pushed.
     const RECENT_PUSH_WINDOW_MS = 24 * 60 * 60 * 1000;
     const RECENT_PUSH_READ = { freshForMs: 10_000, skipRepoAccessProbe: true };
+    // Without a token, GitHub allows 60 requests an hour for the whole script.
+    // One check needs up to ten.
+    function recentPushIntervalMs() {
+        return patAuthHeaderValue() ? RECENT_PUSH_READ.freshForMs : 5 * 60_000;
+    }
     const PUSH_FRAGMENT = 'include-fragment[src*="recently_touched_branches"]';
     const PUSH_FILTERS = '#js-issues-search, #filters-select-menu, [role="search"] input[name="q"], [data-testid="filter-input"]';
     const PUSH_LIST = '[data-listview-component="items-list"], #js-issues-toolbar';
@@ -5843,7 +5848,7 @@
 
         async function refresh() {
             if (_ackTesting || document.hidden || pending || !host.isConnected || lifetime.signal.aborted ||
-                lifetime.key !== getAckLifetimeKey() || Date.now() - lastRead < RECENT_PUSH_READ.freshForMs) return;
+                lifetime.key !== getAckLifetimeKey() || Date.now() - lastRead < recentPushIntervalMs()) return;
             pending = true;
             try {
                 const pushes = await loadRecentPushes(page, login, covered);
@@ -5876,7 +5881,7 @@
         function onReturn() {
             if (document.hidden || pending || lifetime.key !== getAckLifetimeKey()) return;
             ackClearTimeout(returnTimer);
-            const wait = lastRead + RECENT_PUSH_READ.freshForMs - Date.now();
+            const wait = lastRead + recentPushIntervalMs() - Date.now();
             if (wait > 0) returnTimer = ackSetTimeout(refresh, wait + 1);
             else void refresh();
         }
@@ -52833,6 +52838,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const push = { source, branch: 'f#/x', head, at: Date.now(), forced: false };
             ackDeepEq(await unclaimedPushes(source, [push]), [], 'a local open PR also suppresses the shortcut');
             ackDeepEq(targets, ['/repos/org/app/pulls', '/repos/me/app/pulls']);
+            const slow = recentPushIntervalMs();
+            patAuthHeaderValue = () => 'fixture';
+            ackAssert(slow > recentPushIntervalMs(), 'anonymous checks leave requests for the rest of the page');
         } finally {
             ({ gmFetch, patAuthHeaderValue } = original);
         }
