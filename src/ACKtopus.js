@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.442
+// @version      1.443
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14641,13 +14641,23 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
     // lines, ignoring indentation. Matching text says nothing about linkage.
     function findVoiceMoves(stops) {
         const moves = new Map();
-        const blocks = [];
+        const groups = new Map();
         for (const stop of stops) {
-            let rows = [];
-            for (const row of stop.rows) {
-                if (row.sign !== rows[0]?.sign)
-                    blocks.push({ stop, sign: row.sign, rows: rows = [], weight: 0, lines: 0, texts: new Map() });
-                rows.push(row);
+            for (let i = 0; i < stop.rows.length;) {
+                const start = i;
+                const { sign } = stop.rows[i++];
+                while (stop.rows[i]?.sign === sign)
+                    i++;
+                if (sign === ' ' || i - start < 2)
+                    continue;
+                const rows = stop.rows.slice(start, i);
+                const text = rows.map((r) => r.text + (r.noNewline ? '' : '\n')).join('');
+                const weight = text.replace(/\s/g, '').length;
+                if (weight < 24)
+                    continue;
+                if (!groups.has(text))
+                    groups.set(text, []);
+                groups.get(text).push({ stop, sign, rows, weight });
             }
         }
         // Lines of a block without an identical line in the other one. Braces and blank lines carry no evidence.
@@ -14671,60 +14681,67 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 moves.set(block.stop.id, {
                     id: stop.id, path: (sign === '-' && stop.oldPath) || stop.path, line: rows[0].key, sign, count: rows.length, exact,
                     others: block.stop.changes.length - block.rows.length,
-                    differing: unmatched(block, other).map((row) => row.key), missing: unmatched(other, block).length,
+                    differing: exact ? [] : unmatched(block, other).map((row) => row.key), missing: exact ? 0 : unmatched(other, block).length,
                 });
             }
         };
-        const groups = new Map();
-        for (const block of blocks) {
-            if (block.sign === ' ' || block.rows.length < 2)
-                continue;
-            const text = block.rows.map((r) => r.text + (r.noNewline ? '' : '\n')).join('');
-            block.weight = text.replace(/\s/g, '').length;
-            if (block.weight < 24)
-                continue;
-            for (const line of block.rows.map((r) => r.text.trim())) {
-                if (!/\w/.test(line))
-                    continue;
-                block.lines++;
-                block.texts.set(line, (block.texts.get(line) || 0) + 1);
-            }
-            groups.set(text, [...(groups.get(text) || []), block]);
-        }
         const rest = [];
         for (const group of groups.values()) {
             const [a, b] = group;
             if (group.length === 2 && a.sign !== b.sign && a.stop !== b.stop)
                 link(group, true);
-            else
-                rest.push(...group);
+            else if (!b)
+                rest.push(a);
+            else {
+                // Repeated code can rule out a weaker match, but the size limit
+                // below must never make one of its copies look unique.
+                for (const sign of ['-', '+']) {
+                    const copy = group.find((block) => block.sign === sign);
+                    if (copy)
+                        rest.push({ ...copy, ambiguous: true });
+                }
+            }
         }
-        // Bound the comparison in a large commit, keeping the most telling blocks.
-        const largest = (sign) => rest.filter((b) => b.sign === sign).sort((a, b) => b.weight - a.weight).slice(0, 150);
-        const similar = [];
+        // Build line counts only for the blocks that enter the bounded comparison.
+        const largest = (sign) => rest.filter((b) => b.sign === sign).sort((a, b) => b.weight - a.weight).slice(0, 150).map((block) => {
+            const texts = new Map();
+            let lines = 0;
+            for (const row of block.rows) {
+                const line = row.text.trim();
+                if (!/\w/.test(line))
+                    continue;
+                lines++;
+                texts.set(line, (texts.get(line) || 0) + 1);
+            }
+            return { ...block, lines, texts };
+        });
         const best = new Map();
+        const consider = (block, partner, shared) => {
+            const top = best.get(block);
+            if (!top || shared > top.shared)
+                best.set(block, { shared, partner });
+            else if (shared === top.shared)
+                top.partner = undefined;
+        };
         const added = largest('+');
         for (const from of largest('-')) {
             for (const to of added) {
                 const enough = Math.max(3, Math.max(from.lines, to.lines) * 0.6);
-                if (from.stop === to.stop || Math.min(from.lines, to.lines) < enough)
+                if (Math.min(from.lines, to.lines) < enough || (from.stop === to.stop && !from.ambiguous && !to.ambiguous))
                     continue;
                 let shared = 0;
                 for (const [line, count] of from.texts)
                     shared += Math.min(count, to.texts.get(line) || 0);
                 if (shared < enough)
                     continue;
-                similar.push({ pair: [from, to], shared });
-                for (const block of [from, to]) {
-                    const top = best.get(block)?.shared || 0;
-                    if (shared >= top)
-                        best.set(block, { shared, tied: shared === top });
-                }
+                consider(from, to, shared);
+                consider(to, from, shared);
             }
         }
-        for (const { pair, shared } of similar) {
-            if (pair.every((block) => best.get(block).shared === shared && !best.get(block).tied))
-                link(pair, false);
+        for (const [from, { partner }] of best) {
+            if (from.sign === '-' && !from.ambiguous && partner && !partner.ambiguous && best.get(partner)?.partner === from) {
+                link([from, partner], false);
+            }
         }
         return moves;
     }
@@ -37034,7 +37051,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const filler = Array.from({ length: 149 }, (_, i) => ['void LongUnrelatedFunction' + i + '() {', '    CallSomethingUnrelated();', '    Finish();', '}']);
         const commit = voiceMoveFixture([original], ...filler, edited, edited);
         ackEq(commit.stops.length, 152);
-        ackEq(voiceMoveEvidence(commit, commit.stops[0])?.path, 'new149.h'); // TODO Both destinations contain the same edited function.
+        ackEq(voiceMoveEvidence(commit, commit.stops[0])?.path, undefined, 'both destinations contain the same edited function');
     });
     ackTest('Voice move highlights preserve standalone operators and execution order', () => {
         const original = ['bool CanSend(const Order& order)', '{', '    return order.IsOpen()', '        &&', '        order.IsPaid();', '}'];

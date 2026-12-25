@@ -42,8 +42,7 @@ interface VoiceBlock {
     sign: string;
     rows: VoiceRow[];
     weight: number;
-    lines: number; // without braces and blank lines
-    texts: Map<string, number>; // how often each of those lines occurs
+    ambiguous?: boolean;
 }
 
 interface VoiceCommit {
