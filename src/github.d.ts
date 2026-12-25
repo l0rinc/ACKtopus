@@ -124,6 +124,16 @@ interface EmbeddedRepoInfo extends Repository {
     repoKey: string;
     defaultBranch: string;
 }
+interface PushSource extends EmbeddedRepoInfo {
+    upstream?: EmbeddedRepoInfo;
+}
+interface RecentPush {
+    source: PushSource;
+    branch: string;
+    head: string;
+    at: number;
+    forced: boolean;
+}
 interface MemberDiscovery {
     repository: string;
     pullRequest: string | number | null;

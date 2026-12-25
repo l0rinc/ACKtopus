@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.424
+// @version      1.425
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -180,6 +180,9 @@
         '.ack-jev-reading-background{opacity:.48}',
         '.ack-jev-pr-list-title.ack-jev-reading-foreground{font-weight:400!important}',
         '.ack-jev-pr-list-badges{display:inline-flex;gap:3px;margin-left:5px;vertical-align:middle;user-select:none}',
+        '.ack-recent-push{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:16px}',
+        '.ack-recent-push>span{flex:1 1 15rem;min-width:0;overflow-wrap:anywhere}',
+        '.ack-recent-push>button{padding:4px 8px;color:inherit;font-size:18px}',
         '.ack-jev-reading-foreground{opacity:.76}',
         '.ack-jev-reading-essence,.ack-jev-reading-essence *{font-weight:900!important}',
         '.ack-jev-line-priority-anchor{padding-inline-start:20px!important}',
@@ -5509,6 +5512,292 @@
         return !!parsePullsListPath(path);
     }
 
+    // GitHub's recent-branch banner can miss another push to an existing
+    // branch. Commit dates can't tell us when a rebased branch was pushed.
+    const RECENT_PUSH_WINDOW_MS = 24 * 60 * 60 * 1000;
+    const RECENT_PUSH_READ = { freshForMs: 10_000, skipRepoAccessProbe: true };
+    const PUSH_FRAGMENT = 'include-fragment[src*="recently_touched_branches"]';
+    const PUSH_FILTERS = '#js-issues-search, #filters-select-menu, [role="search"] input[name="q"], [data-testid="filter-input"]';
+    const PUSH_LIST = '[data-listview-component="items-list"], #js-issues-toolbar';
+
+    function pushRepo(data: GithubJson): EmbeddedRepoInfo | undefined {
+        const repoKey = data?.nameWithOwner ?? data?.full_name;
+        const defaultBranch = data?.defaultBranchRef?.name ?? data?.default_branch;
+        if (typeof repoKey !== 'string' || !/^[\w-]+\/[\w.-]+$/.test(repoKey) ||
+            typeof defaultBranch !== 'string' || !defaultBranch) return;
+        const [owner, repo] = repoKey.split('/');
+        return { owner, repo, repoKey, defaultBranch };
+    }
+
+    async function recentPushSources(page: Required<Repository>, login: string): Promise<PushSource[]> {
+        const ownPage = page.owner.toLowerCase() === login.toLowerCase();
+        if (!ownPage && patAuthHeaderValue()) {
+            // An owned fork can have a different name from the upstream repo.
+            const result = await patGraphQL(`query RecentPushSources($owner:String!, $repo:String!) {
+                repository(owner:$owner, name:$repo) {
+                    nameWithOwner defaultBranchRef { name } viewerPermission
+                    parent { nameWithOwner defaultBranchRef { name } }
+                    forks(first:1, affiliations:[OWNER]) { nodes { nameWithOwner defaultBranchRef { name } } }
+                }
+            }`, { owner: page.owner, repo: page.repo });
+            const repo = result?.data?.repository;
+            const current = pushRepo(repo);
+            if (current?.repoKey.toLowerCase() !== page.repoKey.toLowerCase()) return [];
+            const sources: PushSource[] = [];
+            if (['ADMIN', 'MAINTAIN', 'WRITE'].includes(repo.viewerPermission)) {
+                sources.push({ ...current, upstream: pushRepo(repo.parent) });
+            }
+            const fork = pushRepo(repo.forks?.nodes?.[0]);
+            if (fork?.owner.toLowerCase() === login.toLowerCase()) sources.push({ ...fork, upstream: current });
+            return sources;
+        }
+        // Without GraphQL, only offer a same-name fork after checking its
+        // actual parent or network root. Never infer a fork from the name.
+        const key = `${login}/${page.repo}`;
+        const data = await gmFetch(`https://api.github.com/repos/${key}`, { skipRepoAccessProbe: true });
+        const source = pushRepo(data);
+        if (source?.repoKey.toLowerCase() !== key.toLowerCase()) return [];
+        const parent = pushRepo(data.parent);
+        if (ownPage) return [{ ...source, upstream: parent }];
+        const upstream = [parent, pushRepo(data.source)].find(repo => repo?.repoKey.toLowerCase() === page.repoKey.toLowerCase());
+        return upstream ? [{ ...source, upstream }] : [];
+    }
+
+    function recentBranchPushes(source: PushSource, login: string, events: GithubJson, now = Date.now()) {
+        const pushes: RecentPush[] = [];
+        const seen = new Set<string>();
+        if (!Array.isArray(events)) return pushes;
+        for (const event of events) {
+            const actor = event?.actor?.login ?? event?.pusher?.login;
+            if (typeof actor !== 'string' || actor.toLowerCase() !== login.toLowerCase()) continue;
+            const branch = typeof event.ref === 'string' && event.ref.match(/^refs\/heads\/(.+)$/)?.[1];
+            if (!branch || branch.includes('..') || branch === source.defaultBranch || seen.has(branch)) continue;
+            // Activity is newest first. A deletion supersedes an older push.
+            seen.add(branch);
+            const at = Date.parse(event.timestamp ?? event.pushed_at);
+            const kind = event.activity_type ?? event.push_type;
+            if (!['push', 'force_push', 'branch_creation', 'normal', 'force'].includes(kind) ||
+                !Number.isFinite(at) || at < now - RECENT_PUSH_WINDOW_MS || at > now + 60_000 ||
+                !isFullSha(event.after) || /^0+$/.test(event.after)) continue;
+            pushes.push({ source, branch, head: event.after, at, forced: kind === 'force_push' || kind === 'force' });
+        }
+        return pushes;
+    }
+
+    async function hasNoOpenPR(push: RecentPush) {
+        const { source, branch, head } = push;
+        const url = `https://api.github.com/repos/${source.repoKey}/git/ref/heads/${encodeGitRefSegments(branch)}`;
+        const ref = await gmFetch(url, RECENT_PUSH_READ).catch((error: GithubRequestError) => {
+            if (error?.status === 404) return null;
+            throw error;
+        });
+        if (ref?.object?.sha !== head) return false;
+        const filter = encodeURIComponent(`${source.owner}:${branch}`);
+        for (const target of [source.upstream, source]) {
+            if (!target) continue;
+            const prs = await gmFetch(`https://api.github.com/repos/${target.repoKey}/pulls?state=open&head=${filter}&per_page=1`, RECENT_PUSH_READ);
+            if (!Array.isArray(prs) || prs.length) return false;
+        }
+        return true;
+    }
+
+    async function unclaimedPushes(source: PushSource, pushes: RecentPush[]) {
+        if (!pushes.length) return [];
+        if (patAuthHeaderValue()) {
+            // Check exact live refs, including existing PRs against other forks,
+            // in one read. Two branches may point at the very same commit.
+            const variables: Record<string, string> = { owner: source.owner, repo: source.repo };
+            const refs = pushes.map(({ branch }, i) => {
+                variables[`ref${i}`] = `refs/heads/${branch}`;
+                return `r${i}:ref(qualifiedName:$ref${i}) {
+                    target { oid }
+                    associatedPullRequests(first:1, states:[OPEN]) { totalCount }
+                }`;
+            });
+            const args = Object.keys(variables).map(key => `$${key}:String!`).join(',');
+            const result = await patGraphQL(`query RecentPushHeads(${args}) {
+                repository(owner:$owner, name:$repo) { ${refs.join('\n')} }
+            }`, variables);
+            return pushes.filter(({ head }, i) => {
+                const ref = result?.data?.repository?.[`r${i}`];
+                return ref?.target?.oid === head && ref.associatedPullRequests?.totalCount === 0;
+            });
+        }
+        // Bound anonymous reads. Verify the ref before checking each possible
+        // target so deleted branches and already-open PRs cost fewer calls.
+        const recent = pushes.slice(0, 3);
+        const eligible = await Promise.all(recent.map(hasNoOpenPR));
+        return recent.filter((_, i) => eligible[i]);
+    }
+
+    async function loadRecentPushes(page: Required<Repository>, login: string, covered = (_: RecentPush) => false) {
+        const sources = await recentPushSources(page, login);
+        const results = await Promise.all(sources.map(async (source) => {
+            const params = new URLSearchParams({ actor: login, time_period: 'day', direction: 'desc', per_page: '100' });
+            const events = await gmFetch(`https://api.github.com/repos/${source.repoKey}/activity?${params}`, RECENT_PUSH_READ);
+            const missing = recentBranchPushes(source, login, events).filter(push => !covered(push));
+            return unclaimedPushes(source, missing.slice(0, 10));
+        }));
+        return results.flat().sort((a, b) => b.at - a.at);
+    }
+
+    function recentPushKey(repoKey: string, branch: string) {
+        return `${repoKey.toLowerCase()}:${branch}`;
+    }
+
+    function nativePushKey(link: HTMLAnchorElement) {
+        if (link.closest('.ack-recent-pushes') || !isComparePullRequestButton(link)) return '';
+        // The native link may already have been retargeted or switched by Ctrl.
+        const href = link.dataset.localRepoPrForkHref || link.getAttribute('href') || '';
+        const match = href.match(/^(?:https:\/\/github\.com)?\/([^/]+)\/([^/]+)\/compare\/([^?#]+)/);
+        if (!match) return '';
+        const head = normalizeComparePath(match[3]).split('...').pop()!.split(':');
+        const branch = head.pop()!;
+        return recentPushKey(`${head[0] || match[1]}/${head[1] || match[2]}`, branch);
+    }
+
+    function placeRecentPushes(host: HTMLElement, root: ParentNode) {
+        const fragment = root.querySelector(PUSH_FRAGMENT);
+        if (fragment) {
+            // A sibling survives replacement of the lazy native fragment.
+            fragment.after(host);
+            return;
+        }
+        const search = root.querySelector(PUSH_FILTERS);
+        const filters = search?.closest('[role="search"]') || search?.closest('form') || search;
+        const controls = filters?.parentElement?.querySelector('a[href$="/compare"]') ? filters.parentElement : filters;
+        const anchor = controls || root.querySelector(PUSH_LIST);
+        anchor?.before(host);
+    }
+
+    function recentPushBanner(push: RecentPush, dismiss: () => void) {
+        const { source, branch, at, forced } = push;
+        const row = document.createElement('div');
+        row.className = 'ack-recent-push flash flash-warn';
+        row.dataset.pushKey = recentPushKey(source.repoKey, branch);
+        const label = document.createElement('span');
+        const name = document.createElement('strong');
+        name.textContent = branch;
+        name.title = `${source.repoKey}:${branch} @ ${push.head}`;
+        const time = document.createElement('relative-time');
+        time.setAttribute('datetime', new Date(at).toISOString());
+        time.textContent = new Date(at).toLocaleString();
+        label.append(name, forced ? ' was force-pushed ' : ' had a push ', time);
+        const link = document.createElement('a');
+        link.className = 'btn btn-primary';
+        link.textContent = 'Compare & pull request';
+        const head = encodeGitRefSegments(branch);
+        const base = encodeGitRefSegments(source.defaultBranch);
+        const local = `/${source.repoKey}/compare/${base}...${head}`;
+        row.append(label, link);
+        if (source.upstream) {
+            const upstream = source.upstream;
+            const from = source.repo === upstream.repo ? source.owner : `${source.owner}:${source.repo}`;
+            const href = `/${upstream.repoKey}/compare/${encodeGitRefSegments(upstream.defaultBranch)}...${from}:${head}?expand=1`;
+            installLocalRepoCompareTargets(link, href, `${local}?quick_pull=1`);
+        } else link.href = `${local}?expand=1`;
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'btn-link';
+        close.setAttribute('aria-label', `Dismiss recent push to ${branch}`);
+        close.textContent = '×';
+        close.addEventListener('click', () => { dismiss(); row.remove(); });
+        row.append(close);
+        return row;
+    }
+
+    let recentPushList: ReturnType<typeof createRecentPushList> | null = null;
+
+    function createRecentPushList(page: Required<Repository>, login: string) {
+        const host = document.createElement('div');
+        host.className = 'ack-recent-pushes';
+        const lifetime = ensureAckLifetime('recent pushes');
+        const dismissed = new Set<string>();
+        const native = new Map<string, HTMLAnchorElement>();
+        let lastRead = 0;
+        let pending = false;
+        let returnTimer: number | undefined;
+        let rendered = '';
+
+        function covered({ source, branch }: RecentPush) {
+            const link = native.get(recentPushKey(source.repoKey, branch));
+            return !!link?.isConnected && !link.closest('[hidden]');
+        }
+
+        function noticeNative(links: HTMLAnchorElement[]) {
+            for (const link of links) {
+                const key = nativePushKey(link);
+                if (!key || native.get(key) === link || link.closest('[hidden]')) continue;
+                native.set(key, link);
+                for (const row of qsa(host, '.ack-recent-push')) {
+                    if (row.dataset.pushKey !== key) continue;
+                    row.remove();
+                    rendered = '';
+                }
+            }
+        }
+
+        async function refresh() {
+            if (_ackTesting || document.hidden || pending || !host.isConnected || lifetime.signal.aborted ||
+                lifetime.key !== getAckLifetimeKey() || Date.now() - lastRead < RECENT_PUSH_READ.freshForMs) return;
+            pending = true;
+            try {
+                const pushes = await loadRecentPushes(page, login, covered);
+                if (lifetime.signal.aborted || lifetime.key !== getAckLifetimeKey() || login !== getCurrentGitHubLogin()) return;
+                // GitHub can finish the native fragment while the ref check runs.
+                const candidates = pushes.filter(push => !covered(push));
+                const snapshot = JSON.stringify(candidates);
+                if (snapshot === rendered) return;
+                rendered = snapshot;
+                host.replaceChildren();
+                for (const push of candidates) {
+                    const id = JSON.stringify(push);
+                    if (dismissed.has(id)) continue;
+                    host.append(recentPushBanner(push, () => dismissed.add(id)));
+                    if (host.childElementCount === 3) break;
+                }
+            } catch (error) {
+                if (lifetime.signal.aborted) return;
+                host.replaceChildren();
+                rendered = '';
+                ackLogEvent('recent pushes unavailable', { status: (error as GithubRequestError)?.status });
+            } finally {
+                lastRead = Date.now();
+                pending = false;
+            }
+        }
+
+        // A quick switch to the terminal and back can finish before the cached
+        // response expires. Check once at expiry, without polling an idle tab.
+        function onReturn() {
+            if (document.hidden || pending || lifetime.key !== getAckLifetimeKey()) return;
+            ackClearTimeout(returnTimer);
+            const wait = lastRead + RECENT_PUSH_READ.freshForMs - Date.now();
+            if (wait > 0) returnTimer = ackSetTimeout(refresh, wait + 1);
+            else void refresh();
+        }
+        window.addEventListener('focus', onReturn, { signal: lifetime.signal });
+        document.addEventListener('visibilitychange', onReturn, { signal: lifetime.signal });
+        lifetime.onAbort(() => {
+            host.remove();
+            recentPushList = null;
+        });
+        return { host, noticeNative, refresh };
+    }
+
+    function mountRecentPushList(root: Document | Element, login: string) {
+        if (_ackTesting || recentPushList?.host.isConnected) return;
+        if (root !== document && !matchesOrContains(root, `${PUSH_FRAGMENT}, ${PUSH_FILTERS}, ${PUSH_LIST}`)) return;
+        const page = parseGitHubRepoPath();
+        if (!page || !/^[\w-]+$/.test(login) || !/^[\w-]+\/[\w.-]+$/.test(page.repoKey)) return;
+        const main = document.querySelector('main') || document;
+        const list = recentPushList ??= createRecentPushList(page, login);
+        placeRecentPushes(list.host, main);
+        if (!list.host.isConnected) return;
+        list.noticeNative(qsa(main, 'a[href*="/compare/"]'));
+        void list.refresh();
+    }
+
     // GitHub's list response omits diff stats. The React page does expose the
     // exact head and update timestamp for every row, so persisted counts are
     // reused only for that exact row revision.
@@ -5927,6 +6216,7 @@
         queueJevPullRequestList(opts, entries);
         const login = getCurrentGitHubLogin(root);
         if (!login) return;
+        if (!opts.path) mountRecentPushList(root, login);
         const doc = root?.ownerDocument || document;
         const existing = doc.querySelector<HTMLAnchorElement>('.ack-my-prs-filter');
         if (existing && existing.dataset.ackListHref === href && existing.dataset.ackLogin === login) return;
@@ -6072,9 +6362,10 @@
     function rewriteLocalRepoCompareLinks(root: Document | Element = document, opts: CompareLinkOptions = {}) {
         let rewritten = 0;
         const links = qsa<HTMLAnchorElement>(root, 'a[href*="/compare/"]').filter(
-            (link) => link.dataset.localRepoPrRewritten === '1' || isComparePullRequestButton(link),
+            (link) => !link.closest('.ack-recent-pushes') && (link.dataset.localRepoPrRewritten === '1' || isComparePullRequestButton(link)),
         );
         if (!links.length) return rewritten;
+        recentPushList?.noticeNative(links);
         const scanRoot = opts.root || root || document;
         const pagePath = opts.path || location.pathname;
         const currentRepo = opts.currentRepo || currentGitHubRepo(scanRoot, pagePath);
@@ -45662,7 +45953,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackAssert(watcher.includes('lastUrl = location.href'), 'records hash changes immediately');
         ackAssert(!watcher.includes('autoOpenReactionPopup(document)'), 'route changes do not rescan every comment');
         ackAssert(!watcher.includes('prefillCommitHash(document)'), 'route changes do not duplicate root injectors');
-        const observer = sourceSection(source, 'let pending = false;', 'let liveRefreshPending = false;');
+        const observer = sourceSection(source, "navWindow.addEventListener('hashchange'", 'let liveRefreshPending = false;');
         ackAssert(observer.includes('checkUrlChange()'), 'URL observer delegates to the route checker');
         ackAssert(!observer.includes('tryInject()'), 'URL observer does not reinject a second time');
     });
@@ -52231,6 +52522,123 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const fn = sourceSection(_ackSource, 'function enhancePullRequestListPage', 'function isComparePullRequestButton');
         ackAssert(!fn.includes('location.replace'), 'enhancer does not replace the current pulls URL');
         ackAssert(!fn.includes('ensurePullsRecentlyUpdatedSort'), 'enhancer does not call the old reload helper');
+    });
+
+    ackTest('recent pushes keep the newest live branch event for the signed-in author', () => {
+        const now = Date.now();
+        const source = pushRepo({ full_name: 'me/tools', default_branch: 'trunk' })!;
+        const event = (name: string, activity_type = 'push', age = 1) => ({
+            ref: 'refs/heads/' + name, actor: { login: 'ME' }, after: 'a'.repeat(40),
+            activity_type, timestamp: new Date(now - age).toISOString(),
+        });
+        const pushes = recentBranchPushes(source, 'me', [
+            event('trunk'), event('feature/a', 'force_push'), event('feature/a'), event('feature/A', 'branch_creation'),
+            event('removed', 'branch_deletion'), event('removed'), event('stale', 'push', 25 * 60 * 60 * 1000),
+            event('merged', 'pr_merge'), { ...event('tag'), ref: 'refs/tags/v1' },
+            { ...event('wrong-user'), actor: { login: 'else' } }, { ...event('zero'), after: '0'.repeat(40) },
+            { ...event('bad'), timestamp: '' }, { ...event('short'), after: '1234567' },
+        ], now);
+        ackDeepEq(pushes.map(p => [p.branch, p.forced]), [['feature/a', true], ['feature/A', false]]);
+    });
+
+    ackTest('recent pushes verify multiple heads in one query, including a renamed fork and a PR against upstream', async () => {
+        const original = { gmFetch, patGraphQL, patAuthHeaderValue };
+        const head = 'a'.repeat(40);
+        const branches = ['topic/#hash', 'opened', 'deleted', 'changed'];
+        const calls: string[] = [];
+        try {
+            patAuthHeaderValue = () => 'fixture';
+            patGraphQL = async (query, variables) => {
+                ackAssert(query.startsWith('query '));
+                if (query.includes('RecentPushSources')) {
+                    calls.push('sources');
+                    return { data: { repository: {
+                        nameWithOwner: 'org/app', defaultBranchRef: { name: 'release/main' }, viewerPermission: 'READ',
+                        forks: { nodes: [{ nameWithOwner: 'me/code', defaultBranchRef: { name: 'dev' } }] },
+                    } } };
+                }
+                calls.push('heads');
+                ackAssert(query.includes('associatedPullRequests') && query.includes('states:[OPEN]'));
+                ackEq(variables.repo, 'code');
+                ackEq(variables.ref0, 'refs/heads/topic/#hash');
+                const ref = (oid: string, totalCount: number) => ({ target: { oid }, associatedPullRequests: { totalCount } });
+                return { data: { repository: { r0: ref(head, 0), r1: ref(head, 1), r2: null, r3: ref('c'.repeat(40), 0) } } };
+            };
+            gmFetch = async (url) => {
+                calls.push('activity');
+                ackEq(new URL(url).pathname, '/repos/me/code/activity');
+                ackEq(new URL(url).searchParams.get('actor'), 'me');
+                return branches.map(name => ({ ref: 'refs/heads/' + name, actor: { login: 'me' },
+                    after: head, activity_type: 'force_push', timestamp: new Date().toISOString() }));
+            };
+            const pushes = await loadRecentPushes(parseGitHubRepoPath('/org/app/pulls/me')!, 'me');
+            ackDeepEq(calls, ['sources', 'activity', 'heads']);
+            ackDeepEq(pushes.map(p => p.branch), ['topic/#hash']);
+            const row = recentPushBanner(pushes[0], () => {});
+            const link = row.querySelector('a')!;
+            ackEq(link.getAttribute('href'), '/me/code/compare/dev...topic/%23hash?quick_pull=1');
+            ackEq(link.nextElementSibling?.getAttribute('href'), '/org/app/compare/release/main...me:code:topic/%23hash?expand=1');
+        } finally {
+            ({ gmFetch, patGraphQL, patAuthHeaderValue } = original);
+        }
+    });
+
+    ackTest('recent pushes require a verified fork and exact open PR checks without a token', async () => {
+        const original = { gmFetch, patAuthHeaderValue };
+        const upstream = parseGitHubRepoPath('/org/app/pulls')!;
+        const data = { full_name: 'me/app', default_branch: 'dev', parent: { full_name: 'other/app', default_branch: 'main' } };
+        const head = 'b'.repeat(40);
+        const targets: string[] = [];
+        try {
+            patAuthHeaderValue = () => '';
+            gmFetch = async (url) => {
+                const { pathname, searchParams } = new URL(url);
+                if (pathname === '/repos/me/app') return data;
+                if (pathname === '/repos/me/app/git/ref/heads/f%23/x') return { object: { sha: head } };
+                targets.push(pathname);
+                ackEq(searchParams.get('head'), 'me:f#/x');
+                ackEq(searchParams.get('state'), 'open');
+                return pathname === '/repos/me/app/pulls' ? [{ number: 1 }] : [];
+            };
+            ackDeepEq(await recentPushSources(upstream, 'me'), [], 'same name is insufficient');
+            data.parent.full_name = 'org/app';
+            const [source] = await recentPushSources(upstream, 'me');
+            ackEq(source.upstream?.defaultBranch, 'main');
+            const push = { source, branch: 'f#/x', head, at: Date.now(), forced: false };
+            ackDeepEq(await unclaimedPushes(source, [push]), [], 'a local open PR also suppresses the shortcut');
+            ackDeepEq(targets, ['/repos/org/app/pulls', '/repos/me/app/pulls']);
+        } finally {
+            ({ gmFetch, patAuthHeaderValue } = original);
+        }
+    });
+
+    ackTest('recent pushes sit below the native fragment, above filters, and recognize delayed compare links', () => {
+        const root = document.createElement('main');
+        root.innerHTML = '<include-fragment src="/me/app/show_partial?partial=tree%2Frecently_touched_branches_list"></include-fragment>' +
+            '<div class="controls"><div role="search"><input id="js-issues-search"></div><a href="/me/app/compare">New pull request</a></div>';
+        const host = document.createElement('div');
+        host.className = 'ack-recent-pushes';
+        placeRecentPushes(host, root);
+        ackEq(host.previousElementSibling?.localName, 'include-fragment');
+        ackEq(host.nextElementSibling?.className, 'controls');
+        const link = document.createElement('a');
+        link.setAttribute('href', '/org/app/compare/main...me:app:f%23/x?expand=1');
+        link.textContent = 'Compare & pull request';
+        root.firstElementChild!.replaceWith(link);
+        ackEq(nativePushKey(link), 'me/app:f#/x');
+        host.remove();
+        placeRecentPushes(host, root);
+        ackEq(host.nextElementSibling?.className, 'controls', 'the whole search row stays together');
+        const push = { source: pushRepo({ full_name: 'me/app', default_branch: 'main' })!,
+            branch: 'f#/x', head: 'a'.repeat(40), at: Date.now(), forced: true };
+        let dismissed = 0;
+        const row = recentPushBanner(push, () => dismissed++);
+        host.append(row);
+        ackEq(nativePushKey(row.querySelector('a')!), '', 'our own link cannot hide itself');
+        ackEq(row.querySelector('a')!.getAttribute('href'), '/me/app/compare/main...f%23/x?expand=1');
+        row.querySelector('button')!.click();
+        ackEq(dismissed, 1);
+        ackEq(host.childElementCount, 0);
     });
 
     ackTest('pull request list injects Mine button beside Author filter', () => {
