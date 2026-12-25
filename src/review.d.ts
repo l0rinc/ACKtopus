@@ -43,6 +43,7 @@ interface VoiceBlock {
     rows: VoiceRow[];
     weight: number;
     lines: number; // without braces and blank lines
+    texts: Map<string, number>; // how often each of those lines occurs
 }
 
 interface VoiceCommit {

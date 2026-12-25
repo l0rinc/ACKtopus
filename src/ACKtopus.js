@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.440
+// @version      1.441
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14646,7 +14646,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             let rows = [];
             for (const row of stop.rows) {
                 if (row.sign !== rows[0]?.sign)
-                    blocks.push({ stop, sign: row.sign, rows: rows = [], weight: 0, lines: 0 });
+                    blocks.push({ stop, sign: row.sign, rows: rows = [], weight: 0, lines: 0, texts: new Map() });
                 rows.push(row);
             }
         }
@@ -14665,7 +14665,8 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         const link = (pair, exact) => {
             for (const [block, other] of [pair, [...pair].reverse()]) {
                 const { stop, sign, rows } = other;
-                if ((moves.get(block.stop.id)?.count || 0) >= rows.length)
+                const known = moves.get(block.stop.id);
+                if (known && ((known.exact && !exact) || known.count >= rows.length))
                     continue;
                 moves.set(block.stop.id, {
                     id: stop.id, path: (sign === '-' && stop.oldPath) || stop.path, line: rows[0].key, sign, count: rows.length, exact,
@@ -14682,7 +14683,12 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             block.weight = text.replace(/\s/g, '').length;
             if (block.weight < 24)
                 continue;
-            block.lines = block.rows.filter((r) => /\w/.test(r.text)).length;
+            for (const line of block.rows.map((r) => r.text.trim())) {
+                if (!/\w/.test(line))
+                    continue;
+                block.lines++;
+                block.texts.set(line, (block.texts.get(line) || 0) + 1);
+            }
             groups.set(text, [...(groups.get(text) || []), block]);
         }
         const rest = [];
@@ -14696,22 +14702,29 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         // Bound the comparison in a large commit, keeping the most telling blocks.
         const largest = (sign) => rest.filter((b) => b.sign === sign).sort((a, b) => b.weight - a.weight).slice(0, 150);
         const similar = [];
+        const best = new Map();
         const added = largest('+');
         for (const from of largest('-')) {
             for (const to of added) {
                 const enough = Math.max(3, Math.max(from.lines, to.lines) * 0.6);
                 if (from.stop === to.stop || Math.min(from.lines, to.lines) < enough)
                     continue;
-                const shared = to.lines - unmatched(to, from).length;
-                if (shared >= enough)
-                    similar.push({ pair: [from, to], shared });
+                let shared = 0;
+                for (const [line, count] of from.texts)
+                    shared += Math.min(count, to.texts.get(line) || 0);
+                if (shared < enough)
+                    continue;
+                similar.push({ pair: [from, to], shared });
+                for (const block of [from, to]) {
+                    const top = best.get(block)?.shared || 0;
+                    if (shared >= top)
+                        best.set(block, { shared, tied: shared === top });
+                }
             }
         }
-        for (const item of similar) {
-            const rival = similar.some((other) => other !== item && other.shared >= item.shared &&
-                other.pair.some((block, side) => block === item.pair[side]));
-            if (!rival)
-                link(item.pair, false);
+        for (const { pair, shared } of similar) {
+            if (pair.every((block) => best.get(block).shared === shared && !best.get(block).tied))
+                link(pair, false);
         }
         return moves;
     }
@@ -36984,11 +36997,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('Voice review separates a pure move from a move that also edits, reindents or drops lines', () => {
         const old = ['int Total(const Items& items)', '{', '    int total{0};', '    for (const auto& item : items) total += item.size;',
             '    LogDebug("counted");', '    return total;', '}'];
+        const removed = [old];
         const commitFor = (...blocks) => {
             const add = blocks.map((lines, i) => `diff --git a/new${i}.h b/new${i}.h\n--- a/new${i}.h\n+++ b/new${i}.h\n` +
                 `@@ -1 +1,${lines.length + 1} @@\n #pragma once\n` + lines.map((line) => '+' + line + '\n').join('')).join('');
             return voiceCommit({ sha: 'b'.repeat(40) }, 'diff --git a/old.cc b/old.cc\n--- a/old.cc\n+++ b/old.cc\n' +
-                `@@ -1,${old.length + 1} +1 @@\n` + old.map((line) => '-' + line + '\n').join('') + ' // end\n' + add, 1);
+                `@@ -1,${removed.flat().length + removed.length} +1,${removed.length} @@\n` +
+                removed.map((lines) => lines.map((line) => '-' + line + '\n').join('') + ' // end\n').join('') + add, 1);
         };
         const labels = (...blocks) => {
             const commit = commitFor(...blocks);
@@ -37007,6 +37022,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const body = document.createElement('div');
         voiceShowCommit(testDouble({ review: { ...voiceFixture(), commits: [commit] } }), body, { commit, stop: commit.stops[1] });
         ackDeepEq(Array.from(body.querySelectorAll('.edited'), (line) => line.textContent), ['R5+    for (const auto& item : items) total += item.weight;']);
+        const small = ['int Nothing(const Items&)', '{', '    return 0;', '}'];
+        removed.push(small);
+        ackDeepEq(labels(edited, small), ['4 identical lines in new1.h · 7 other changes here ↗', 'Similar to 7 lines in old.cc · 1 differs here, 2 only there ↗',
+            '4 identical lines from old.cc · nothing else changed here ↗'], 'a larger similar block does not replace identical text');
     });
     ackTest('Voice review loads one consistent PR revision, retries a missing patch and stops after navigation', async () => {
         const original = { gmFetch, fetchGithubDiffOrPatchText, fetchFullCommitPatch };
