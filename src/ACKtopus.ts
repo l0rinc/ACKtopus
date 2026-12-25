@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.445
+// @version      1.446
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14758,7 +14758,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
     // move. Identical text wins. Otherwise pair blocks that share most of their
     // lines, ignoring indentation. Matching text says nothing about linkage.
     function findVoiceMoves(stops: VoiceStop[]) {
-        const moves = new Map<string, VoiceMove>();
+        const moves = new Map<VoiceStop | VoiceRow, VoiceMove>();
         const groups = new Map<string, VoiceBlock[]>();
         for (const stop of stops) {
             for (let i = 0; i < stop.rows.length;) {
@@ -14776,12 +14776,15 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         }
         const record = (block: VoiceBlock, other: VoiceBlock, exact: boolean, differing: string[], missing: number) => {
             const { stop, sign, rows } = other;
-            const known = moves.get(block.stop.id);
-            if (known && ((known.exact && !exact) || known.count >= rows.length)) return;
-            moves.set(block.stop.id, {
+            const move = {
                 id: stop.id, path: (sign === '-' && stop.oldPath) || stop.path, line: rows[0].key, sign, count: rows.length, exact,
                 others: block.stop.changes.length - block.rows.length, differing, missing,
-            });
+            };
+            // A hunk can contain several moves. Its strongest match is just
+            // the default until the reviewer or voice guide picks a line.
+            const known = moves.get(block.stop);
+            if (!known || (known.exact === exact ? move.count > known.count : exact)) moves.set(block.stop, move);
+            for (const row of block.rows) moves.set(row, move);
         };
         const link = (from: VoiceBlock, to: VoiceBlock, exact: boolean) => {
             const removed: string[] = [], added: string[] = [];
@@ -14851,9 +14854,9 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         return moves;
     }
 
-    function voiceMoveEvidence(commit: VoiceCommit, stop: VoiceStop) {
+    function voiceMoveEvidence(commit: VoiceCommit, stop: VoiceStop, row?: VoiceRow) {
         commit.moves ||= findVoiceMoves(commit.stops);
-        return commit.moves.get(stop.id);
+        return commit.moves.get(row ?? stop);
     }
 
     // Separate a pure move from one that hides an edit
@@ -14929,7 +14932,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             route: commit.stops.slice(0, 60).map((s) => [s.id, s.path, s.heading, s.why]),
         };
         return { ...data, id: stop.id, path: stop.path, oldPath: stop.oldPath, heading: stop.heading,
-            why: stop.why, line: row && voiceRowLabel(row), lines: stop.rows.length, blockMatch: voiceMoveEvidence(commit, stop),
+            why: stop.why, line: row && voiceRowLabel(row), lines: stop.rows.length, blockMatch: voiceMoveEvidence(commit, stop, row),
             code: voiceExcerpt(stop.metadata || voiceRowsAround(stop, row, 55).map(voiceRowLabel).join('\n'), 8000) };
     }
 
@@ -15609,7 +15612,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         if (!stop) return;
         if (stop.metadata) body.append(voiceNode('div', 'pre', stop.metadata));
         if (!stop.rows.length) return;
-        const match = voiceMoveEvidence(commit, stop);
+        const match = voiceMoveEvidence(commit, stop, row);
         if (match) {
             body.append(voiceButton(voiceMoveLabel(match),
                 () => deck.jump(voicePosition(review, match.id, match.line)), 'quiet'));
@@ -37198,7 +37201,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             return ['blockMatch' in data && data.blockMatch?.path, target, body.querySelector('.line.edited')?.textContent];
         };
         ackEq(stops[0].rows[2].text, '    Execute();');
-        ackDeepEq(inspect('L3'), ['new1.h', 'new1.h', undefined]); // TODO The selected call moved to new0.h with an edit.
+        ackDeepEq(inspect('L3'), ['new0.h', 'new0.h', 'L3-    Execute();'], 'the selected call moved with an edit');
         ackDeepEq(inspect('L7'), ['new1.h', 'new1.h', undefined], 'the second function moved intact');
     });
 

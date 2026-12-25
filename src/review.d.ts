@@ -55,7 +55,7 @@ interface VoiceCommit {
     pitch?: string;
     check?: ReviewCheck;
     historical?: boolean;
-    moves?: Map<string, VoiceMove>;
+    moves?: Map<VoiceStop | VoiceRow, VoiceMove>;
 }
 
 interface ReviewAnchor {
