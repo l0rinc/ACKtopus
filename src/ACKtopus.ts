@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.449
+// @version      1.450
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -13877,7 +13877,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 let next = hunk.newStart;
                 const rows: VoiceRow[] = [];
                 for (const line of hunk.lines) {
-                    const sign = line[0];
+                    // Git can omit the space on an empty context line.
+                    const sign = line[0] || ' ';
                     if (sign === '\\') {
                         if (rows.length) rows.at(-1)!.noNewline = true;
                         continue;
@@ -14764,7 +14765,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             for (let i = 0; i < stop.rows.length;) {
                 const start = i;
                 const { sign } = stop.rows[i++];
-                while (stop.rows[i]?.sign === sign) i++;
+                while (i < stop.rows.length && stop.rows[i].sign === sign) i++;
                 if (sign === ' ' || i - start < 2) continue;
                 const rows = stop.rows.slice(start, i);
                 const text = rows.map((r) => r.text + (r.noNewline ? '' : '\n')).join('');
@@ -37270,13 +37271,19 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         }
     });
 
-    ackTest('Voice review keeps renames and binary files as stops of their own', () => {
+    ackTest('Voice review preserves file-only changes, final newline markers and blank context', () => {
         const stops = voiceReviewStops('diff --git a/old name.h b/new name.h\nsimilarity index 100%\nrename from old name.h\nrename to new name.h\n' +
             'diff --git a/logo.png b/logo.png\nindex 1234567..7654321 100644\nBinary files a/logo.png and b/logo.png differ\n' +
             'diff --git a/last.txt b/last.txt\n--- a/last.txt\n+++ b/last.txt\n@@ -1 +1 @@\n-one\n\\ No newline at end of file\n+one\n', 3);
         ackDeepEq(stops.map((stop) => stop.id), ['3.1', '3.2', '3.3']);
         ackAssert(stops[0].metadata.includes('rename to new name.h') && stops[1].metadata.includes('Binary files'));
         ackDeepEq(stops[2].rows.map((row) => [row.key, !!row.noNewline]), [['L1', true], ['R1', false]], 'the final newline is the change');
+        const blank = voiceCommit({ sha: 'a'.repeat(40) },
+            'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-old\n+new\n\n', 1);
+        const [stop] = blank.stops;
+        ackDeepEq(stop.rows.map((row) => [row.key, row.sign]), [['L1', '-'], ['R1', '+'], ['R2', ' ']], 'an unprefixed blank is context');
+        ackEq(stop.changes.length, 2);
+        ackEq(voiceMoveEvidence(blank, stop), undefined, 'matching ends at the last row');
     });
 
     ackTest('Voice related work reads linked PRs from this repository and never presents a title match as a link', async () => {
