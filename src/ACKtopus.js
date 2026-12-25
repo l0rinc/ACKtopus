@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.427
+// @version      1.428
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -42,6 +42,27 @@
     }
     let { GM_getValue = missingGrant, GM_setValue = missingGrant, GM_listValues = missingGrant, GM_deleteValue = missingGrant, GM_xmlhttpRequest = missingGrant, GM_setClipboard = missingGrant } = env;
     const { DOMParser, HTMLButtonElement, HTMLElement, HTMLInputElement, HTMLTextAreaElement } = window;
+    // Keep the classes, data attributes, forms and SVGs used by GitHub.
+    // The safe HTML APIs always remove executable markup. Older browsers
+    // still need the same input escaping and Markdown/IRC filters below.
+    const markupOptions = { sanitizer: typeof window.Sanitizer === 'function'
+            ? new window.Sanitizer({ comments: true }) : { comments: true } };
+    function setMarkup(element, html) {
+        const target = element;
+        if (target.setHTML)
+            target.setHTML(html, markupOptions);
+        else
+            target.innerHTML = html;
+    }
+    function htmlFragment(html) {
+        const template = document.createElement('template');
+        setMarkup(template, html);
+        return template.content;
+    }
+    function parseHtmlPage(html) {
+        const parser = window.Document;
+        return parser.parseHTML ? parser.parseHTML(html, markupOptions) : new DOMParser().parseFromString(html, 'text/html');
+    }
     const alert = (message) => window.alert(message);
     const confirm = (message) => window.confirm(message);
     const getComputedStyle = window.getComputedStyle.bind(window);
@@ -426,6 +447,22 @@
             String(repository?.name || '').toLowerCase() !== String(pr.repo).toLowerCase())
             return null;
         return pullRequest;
+    }
+    // The HTML sanitizer drops all scripts, including GitHub's JSON data.
+    // Read only the named data block, then verify the PR before using it.
+    function embeddedCommitPageData(html, pr) {
+        for (const [, attributes, text] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+            if (!/\stype\s*=\s*["']application\/json["']/i.test(attributes) ||
+                !/\sdata-target\s*=\s*["']react-app\.embeddedData["']/i.test(attributes))
+                continue;
+            try {
+                const data = JSON.parse(text);
+                if (embeddedPullRequestFor(data, pr))
+                    return data;
+            }
+            catch (_) { }
+        }
+        return null;
     }
     // Headline-only entries are sufficient for navigation, not for AI context.
     function embeddedNavigationCommits(data, pr, head, baseSha = '') {
@@ -1741,7 +1778,7 @@
             if (emoji !== undefined)
                 el.textContent = emoji;
             else
-                el.innerHTML = origHTML;
+                setMarkup(el, origHTML);
         };
     }
     // Finish any previous feedback before taking the next snapshot. A timeout
@@ -2279,7 +2316,7 @@
         GM_setClipboard(text);
         btn.textContent = '✓';
         ackSetTimeout(() => {
-            btn.innerHTML = origHTML;
+            setMarkup(btn, origHTML);
             delete btn.dataset.ackCopyBusy;
         }, 1000);
         return true;
@@ -2328,7 +2365,7 @@
             if (text) {
                 // Clipboard-only: never auto-insert into any active text field.
                 GM_setClipboard(text);
-                mainBtn.innerHTML = `${CHECK_ICON}`;
+                setMarkup(mainBtn, `${CHECK_ICON}`);
             }
             else if (compareFmt) {
                 mainBtn.textContent = '✗ no force-push';
@@ -2368,9 +2405,9 @@
         const updateMainLabel = () => {
             const f = getFormat();
             const compact = GM_getValue('compactToolbar', false);
-            mainBtn.innerHTML = compact
+            setMarkup(mainBtn, compact
                 ? `${f.emoji}${alternateSuffix(f)}`
-                : `${f.emoji} ${formatLabel(f)}${alternateSuffix(f)}${COPY_ICON}`;
+                : `${f.emoji} ${formatLabel(f)}${alternateSuffix(f)}${COPY_ICON}`);
             mainBtn.title = formatTitle(f);
         };
         registerAlternateRenderer(mainBtn, updateMainLabel);
@@ -6465,8 +6502,7 @@
                 return null;
             // The commits page embeds both revisions even when anonymous REST reads are rate-limited.
             const html = await gmFetchPageText(`https://github.com/${owner}/${repo}/pull/${pr.pr}/commits`);
-            const doc = new DOMParser().parseFromString(html, 'text/html');
-            const data = JSON.parse(doc.querySelector(PR_SSR_SCRIPT_SELECTOR)?.textContent || 'null');
+            const data = embeddedCommitPageData(html, pr);
             const info = embeddedPullRequestFor(data, pr);
             if (!info || info.mergedTime || info.state === 'MERGED')
                 return null;
@@ -7586,7 +7622,7 @@
         const m = PROVIDER_META[getActiveProvider()];
         if (!m)
             return;
-        btn.innerHTML = m.icon;
+        setMarkup(btn, m.icon);
         btn.title = `Active: ${m.label}, click to switch`;
     }
     function setActiveProvider(name) {
@@ -8453,7 +8489,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         jevDescriptionRejected = false;
         jevEpoch++;
         clearJevAnnotations();
-        console.log(`ACKtopus: factoryReset - removed ${count} GM entries (kept API keys)`);
+        ackLogEvent(`factoryReset - removed ${count} GM entries (kept API keys)`);
         return count;
     }
     // --- Config Panel ---
@@ -8631,7 +8667,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             fontSize: '13px',
         });
         const title = document.createElement('div');
-        title.innerHTML = `${logoSVG(20)} ACKtopus`;
+        setMarkup(title, `${logoSVG(20)} ACKtopus`);
         Object.assign(title.style, { fontSize: '15px', fontWeight: '600', marginBottom: '16px' });
         panel.appendChild(title);
         const sep = () => {
@@ -8824,11 +8860,10 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             switchBtn.dataset.ackSelectProvider = provKey;
             switchBtn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
             switchBtn.title = `Switch active AI provider to ${provInfo.label}`;
-            switchBtn.innerHTML =
-                `${provInfo.icon} <span>${provInfo.label}</span>` +
-                    (hasSavedKey
-                        ? '<span title="API key saved" style="width:6px;height:6px;border-radius:50%;background:#3fb950;display:inline-block"></span>'
-                        : '');
+            setMarkup(switchBtn, `${provInfo.icon} <span>${provInfo.label}</span>` +
+                (hasSavedKey
+                    ? '<span title="API key saved" style="width:6px;height:6px;border-radius:50%;background:#3fb950;display:inline-block"></span>'
+                    : ''));
             Object.assign(switchBtn.style, {
                 flex: '1',
                 display: 'inline-flex',
@@ -8863,7 +8898,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         const provHdr = document.createElement('div');
         Object.assign(provHdr.style, { display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px', flexWrap: 'wrap' });
         const provIcon = document.createElement('span');
-        provIcon.innerHTML = meta.icon; // trusted SVG constant from PROVIDER_META
+        setMarkup(provIcon, meta.icon); // trusted SVG constant from PROVIDER_META
         const provLabel = document.createElement('span');
         provLabel.style.fontWeight = '500';
         provLabel.textContent = meta.label;
@@ -9081,7 +9116,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             const renderUsageRow = (usage) => {
                 info.replaceChildren();
                 const iconSpan = document.createElement('span');
-                iconSpan.innerHTML = m.icon; // trusted SVG constant from PROVIDER_META
+                setMarkup(iconSpan, m.icon); // trusted SVG constant from PROVIDER_META
                 const labelSpan = document.createElement('span');
                 labelSpan.style.color = m.color;
                 labelSpan.textContent = m.label;
@@ -9121,7 +9156,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         sep();
         const testSection = document.createElement('div');
         const testLabel = document.createElement('div');
-        testLabel.innerHTML = '🧪 Self-test';
+        testLabel.textContent = '🧪 Self-test';
         Object.assign(testLabel.style, { fontWeight: '500', marginBottom: '6px', fontSize: '13px' });
         testSection.appendChild(testLabel);
         const testBar = document.createElement('div');
@@ -10831,7 +10866,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     ]);
     function sanitizeRenderedMarkdown(html) {
         const template = document.createElement('template');
-        template.innerHTML = html;
+        setMarkup(template, html);
         const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_ELEMENT);
         const toRemove = [];
         let node = walker.nextNode();
@@ -16251,7 +16286,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 });
                 const body = document.createElement('div');
                 body.style.paddingRight = '20px';
-                body.innerHTML = html;
+                setMarkup(body, html);
                 msg._ackCopyBtn = copyBtn;
                 msg._ackBody = body;
                 msg.dataset.ackRawContent = '';
@@ -16278,12 +16313,12 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             if (!msg)
                 return;
             if (msg._ackBody) {
-                msg._ackBody.innerHTML = html;
+                setMarkup(msg._ackBody, html);
                 msg.dataset.ackRawContent = rawText || msg._ackBody.innerText || '';
                 msg._ackBody.style.color = '';
             }
             else {
-                msg.innerHTML = html;
+                setMarkup(msg, html);
             }
         }
         function setAssistantPromptDetails(msg, title, prompt, opts = {}) {
@@ -16623,7 +16658,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         }
         async function runFindSearch(query, assistantMsg, stopSpin, provider, threadId, pageIndex) {
             const body = assistantMsg._ackBody || assistantMsg;
-            body.innerHTML = '';
+            body.replaceChildren();
             assistantMsg.dataset.ackRawContent = '';
             const status = document.createElement('div');
             Object.assign(status.style, { color: '#8b949e', fontSize: '11px', marginBottom: '6px' });
@@ -17151,7 +17186,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         return details;
     }
     function renderProviderError(body, err) {
-        body.innerHTML = '';
+        body.replaceChildren();
         body.style.color = '#f85149';
         const message = `Error: ${errorMessage(err)}`;
         const verifyUrl = err?.openaiVerifyUrl || '';
@@ -17188,7 +17223,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         Object.assign(card.style, { padding: '10px 14px', borderBottom: '1px solid #21262d', position: 'relative' });
         const header = document.createElement('div');
         const renderHeaderFrame = (frame) => {
-            header.innerHTML = `${label} ${frame}`;
+            setMarkup(header, `${label} ${frame}`);
         };
         renderHeaderFrame(BRAILLE_START_FRAME);
         Object.assign(header.style, { fontWeight: '600', fontSize: '12px', color, marginBottom: '8px' });
@@ -17272,8 +17307,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 const dataUrl = `data:${mimeType};base64,${result.b64}`;
                 const blobUrl = base64ToBlobUrl(result.b64, mimeType);
                 activeBlobUrl = blobUrl;
-                header.innerHTML = `${label}${cached ? ' (cached)' : ''}`;
-                body.innerHTML = '';
+                setMarkup(header, `${label}${cached ? ' (cached)' : ''}`);
+                body.replaceChildren();
                 const img = document.createElement('img');
                 img.src = dataUrl;
                 const imageScope = result.scope === 'commit' ? 'commit' : 'PR';
@@ -17316,7 +17351,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 if (closed)
                     return;
                 stopSpin();
-                header.innerHTML = `${label} ✗`;
+                setMarkup(header, `${label} ✗`);
                 renderProviderError(body, err);
                 if (prompt)
                     addPromptDetails(body, `Manual ${model || OPENAI_IMAGE_MODEL} prompt`, prompt, { open: !!err?.openaiVerifyUrl });
@@ -17325,8 +17360,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 if (closed)
                     return;
                 stopSpin();
-                header.innerHTML = `${label} prompt${cached ? ' (cached)' : ''}`;
-                body.innerHTML = '';
+                setMarkup(header, `${label} prompt${cached ? ' (cached)' : ''}`);
+                body.replaceChildren();
                 const note = document.createElement('div');
                 note.textContent = noteText || 'Copied the image-generation prompt to clipboard.';
                 Object.assign(note.style, { marginBottom: '8px', color: '#c9d1d9' });
@@ -17991,7 +18026,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const options = historyScroll ? HISTORY_DIFF_OPTIONS : undefined;
         const lineCounts = countDiffLines(original, corrected, options);
         const summary = document.createElement('div');
-        summary.innerHTML = `<span style="color:#3fb950;font-weight:600">+${lineCounts.added}</span> <span style="color:#f85149;font-weight:600">-${lineCounts.removed}</span>`;
+        setMarkup(summary, `<span style="color:#3fb950;font-weight:600">+${lineCounts.added}</span> <span style="color:#f85149;font-weight:600">-${lineCounts.removed}</span>`);
         Object.assign(summary.style, {
             fontSize: '12px',
             margin: '-4px 0 12px 0',
@@ -20077,7 +20112,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 return false;
             }
             const html = await gmFetchPageText(location.href, { force: true, pageSessionFallback: true });
-            const doc = new DOMParser().parseFromString(html, 'text/html');
+            const doc = parseHtmlPage(html);
             const freshThread = doc.getElementById(threadId)?.closest(threadSelector) || doc.getElementById(threadId)?.parentElement;
             // React may have replaced the thread during the fetch. Swap the live one.
             const liveThread = threadContainer.isConnected
@@ -20510,7 +20545,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         searchResults.className = 'ack-queue-search-results';
         Object.assign(searchResults.style, { maxHeight: '200px', overflowY: 'auto' });
         function renderList(filter = '') {
-            list.innerHTML = '';
+            list.replaceChildren();
             const q = getQueue();
             const lowerFilter = filter.toLowerCase();
             const filtered = q
@@ -20592,7 +20627,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 link.href = `https://github.com/${item.owner}/${item.repo}/pull/${item.pr}`;
                 link.target = '_blank';
                 link.title = `${item.owner}/${item.repo}#${item.pr}: ${item.title || ''}`;
-                link.innerHTML = `<span style="color:#58a6ff;font-weight:500">#${item.pr}</span> <span style="color:${item.title ? '#c9d1d9' : '#484f58'}">${escapeHTML(truncate(item.title || '(loading title...)', 40))}</span>`;
+                setMarkup(link, `<span style="color:#58a6ff;font-weight:500">#${item.pr}</span> <span style="color:${item.title ? '#c9d1d9' : '#484f58'}">${escapeHTML(truncate(item.title || '(loading title...)', 40))}</span>`);
                 Object.assign(link.style, {
                     flex: '1',
                     textDecoration: 'none',
@@ -20639,7 +20674,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         let searchTimer = null;
         let searchAbort = null;
         function renderSearchResults(items) {
-            searchResults.innerHTML = '';
+            searchResults.replaceChildren();
             if (items.length === 0)
                 return;
             const q = getQueue();
@@ -20671,7 +20706,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 link.href = `https://github.com/${item.owner}/${item.repo}/pull/${item.pr}`;
                 link.target = '_blank';
                 link.title = `${item.owner}/${item.repo}#${item.pr}: ${item.title || ''}`;
-                link.innerHTML = `<span style="color:#58a6ff;font-weight:500">#${item.pr}</span> <span style="color:#c9d1d9">${escapeHTML(truncate(item.title || '', 35))}</span>`;
+                setMarkup(link, `<span style="color:#58a6ff;font-weight:500">#${item.pr}</span> <span style="color:#c9d1d9">${escapeHTML(truncate(item.title || '', 35))}</span>`);
                 Object.assign(link.style, {
                     flex: '1',
                     textDecoration: 'none',
@@ -20725,7 +20760,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 searchAbort = null;
             }
             if (!query || query.length < 2) {
-                searchResults.innerHTML = '';
+                searchResults.replaceChildren();
                 return;
             }
             // Determine repo scope from current page or default to bitcoin/bitcoin
@@ -20746,7 +20781,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                         renderSearchResults([{ owner: repoOwner, repo: repoName, pr: p.number, title: p.title }]);
                 })
                     .catch(() => { if (!cancelled)
-                    searchResults.innerHTML = ''; });
+                    searchResults.replaceChildren(); });
                 return;
             }
             // Text search via GitHub search API
@@ -20763,7 +20798,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 renderSearchResults(items);
             })
                 .catch(() => { if (!cancelled)
-                searchResults.innerHTML = ''; });
+                searchResults.replaceChildren(); });
         }
         search.addEventListener('input', () => {
             renderList(search.value);
@@ -21875,7 +21910,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         return { rendered: levels.length, background: count('background'), foreground: count('foreground'), essence: count('essence') };
     }
     let jevDiagnostic = function jevDiagnostic(stage, details = {}, { key = '', intervalMs = 1000, repeatMs = 15000, level = 'log' } = {}) {
-        if (_ackTesting)
+        if (test || _ackTesting)
             return;
         if (jevDiagnosticEventsPath !== location.pathname) {
             jevDiagnosticEvents.clear();
@@ -26413,7 +26448,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 ? renderBodyMarkdown(bodyEl) || textWithoutAcktopusDecorations(bodyEl)
                 : '';
             if (!commentText) {
-                console.warn('ACKtopus: explainComment -- no comment text found in container', container);
+                ackLogEvent('explainComment found no comment text in the container', undefined, 'warn');
                 stopSpin();
                 if (btn) {
                     btn.textContent = '❌';
@@ -26548,11 +26583,11 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             });
             const provMeta = PROVIDER_META[provider];
             const header = document.createElement('div');
-            header.innerHTML = `${provMeta.icon} <span style="color:${provMeta.color};font-size:10px;font-weight:500">${provMeta.label}</span>`;
+            setMarkup(header, `${provMeta.icon} <span style="color:${provMeta.color};font-size:10px;font-weight:500">${provMeta.label}</span>`);
             Object.assign(header.style, { marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '4px' });
             explainPanel.appendChild(header);
             const content = document.createElement('div');
-            content.innerHTML = renderMarkdown(result.trim());
+            setMarkup(content, renderMarkdown(result.trim()));
             // Add diff symbol tooltips to code elements
             const symIdx = buildDiffSymbolIndex();
             if (symIdx)
@@ -27357,7 +27392,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
     // Idle content is fixed, so status icons restore to it instead of to a
     // snapshot that could hold the SVG-less text or another run's spinner.
     function resetPRTitleProofreadButton(btn) {
-        btn.innerHTML = `${PROOFREAD_ICON}<span>Proofread</span>`;
+        setMarkup(btn, `${PROOFREAD_ICON}<span>Proofread</span>`);
         btn.title = 'Proofread PR title (context: description + commit messages)';
     }
     function addPRTitleProofreadButton(root = document) {
@@ -27778,7 +27813,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             // forms, and a default <button> would submit + navigate on click.
             btn.type = 'button';
             if (/<svg[\s>]/i.test(String(icon || '')))
-                btn.innerHTML = String(icon);
+                setMarkup(btn, String(icon));
             else
                 btn.textContent = icon;
             btn.title = title;
@@ -28533,7 +28568,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             ackLogEvent('edit: trying fragment fallback', { reason, url });
             const html = await gmFetchPageText(url, { force: true });
             const tmp = document.createElement('div');
-            tmp.innerHTML = html;
+            setMarkup(tmp, html);
             const nodes = Array.from(tmp.childNodes);
             if (nodes.length) {
                 frag.replaceWith(...nodes);
@@ -29573,7 +29608,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = `ack-inline-toolbar-button ${className}`;
-        btn.innerHTML = html;
+        setMarkup(btn, html);
         btn.title = title;
         btn.setAttribute('aria-label', title);
         return btn;
@@ -29942,7 +29977,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const mode = 'proofread';
         const nextHtml = PROOFREAD_ICON;
         if (btn.dataset.ackToolbarMode !== mode || !btn.querySelector('svg'))
-            btn.innerHTML = nextHtml;
+            setMarkup(btn, nextHtml);
         applyKeyboardShortcutHint(btn, 'Proofread this comment', PROOFREAD_POST_SHORTCUT_KEY);
         btn.dataset.ackToolbarMode = mode;
         if (toolbar.tagName === 'MARKDOWN-TOOLBAR') {
@@ -30140,14 +30175,14 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             change: { label: 'Should change', color: '#d29922', border: '#bb8009' },
             unclear: { label: 'Unclear', color: '#8b949e', border: '#6e7681' },
         }[result?.verdict || 'unclear'];
-        header.innerHTML = `${provMeta.icon} Potential author reply <span style="margin-left:auto;padding:1px 6px;border-radius:999px;border:1px solid ${verdictMeta.border};color:${verdictMeta.color};font-weight:600">${verdictMeta.label}</span>`;
+        setMarkup(header, `${provMeta.icon} Potential author reply <span style="margin-left:auto;padding:1px 6px;border-radius:999px;border:1px solid ${verdictMeta.border};color:${verdictMeta.color};font-weight:600">${verdictMeta.label}</span>`);
         const body = document.createElement('div');
         const parts = [];
         if (result?.feedback)
             parts.push(`**Feedback:** ${result.feedback}`);
         if (result?.reply)
             parts.push(`**Potential reply:** ${result.reply}`);
-        body.innerHTML = expandTooltipMarkers(renderMarkdown(parts.join('\n\n').trim()));
+        setMarkup(body, expandTooltipMarkers(renderMarkdown(parts.join('\n\n').trim())));
         panel.appendChild(header);
         panel.appendChild(body);
         return panel;
@@ -31644,13 +31679,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         });
         // Header
         const hdr = document.createElement('div');
-        hdr.innerHTML = `${provMeta.icon} <span style="color:${provMeta.color};font-size:10px;font-weight:500">${provMeta.label}</span>`;
+        setMarkup(hdr, `${provMeta.icon} <span style="color:${provMeta.color};font-size:10px;font-weight:500">${provMeta.label}</span>`);
         Object.assign(hdr.style, { marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '4px' });
         panel.appendChild(hdr);
         // Summary (always visible)
         if (data.summary) {
             const sum = document.createElement('div');
-            sum.innerHTML = expandTooltipMarkers(renderMarkdown(data.summary));
+            setMarkup(sum, expandTooltipMarkers(renderMarkdown(data.summary)));
             Object.assign(sum.style, { marginBottom: '8px', fontWeight: '500' });
             if (symbolIndex)
                 linkifyCodeElements(sum, symbolIndex);
@@ -31703,12 +31738,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 if (symbolIndex)
                     highlighted = linkifyPseudocode(highlighted, symbolIndex);
                 highlighted = expandTooltipMarkers(highlighted);
-                pre.innerHTML = highlighted;
+                setMarkup(pre, highlighted);
                 wrapper.appendChild(pre);
                 body.appendChild(wrapper);
             }
             else {
-                body.innerHTML = expandTooltipMarkers(renderMarkdown(content));
+                setMarkup(body, expandTooltipMarkers(renderMarkdown(content)));
                 body.style.fontSize = '11px';
                 if (symbolIndex)
                     linkifyCodeElements(body, symbolIndex);
@@ -32065,7 +32100,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         _diffSelectionActionReqId++;
         cancelDiffSelectionOneLiner();
         if (_diffSelectionOneLinerEl) {
-            _diffSelectionOneLinerEl.innerHTML = '';
+            _diffSelectionOneLinerEl.replaceChildren();
             _diffSelectionOneLinerEl.style.display = 'none';
         }
     }
@@ -32513,7 +32548,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.title = title;
-            btn.innerHTML = `${icon}<span>${label}</span>`;
+            setMarkup(btn, `${icon}<span>${label}</span>`);
             Object.assign(btn.style, {
                 background: '#0d1117',
                 color: '#c9d1d9',
@@ -32580,7 +32615,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         setDiffSelectionOutputPresentation('one-liner');
         const chatBtn = document.createElement('button');
         chatBtn.type = 'button';
-        chatBtn.innerHTML = CHAT_ICON;
+        setMarkup(chatBtn, CHAT_ICON);
         chatBtn.setAttribute('aria-label', 'Chat');
         chatBtn.title = 'Chat: open panel with selection + context (and this popup text)';
         chatBtn.className = 'ack-diff-selection-chatbtn';
@@ -32645,7 +32680,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             return;
         setDiffSelectionOutputPresentation('action');
         outEl.style.display = 'block';
-        outEl.innerHTML = '';
+        outEl.replaceChildren();
         const stopSpin = startBrailleAnimation((frame) => {
             if (reqId !== _diffSelectionActionReqId)
                 return;
@@ -32778,10 +32813,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const out = mode === 'proofread' ? postProcessProofreadMarkdown(result.trim()) : result.trim();
             if (mode === 'proofread') {
                 const rendered = renderInlineProofreadResult(ctx.text, out);
-                outEl.innerHTML = rendered.html;
+                setMarkup(outEl, rendered.html);
             }
             else {
-                outEl.innerHTML = renderMarkdown(out);
+                setMarkup(outEl, renderMarkdown(out));
             }
             ackRaf(() => {
                 if (reqId !== _diffSelectionActionReqId)
@@ -33127,7 +33162,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                             color: '#c9d1d9',
                             lineHeight: '1.4',
                         });
-                        panel.innerHTML = `${provMeta.icon} <span style="color:#8b949e;font-size:10px">${provMeta.label}</span> ${renderMarkdown(typeof explanation === 'string' ? explanation : JSON.stringify(explanation))}`;
+                        setMarkup(panel, `${provMeta.icon} <span style="color:#8b949e;font-size:10px">${provMeta.label}</span> ${renderMarkdown(typeof explanation === 'string' ? explanation : JSON.stringify(explanation))}`);
                         // Insert inside the title container so it stays in the same row as the commit message.
                         const titleContainer = cc.el.querySelector('[data-listview-item-title-container]');
                         if (titleContainer)
@@ -33288,7 +33323,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                         });
                         const summary = normalizeReviewAid(cData).summary || '';
                         const commitUrl = `/${pr.owner}/${pr.repo}/pull/${pr.pr}/commits/${cSha}`;
-                        item.innerHTML = `<a href="${safeHref(commitUrl)}" style="color:#58a6ff;text-decoration:none;font-family:monospace">${escapeHTML(cSha)}</a> ${expandTooltipMarkers(renderMarkdown(summary))}`;
+                        setMarkup(item, `<a href="${safeHref(commitUrl)}" style="color:#58a6ff;text-decoration:none;font-family:monospace">${escapeHTML(cSha)}</a> ${expandTooltipMarkers(renderMarkdown(summary))}`);
                         list.appendChild(item);
                     }
                     overviewDetails.appendChild(list);
@@ -33485,7 +33520,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             // Stay retryable until every trailer is resolved: GitHub can hydrate
             // the avatar stack in several passes.
             if (replaced !== text) {
-                desc.innerHTML = replaced;
+                setMarkup(desc, replaced);
                 if (parseCoAuthoredBy(desc.textContent).length === 0) {
                     desc.dataset.ackCoauthorProcessed = 'true';
                 }
@@ -34063,9 +34098,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const mainBtn = document.createElement('button');
         const updateMainLabel = () => {
             const action = getAction();
-            mainBtn.innerHTML = compact
+            setMarkup(mainBtn, compact
                 ? `${action.emoji}${contextModeSuffix(action)}`
-                : `${action.emoji} ${contextLabel(action)}${contextModeSuffix(action)}`;
+                : `${action.emoji} ${contextLabel(action)}${contextModeSuffix(action)}`);
             mainBtn.title = contextActionTitle(action);
             const enabled = action.enabled();
             mainBtn.disabled = !enabled;
@@ -34257,9 +34292,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             attachReviewHold(mainBtn);
         const updateMainLabel = () => {
             const action = getAction();
-            mainBtn.innerHTML = compact
+            setMarkup(mainBtn, compact
                 ? `${action.emoji}${robotAlternateSuffix(action)}`
-                : `${action.emoji} ${robotActionLabel(action)}${robotAlternateSuffix(action)}`;
+                : `${action.emoji} ${robotActionLabel(action)}${robotAlternateSuffix(action)}`);
             mainBtn.title = robotAlternateTitle(action) + (hasVoice ? '\nHold for a guided voice review' : '');
         };
         registerAlternateRenderer(mainBtn, updateMainLabel);
@@ -34710,7 +34745,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         providerBtn.className = 'ack-toolbar-provider-btn';
         const updateProviderBtn = () => {
             const m = PROVIDER_META[getActiveProvider()];
-            providerBtn.innerHTML = m.icon;
+            setMarkup(providerBtn, m.icon);
             providerBtn.title = `Active: ${m.label}, click to switch`;
         };
         updateProviderBtn();
@@ -34755,7 +34790,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             for (const [name, m] of Object.entries(PROVIDER_META)) {
                 const item = document.createElement('div');
                 const isActive = name === getActiveProvider();
-                item.innerHTML = `${m.icon} <span style="margin-left:4px">${m.label}</span>${isActive ? ' ✓' : ''}`;
+                setMarkup(item, `${m.icon} <span style="margin-left:4px">${m.label}</span>${isActive ? ' ✓' : ''}`);
                 Object.assign(item.style, {
                     padding: '6px 10px',
                     cursor: 'pointer',
@@ -34784,7 +34819,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         providerBtn.dataset.ackToolbarDropdownTrigger = 'provider';
         const settingsBtn = document.createElement('button');
         settingsBtn.type = 'button';
-        settingsBtn.innerHTML = logoSVG(16);
+        setMarkup(settingsBtn, logoSVG(16));
         settingsBtn.title = 'ACKtopus settings';
         Object.assign(settingsBtn.style, {
             padding: '4px 8px',
@@ -34994,16 +35029,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const html = await gmFetchPageText(`https://github.com/${owner}/${repo}/pull/${prNum}/commits`, {
                 pageSessionFallback: true,
             });
-            const doc = new DOMParser().parseFromString(html, 'text/html');
             if (opts.navigationOnly) {
-                try {
-                    const embeddedData = JSON.parse(doc.querySelector(PR_SSR_SCRIPT_SELECTOR)?.textContent || 'null');
-                    const embedded = embeddedNavigationCommits(embeddedData, pr, head, baseSha);
-                    if (embedded)
-                        return embedded;
-                }
-                catch (_) { }
+                const embedded = embeddedNavigationCommits(embeddedCommitPageData(html, pr), pr, head, baseSha);
+                if (embedded)
+                    return embedded;
             }
+            const doc = parseHtmlPage(html);
             const commits = [];
             for (const a of doc.querySelectorAll('a.markdown-title, a[href*="/commits/"], a[href*="/changes/"]')) {
                 const href = a.getAttribute('href') || '';
@@ -35202,9 +35233,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             a.href = href;
             a.title = `${commitLine(commit) || ''} [Ctrl+${hintKey}]`;
             a.setAttribute('aria-label', `${isNext ? 'Next' : 'Previous'} commit [Ctrl+${hintKey}]`);
-            a.innerHTML = isNext
+            setMarkup(a, isNext
                 ? `<span style="${msgStyle}">${msg}</span> ${hint} <span style="${arrowStyle}">▶</span>`
-                : `<span style="${arrowStyle}">◀</span> ${hint} <span style="${msgStyle}">${msg}</span>`;
+                : `<span style="${arrowStyle}">◀</span> ${hint} <span style="${msgStyle}">${msg}</span>`);
             Object.assign(a.style, {
                 boxSizing: 'border-box',
                 padding: '4px 12px',
@@ -35575,7 +35606,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const diffBadge = document.createElement('span');
             const item = Object.assign(document.createElement('a'), { _ackDiffBadge: diffBadge });
             item.href = commitHref(commit);
-            item.innerHTML = `<span style="font-family:monospace;color:#58a6ff">${commit.sha.slice(0, 8)}</span><span style="color:#8b949e;margin:0 6px 0 8px">${idx + 1}/${commits.length}</span><span style="color:#c9d1d9">${escapeHTML(truncMsg(commitLine(commit), 80))}</span>`;
+            setMarkup(item, `<span style="font-family:monospace;color:#58a6ff">${commit.sha.slice(0, 8)}</span><span style="color:#8b949e;margin:0 6px 0 8px">${idx + 1}/${commits.length}</span><span style="color:#c9d1d9">${escapeHTML(truncMsg(commitLine(commit), 80))}</span>`);
             diffBadge.className = 'ack-commit-diff-hit';
             diffBadge.textContent = 'diff';
             Object.assign(diffBadge.style, {
@@ -36116,17 +36147,20 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         }
         return { ...route, title: doc.title, html: copy.innerHTML, calendar: calendar.innerHTML, savedAt: Date.now() };
     }
+    function unsafeIrcAttribute(name, value) {
+        return /^on/i.test(name) || name === 'srcdoc' ||
+            (/^(?:href|xlink:href|src|action|formaction)$/i.test(name) && /^(?:javascript|data):/i.test(value.replace(/[\u0000-\u0020]/g, '')));
+    }
     function ircSafeFragment(html) {
-        const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
-        doc.querySelectorAll('script, iframe, object, embed, base, meta, link, style, svg, math').forEach((node) => node.remove());
-        for (const node of doc.body.querySelectorAll('*')) {
+        const fragment = htmlFragment(html);
+        fragment.querySelectorAll('script, iframe, object, embed, base, meta, link, style, svg, math, template').forEach((node) => node.remove());
+        for (const node of fragment.querySelectorAll('*')) {
             for (const attr of [...node.attributes]) {
-                if (/^on/i.test(attr.name) || attr.name === 'srcdoc' || /^(?:href|xlink:href|src|action|formaction)$/i.test(attr.name) && /^(?:javascript|data):/i.test(attr.value.replace(/[\u0000-\u0020]/g, ''))) {
+                if (unsafeIrcAttribute(attr.name, attr.value))
                     node.removeAttribute(attr.name);
-                }
             }
         }
-        return document.createRange().createContextualFragment(doc.body.innerHTML);
+        return fragment;
     }
     function installIrcLogReader() {
         const root = document.querySelector('#log[data-channel]');
@@ -36245,7 +36279,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     });
                     if (!response.ok)
                         throw new Error(`HTTP ${response.status}`);
-                    const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+                    const doc = parseHtmlPage(await response.text());
                     if (controller.signal.aborted)
                         throw new DOMException('Aborted', 'AbortError');
                     const value = ircPageRecord(doc, day);
@@ -36475,7 +36509,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     continue;
                 let index = indexes.get(path);
                 if (index?.record !== record) {
-                    const doc = new DOMParser().parseFromString(`<body>${record.html}</body>`, 'text/html');
+                    const doc = parseHtmlPage(`<body>${record.html}</body>`);
                     const knownBots = bots();
                     index = { record, rows: [...doc.body.querySelectorAll(':scope > div[data-timestamp]')].map((row) => {
                             const { node, ...entry } = ircLogRow(row, knownBots);
@@ -37246,8 +37280,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('Voice review ignores editors, draft comments and credential-shaped material', () => {
         const host = document.createElement('div');
-        host.innerHTML = '<div class="timeline-comment"><div class="comment-body markdown-body"><p>Public</p></div>' +
-            '<div class="js-preview-body"><p class="markdown-body">Draft</p></div><textarea>Other</textarea></div>';
+        setMarkup(host, '<div class="timeline-comment"><div class="comment-body markdown-body"><p>Public</p></div>' +
+            '<div class="js-preview-body"><p class="markdown-body">Draft</p></div><textarea>Other</textarea></div>');
         ackEq(voiceTarget(host.querySelector('textarea')), null);
         ackEq(voiceTarget(host.querySelector('.js-preview-body p')), null);
         const key = 'sk-' + 'z'.repeat(32);
@@ -37501,9 +37535,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('IRC month caching follows available calendar days only', () => {
         const doc = document.implementation.createHTMLDocument();
-        doc.body.innerHTML = '<section id="calendar"><a href="/bitcoin-core-dev/2026-09-20">Previous</a>' +
+        setMarkup(doc.body, '<section id="calendar"><a href="/bitcoin-core-dev/2026-09-20">Previous</a>' +
             '<a href="/bitcoin-core-dev/2026-10-01">1</a><a href="/bitcoin-core-dev/2026-10-22">22</a>' +
-            '<a href="/other/2026-10-02">Other channel</a><a href="https://example.com/bitcoin-core-dev/2026-10-03">Foreign</a></section>';
+            '<a href="/other/2026-10-02">Other channel</a><a href="https://example.com/bitcoin-core-dev/2026-10-03">Foreign</a></section>');
         ackDeepEq(ircMonthPaths(doc, parseIrcLogUrl('/bitcoin-core-dev/2026-10-20')), [
             '/bitcoin-core-dev/2026-10-01', '/bitcoin-core-dev/2026-10-20', '/bitcoin-core-dev/2026-10-22',
         ], 'includes the active day, excludes other months/channels, and does not invent empty or future days');
@@ -37524,7 +37558,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ]) {
             const node = document.createElement('div');
             node.className = classes;
-            node.innerHTML = '<span class="nick"></span>';
+            setMarkup(node, '<span class="nick"></span>');
             node.firstChild.textContent = nick;
             node.append(text);
             const row = ircLogRow(node, bots);
@@ -37538,9 +37572,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('IRC snapshots retain noise, remove reader state, and reject incorrect server pages', () => {
         const doc = document.implementation.createHTMLDocument('Log on 2026-10-20');
-        doc.body.innerHTML = '<section id="calendar"></section><section id="log" data-channel="#bitcoin-core-dev">' +
+        setMarkup(doc.body, '<section id="calendar"></section><section id="log" data-channel="#bitcoin-core-dev">' +
             '<div class="log-messages"><div class="info op-nick highlight" data-timestamp="1" data-ack-irc-hidden="1" style="display:none">nick change</div>' +
-            '<p data-ack-irc-ui="1">Reader controls</p></div></section>';
+            '<p data-ack-irc-ui="1">Reader controls</p></div></section>');
         const route = parseIrcLogUrl('/bitcoin-core-dev/2026-10-20');
         const record = ircPageRecord(doc, route);
         ackAssert(record.html.includes('nick change'), 'stores original noise for later revealing');
@@ -37555,24 +37589,26 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackAssert(rejected, 'cannot cache another day as the requested page');
         doc.querySelector('#log').dataset.channel = '##miniscript';
         ackEq(ircPageRecord(doc, parseIrcLogUrl('/%23miniscript/2026-10-20')).channel, '#miniscript', 'preserves doubled IRC channel prefixes');
-        const fragment = ircSafeFragment('<div onclick="bad()"><script>bad()</script><a href="java&#9;script:bad()">message</a><svg><animate attributeName="href" values="javascript:bad()"></animate></svg></div>');
-        ackAssert(!fragment.querySelector('script, svg, [onclick], [href]'), 'removes active markup and encoded script URLs before rendering');
+        // Chrome reports even discarded inline handlers in a script-disabled frame.
+        ackAssert(unsafeIrcAttribute('onclick', 'bad()') && unsafeIrcAttribute('onLoad', ''), 'blocks inline handlers');
+        const fragment = ircSafeFragment('<div data-timestamp="42"><script>bad()</script><a href="java&#9;script:bad()">message</a><svg><animate attributeName="href" values="javascript:bad()"></animate></svg></div>');
+        ackAssert(!fragment.querySelector('script, svg, [href]'), 'removes active markup and encoded script URLs before rendering');
+        ackEq(fragment.querySelector('[data-timestamp="42"] a')?.textContent, 'message', 'preserves the message and row metadata');
     });
     ackTest('absolute overview permalinks stay with their own comments across nested review wrappers', () => {
         const root = document.createElement('div');
         const prPath = '/bitcoin/bitcoin/pull/990123';
         const expected = location.origin + prPath;
         const oldUrl = location.href;
-        root.innerHTML =
-            '<article id="pullrequestreview-8201"><div data-testid="comment-header">' +
-                '<a href="' + expected + '#pullrequestreview-8201">Review</a></div><div class="markdown-body">Summary</div>' +
-                '<div id="discussion_r8202"><div data-testid="comment-header">' +
-                '<a href="/bitcoin/bitcoin/pull/990124#discussion_r8202">Wrong PR</a>' +
-                '<a href="' + expected + '#discussion_r8202">Correct URL</a></div>' +
-                '<div class="markdown-body"><a href="#discussion_r9999">Quoted link</a></div></div></article>' +
-                '<div id="issuecomment-8203"><div class="timeline-comment"><div class="timeline-comment-header">' +
-                '<a id="issuecomment-8203-permalink" href="#issuecomment-8203">Classic timestamp</a>' +
-                '</div><div class="markdown-body">Classic comment</div></div></div>';
+        setMarkup(root, '<article id="pullrequestreview-8201"><div data-testid="comment-header">' +
+            '<a href="' + expected + '#pullrequestreview-8201">Review</a></div><div class="markdown-body">Summary</div>' +
+            '<div id="discussion_r8202"><div data-testid="comment-header">' +
+            '<a href="/bitcoin/bitcoin/pull/990124#discussion_r8202">Wrong PR</a>' +
+            '<a href="' + expected + '#discussion_r8202">Correct URL</a></div>' +
+            '<div class="markdown-body"><a href="#discussion_r9999">Quoted link</a></div></div></article>' +
+            '<div id="issuecomment-8203"><div class="timeline-comment"><div class="timeline-comment-header">' +
+            '<a id="issuecomment-8203-permalink" href="#issuecomment-8203">Classic timestamp</a>' +
+            '</div><div class="markdown-body">Classic comment</div></div></div>');
         try {
             history.replaceState(null, '', prPath);
             const [summary, inline, classic] = root.querySelectorAll('.markdown-body');
@@ -37590,8 +37626,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const root = document.createElement('div');
         const path = '/bitcoin/bitcoin/pull/990123/changes';
         const oldUrl = location.href;
-        root.innerHTML = '<div id="r8204" class="ReviewThreadContainer__hash"><a href="' + path +
-            '#r8204">Timestamp</a><div class="markdown-body">Comment with file context</div></div>';
+        setMarkup(root, '<div id="r8204" class="ReviewThreadContainer__hash"><a href="' + path +
+            '#r8204">Timestamp</a><div class="markdown-body">Comment with file context</div></div>');
         try {
             history.replaceState(null, '', path);
             const pr = parsePR();
@@ -37610,13 +37646,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('overview thread controls track their own state and preserve the enclosing review', () => {
         const root = document.createElement('div');
-        root.innerHTML = '<div data-testid="timeline-item"><article id="pullrequestreview-8301">' +
+        setMarkup(root, '<div data-testid="timeline-item"><article id="pullrequestreview-8301">' +
             '<div class="markdown-body">Review summary</div><article><div><div>' +
             '<button aria-label="Close review comment in src/node.cpp, line 42"></button>' +
             '<h2><a class="file-name-overflow__hash" href="/bitcoin/bitcoin/pull/990123/changes#r8302">‎src/node.cpp‎</a></h2>' +
             '<span data-component="Label">Resolved</span></div></div><div data-testid="review-thread">' +
             '<div id="discussion_r8302"><div class="markdown-body">Inline reply</div><form><textarea></textarea></form></div>' +
-            '</div></article></article></div>';
+            '</div></article></article></div>');
         const reply = root.querySelector('#discussion_r8302');
         const [item] = getReviewThreadToggleItems({ root });
         let clicks = 0;
@@ -37640,12 +37676,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('modern reaction summaries and shortcuts use chips owned by the selected comment', () => {
         const root = document.createElement('div');
-        root.innerHTML = '<article id="issuecomment-8401"><div aria-label="Reactions for a comment">' +
+        setMarkup(root, '<article id="issuecomment-8401"><div aria-label="Reactions for a comment">' +
             '<button class="reactionToggleButton__hash reactionToggleButtonReacted__hash" aria-label="👍 2 reactions"></button>' +
             '<button class="reactionToggleButton__hash" aria-label="❤️ 1 reaction"></button></div>' +
             '<div id="discussion_r8402"><div aria-label="Reactions for a reply">' +
             '<button class="reactionToggleButton__hash reactionToggleButtonReacted__hash" aria-label="🚀 1 reaction"></button>' +
-            '</div></div></article>';
+            '</div></div></article>');
         const article = root.querySelector('article');
         const own = findUserReactedButtons(article.firstElementChild);
         ackDeepEq(own.map((reaction) => reaction.content), ['+1']);
@@ -37659,24 +37695,24 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('GitHub layout detection follows current DOM across classic React and overview views', () => {
         const root = document.createElement('div');
-        root.innerHTML = '<div id="partial-discussion-header"></div><div class="timeline-comment"></div>';
+        setMarkup(root, '<div id="partial-discussion-header"></div><div class="timeline-comment"></div>');
         ackEq(detectGitHubLayout(root).kind, 'classic');
-        root.innerHTML = '<react-app app-name="repo"><div data-testid="comment-header"></div></react-app>';
+        setMarkup(root, '<react-app app-name="repo"><div data-testid="comment-header"></div></react-app>');
         ackEq(detectGitHubLayout(root).kind, 'react');
-        root.innerHTML = '<section aria-label="Description"><div class="markdown-body">Description.</div></section><article id="issuecomment-123"></article>';
+        setMarkup(root, '<section aria-label="Description"><div class="markdown-body">Description.</div></section><article id="issuecomment-123"></article>');
         ackEq(detectGitHubLayout(root).kind, 'react-overview');
         ackEq(findPRDescriptionBody(root).textContent, 'Description.');
-        root.innerHTML = '<div class="timeline-comment"><div class="markdown-body">A reply, not a description.</div></div>';
+        setMarkup(root, '<div class="timeline-comment"><div class="markdown-body">A reply, not a description.</div></div>');
         ackEq(findPRDescriptionBody(root), null, 'does not use the first comment as the PR description');
         ackEq(detectGitHubLayout(root).kind, 'classic', 'detection is refreshed after replacement');
     });
     ackTest('GitHub overview retains review summary containers with nested inline comments', () => {
         const root = document.createElement('div');
-        root.innerHTML = '<section aria-label="Description"><div class="markdown-body">Description</div></section>' +
+        setMarkup(root, '<section aria-label="Description"><div class="markdown-body">Description</div></section>' +
             '<article id="pullrequestreview-123"><div data-testid="comment-header">Review</div><div class="markdown-body">ACK</div>' +
             '<div class="ReviewThreadContainer__newHash"><div id="discussion_r456" class="ReviewThreadContainer__anotherHash">' +
             '<div data-testid="comment-header">Inline comment</div><div class="markdown-body">Question</div></div></div></article>' +
-            '<article id="issuecomment-789"><div data-testid="comment-header">Reply</div><div class="markdown-body">Answer</div></article>';
+            '<article id="issuecomment-789"><div data-testid="comment-header">Reply</div><div class="markdown-body">Answer</div></article>');
         const containers = leafLazyCommentContainers(root);
         ackEq(containers.length, 4, 'description, review summary, inline comment and reply all get processed');
         ackAssert(containers.includes(root.querySelector('article')), 'summary does not disappear when it owns an inline thread');
@@ -37691,9 +37727,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('GitHub overview description and article actions stay with their own bodies', () => {
         const original = { readPRSSRData, getCurrentGitHubLogin };
         const root = document.createElement('div');
-        root.innerHTML = '<section aria-label="Description"><div class="markdown-body">A PR description.</div></section>' +
+        setMarkup(root, '<section aria-label="Description"><div class="markdown-body">A PR description.</div></section>' +
             '<article id="issuecomment-982345"><div data-testid="comment-header"><a data-testid="avatar-link" href="/layout-reviewer"><img alt="@layout-reviewer"></a></div><div class="markdown-body">ACK abcdef0123</div></article>' +
-            '<article id="pullrequestreview-982346"><div data-testid="comment-header"><a class="author">reviewer</a></div><div class="markdown-body">Second body</div></article>';
+            '<article id="pullrequestreview-982346"><div data-testid="comment-header"><a class="author">reviewer</a></div><div class="markdown-body">Second body</div></article>');
         document.body.appendChild(root);
         try {
             const path = '/bitcoin/bitcoin/pull/990123';
@@ -37722,13 +37758,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('PR description lookup recognizes the issue permalink or named partial after a reply', () => {
         const root = document.createElement('div');
-        root.innerHTML = `<article id="issuecomment-982348"><div class="markdown-body">A reply comes first.</div></article>
+        setMarkup(root, `<article id="issuecomment-982348"><div class="markdown-body">A reply comes first.</div></article>
             <rails-partial>
                 <div id="issue-5876460237">
                     <header><a id="issue-5876460237-permalink" href="#issue-5876460237">Posted</a></header>
                     <div class="comment-body">The description.</div>
                 </div>
-            </rails-partial>`;
+            </rails-partial>`);
         const description = root.querySelector('.comment-body');
         ackEq(findPRDescriptionBody(root), description, 'uses GitHub’s description permalink');
         root.querySelector('[id$="-permalink"]').remove();
@@ -37738,13 +37774,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('PR description lookup uses the innermost overview reaction region and skips previews', () => {
         const outer = document.createElement('section');
-        outer.innerHTML = `<section><div>
+        setMarkup(outer, `<section><div>
             <div class="commentBoxContainer__fixture"><div class="markdown-body">Draft preview.</div></div>
             <div class="markdown-body">Posted description.</div>
             <div><div aria-label="Reactions for the description">
                 <button data-dd-action-name="pull_requests.description.open_reactions"></button>
             </div></div>
-        </div></section>`;
+        </div></section>`);
         const overview = outer.firstElementChild;
         const postedBody = overview.querySelector(':scope > div > .markdown-body');
         ackEq(detectGitHubLayout(outer).descriptionRoot, overview, 'the outer section does not own the reaction region');
@@ -37754,10 +37790,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('Overview tools follow an unlabeled description across wrapper changes', () => {
         const root = document.createElement('section');
-        root.innerHTML = `<section><div class="markdown-body">Posted description</div>
+        setMarkup(root, `<section><div class="markdown-body">Posted description</div>
             <footer><div aria-label="Reactions for the description"></div></footer></section>
             <article id="issuecomment-831"><div data-testid="comment-header"><a class="author">other</a></div>
-            <div class="markdown-body">Reply</div></article>`;
+            <div class="markdown-body">Reply</div></article>`);
         document.body.append(root);
         try {
             const description = root.firstElementChild;
@@ -37771,14 +37807,14 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(reply.querySelectorAll('.ack-copy-markdown-btn').length, 1, 'separate reply action');
             ackEq(reply.closest(PR_DESCRIPTION_ROOT_SELECTOR), null, 'reply stays outside description');
             const replyActions = reply.querySelector('.ack-quick-actions');
-            description.innerHTML = overviewPostEditorMarkup('description', 'Original');
+            setMarkup(description, overviewPostEditorMarkup('description', 'Original'));
             const footer = description.querySelector('[data-testid="markdown-editor-footer"]');
             addQuickCommentActions(footer);
             const cancel = description.querySelector('.ack-quick-actions button[title*="Cancel"]');
             ackAssert(cancel, 'Save footer identifies the active editor without the pencil');
             addQuickCommentActions(footer);
             ackAssert(cancel.isConnected, 'rescanning keeps the active controls');
-            description.innerHTML = '<div class="markdown-body">Updated</div><footer><button aria-label="Edit description"></button></footer>';
+            setMarkup(description, '<div class="markdown-body">Updated</div><footer><button aria-label="Edit description"></button></footer>');
             addQuickCommentActions(description.lastElementChild);
             ackEq(description.querySelectorAll('.ack-copy-markdown-btn').length, 1, 'actions return after editing');
             ackAssert(replyActions.isConnected, 'the neighboring reply is untouched');
@@ -37791,12 +37827,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const original = { readPRSSRData, getCurrentGitHubLogin, triggerMenuEdit };
         const section = document.createElement('section');
         section.setAttribute('aria-labelledby', 'description-title');
-        section.innerHTML = `<div class="card__test"><h2 class="sr-only" id="description-title">Description</h2>
+        setMarkup(section, `<div class="card__test"><h2 class="sr-only" id="description-title">Description</h2>
             <div class="header__test"><div class="identity__test">Last edited by someone</div>
                 <div class="editMetadata__test"><button type="button">Edited</button>
                 <button type="button" data-telemetry-action="pull_requests.description.edit">Edit</button></div></div>
             <div class="body__test"><div class="markdown-body"><a data-hovercard-type="user">@someone</a></div>
-            <div role="toolbar" aria-label="Reactions for the description"><button type="button" aria-label="React to the description"></button></div></div></div>`;
+            <div role="toolbar" aria-label="Reactions for the description"><button type="button" aria-label="React to the description"></button></div></div></div>`);
         document.body.append(section);
         try {
             getCurrentGitHubLogin = () => 'viewer';
@@ -37831,24 +37867,24 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('A nested reactions section does not replace the labeled description', () => {
         const root = document.createElement('div');
-        root.innerHTML = `<section aria-label="Description"><div class="markdown-body">Posted</div>
-            <section><div aria-label="Reactions for the description"></div></section></section>`;
+        setMarkup(root, `<section aria-label="Description"><div class="markdown-body">Posted</div>
+            <section><div aria-label="Reactions for the description"></div></section></section>`);
         const containers = leafLazyCommentContainers(root);
         ackEq(containers.length, 1);
         ackEq(containers[0], root.firstElementChild, 'the whole posted description gets the actions');
     });
     ackTest('Jev finds a description when Overview moves the reaction tools and omits the section label', () => {
         const root = document.createElement('div');
-        root.innerHTML = `<section><article id="issuecomment-2"><div class="markdown-body">Reply</div></article>
+        setMarkup(root, `<section><article id="issuecomment-2"><div class="markdown-body">Reply</div></article>
             <section><div class="markdown-body">Posted</div>
-            <footer><div aria-label="Reactions for the description"></div></footer></section></section>`;
+            <footer><div aria-label="Reactions for the description"></div></footer></section></section>`);
         ackEq(findPostedPRDescriptionBody(root)?.textContent, 'Posted');
         root.querySelector('section section .markdown-body').remove();
         ackEq(findPostedPRDescriptionBody(root), null, 'no reply substituted for an absent description');
     });
     ackTest('Jev skips GitHub’s empty description placeholder', () => {
         const body = document.createElement('div');
-        body.innerHTML = '<p class="color-fg-muted"><em>No description provided.</em></p>';
+        setMarkup(body, '<p class="color-fg-muted"><em>No description provided.</em></p>');
         ackEq(isEmptyPRDescription(body, jevDescriptionText(body)), true, 'recognizes the native placeholder');
         body.firstElementChild.removeAttribute('class');
         ackEq(isEmptyPRDescription(body, jevDescriptionText(body)), false, 'the same text can be authored by the user');
@@ -37894,7 +37930,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const comparisons = [];
         let submissions = 0;
         try {
-            host.innerHTML = `
+            setMarkup(host, `
                 <div role="dialog"><form>
                     <div style="display:flex;gap:8px">
                         <aside style="width:40px">
@@ -37906,7 +37942,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     </div>
                     <button type="submit">Post</button>
                 </form></div>
-                <textarea aria-label="Message">A private message.</textarea>`;
+                <textarea aria-label="Message">A private message.</textarea>`);
             await Promise.resolve();
             const draft = host.querySelector('form textarea');
             const button = host.querySelector('[aria-label="Proofread post"]');
@@ -37964,7 +38000,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const editor = document.createElement('div');
         editor.contentEditable = 'true';
         editor.dataset.testid = 'tweetTextarea_0';
-        editor.innerHTML = '<div data-block="true">Original</div><div data-block="true">Second line</div>';
+        setMarkup(editor, '<div data-block="true">Original</div><div data-block="true">Second line</div>');
         const original = readXPostDraft(editor);
         const corrected = 'Corrected draft';
         const content = {
@@ -37996,7 +38032,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             event.preventDefault();
             pasted.push(event.clipboardData.getData('text/plain'));
             requestAnimationFrame(() => requestAnimationFrame(() => {
-                editor.innerHTML = '<div data-block="true"></div>';
+                setMarkup(editor, '<div data-block="true"></div>');
                 editor.firstElementChild.textContent = pasted.at(-1);
             }));
         });
@@ -38023,10 +38059,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const composerMarkup = [
             'tweetTextarea_0RichTextInputContainer', '', '', '', 'tweetTextarea_0_label', '', '', '', '', '', '', '', '', '',
         ].reduce((markup, testId) => `<div${testId ? ` data-testid="${testId}"` : ''}>${markup}</div>`, editorMarkup);
-        host.innerHTML = `<div style="display:flex;gap:8px">
+        setMarkup(host, `<div style="display:flex;gap:8px">
             <div><div data-testid="UserAvatar-Container-fixture" style="width:40px;height:40px"><a href="/me">Me</a></div></div>
             ${composerMarkup}
-        </div>`;
+        </div>`);
         document.body.appendChild(host);
         const observer = installXProofread(host);
         try {
@@ -38052,7 +38088,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('GitHub overview formatting controls use the native toolbar and shared fieldset', () => {
         const root = document.createElement('div');
-        root.innerHTML = `
+        setMarkup(root, `
             <fieldset>
                 <div class="toolbar__futureHash" style="display:flex;align-items:center;--control-medium-size:32px">
                     <div data-component="ActionBar">
@@ -38067,7 +38103,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     <button type="button" data-component="IconButton" aria-label="Saved replies"></button>
                 </div>
                 <span class="textArea__futureHash"><textarea aria-label="Markdown value"></textarea></span>
-            </fieldset>`;
+            </fieldset>`);
         document.body.appendChild(root);
         try {
             addDetailsButtons(root);
@@ -38100,7 +38136,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('GitHub timeline commits and SSR-only commits do not break explain controls', () => {
         const root = document.createElement('div');
-        root.innerHTML = '<div data-testid="timeline-commit-row"><a aria-label="Commit: refactor: move helper" href="/bitcoin/bitcoin/pull/36451/commits/' + 'a'.repeat(40) + '">refactor: move helper</a></div>';
+        setMarkup(root, '<div data-testid="timeline-commit-row"><a aria-label="Commit: refactor: move helper" href="/bitcoin/bitcoin/pull/36451/commits/' + 'a'.repeat(40) + '">refactor: move helper</a></div>');
         document.body.appendChild(root);
         const oldParse = parseCommitsFromPage;
         try {
@@ -38119,9 +38155,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('GitHub overview inline diff previews support renamed text cell classes', () => {
         const root = document.createElement('div');
-        root.innerHTML = '<div data-testid="review-thread"><a class="file-name-overflow" title="src/miner.cpp">src/miner.cpp</a><table><tbody><tr>' +
+        setMarkup(root, '<div data-testid="review-thread"><a class="file-name-overflow" title="src/miner.cpp">src/miner.cpp</a><table><tbody><tr>' +
             '<td class="diffLineNumber__newHash"><code>42</code></td><td class="diffTextCell__newHash"><code class="syntaxHighlightedDeletionLine__newHash">- old();</code></td>' +
-            '</tr></tbody></table></div>';
+            '</tr></tbody></table></div>');
         document.body.appendChild(root);
         try {
             const cell = root.querySelector('td[class*="diffTextCell__"]');
@@ -38137,11 +38173,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('changed diff rows ignore suggestion tables inside comments', () => {
         const root = document.createElement('div');
-        root.innerHTML = '<div class="js-file" data-path="a.cpp"><table><tbody>' +
+        setMarkup(root, '<div class="js-file" data-path="a.cpp"><table><tbody>' +
             '<tr class="inline-comments"><td><div class="markdown-body comment-body">' +
             '<table><tbody><tr class="suggestion"><td class="blob-code blob-code-addition blob-code-inner">private draft</td></tr>' +
             '</tbody></table></div></td></tr>' +
-            '<tr class="real"><td class="blob-code blob-code-addition blob-code-inner">void RealName();</td></tr></tbody></table></div>';
+            '<tr class="real"><td class="blob-code blob-code-addition blob-code-inner">void RealName();</td></tr></tbody></table></div>');
         document.body.appendChild(root);
         try {
             ackEq(jevChangedRow(root.querySelector('.inline-comments')), null, 'a comment row is not a changed line');
@@ -38160,9 +38196,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const root = document.createElement('div');
         root.className = 'js-file';
         root.dataset.path = 'draft.cpp';
-        root.innerHTML = '<div data-testid="markdown-editor"><table><tr>' +
+        setMarkup(root, '<div data-testid="markdown-editor"><table><tr>' +
             '<td class="blob-code blob-code-addition">void PreviewOnly();</td></tr></table></div>' +
-            '<table><tr class="file-line"><td class="blob-code blob-code-addition">void CommittedOnly();</td></tr></table>';
+            '<table><tr class="file-line"><td class="blob-code blob-code-addition">void CommittedOnly();</td></tr></table>');
         document.body.appendChild(root);
         try {
             ackEq(jevChangedRow(root.querySelector('tr')), null, 'Jev never queues the preview as a file edit');
@@ -38178,8 +38214,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const root = document.createElement('section');
         const table = (line, code) => `<table class="diff-table"><tr><td data-line-number="${line}"></td>` +
             `<td class="blob-code blob-code-addition">${code}</td></tr></table>`;
-        root.innerHTML = '<div class="review-thread-component"><div class="review-comment"><div class="comment-body">' +
-            table(99, 'Suggested();') + '</div></div></div>' + table(57, 'Committed();');
+        setMarkup(root, '<div class="review-thread-component"><div class="review-comment"><div class="comment-body">' +
+            table(99, 'Suggested();') + '</div></div></div>' + table(57, 'Committed();'));
         const comment = root.querySelector('.review-comment');
         const thread = root.firstElementChild;
         const loc = getCommentLocationInfo(comment, thread);
@@ -38204,6 +38240,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const { shas, pr, route, layout, data } = embeddedNavigationFixture();
         const [a, b, head] = shas;
         const base = layout.pullRequest.baseSha;
+        const json = JSON.stringify(data);
+        const types = `<script type="application/json">${json}</script><script data-target="react-app.embeddedData">${json}</script>`;
+        const html = types + `<script data-target='react-app.embeddedData' type='application/json'>${json}</script>`;
+        ackEq(embeddedCommitPageData(types, pr), null, 'requires both the GitHub target and JSON type');
+        ackEq(embeddedCommitPageData(html, { ...pr, repo: 'other' }), null, 'rejects another repository before reading its commits');
+        ackDeepEq(embeddedCommitPageData(html, pr), data, 'recovers the JSON before rendering the sanitized page');
         ackDeepEq(embeddedNavigationCommits(data, pr, head, base).map((c) => c.sha), [a, b, head]);
         const old = { payload: {
                 pullRequestsLayoutRoute: { ...layout, repository: { name: 'Demo', owner: { login: 'Octo' } } },
@@ -38277,9 +38319,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('commit diff keyboard navigation prefers live navigation links over hidden picker rows', () => {
         const old = { pathCommitSha, parseCommitsFromPage, index: currentCommitIdx };
         const root = document.createElement('div');
-        root.innerHTML = '<a aria-label="Next commit" href="#native">Native</a>' +
+        setMarkup(root, '<a aria-label="Next commit" href="#native">Native</a>' +
             '<div id="ack-commit-nav"><a aria-label="Previous commit" href="#previous">Previous</a><a aria-label="Next commit" href="#next">Next</a></div>' +
-            '<div hidden class="picker-row">Hidden commit</div>';
+            '<div hidden class="picker-row">Hidden commit</div>');
         document.body.appendChild(root);
         const chosen = [];
         let scrolled = 0;
@@ -38309,15 +38351,15 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('new diff CSS modules resolve files headers and paths without hashed suffixes', () => {
         const root = document.createElement('div');
-        root.innerHTML = '<div class="diffTargetable__newHash diff__newHash"><div class="diff-file-header__newHash">' +
+        setMarkup(root, '<div class="diffTargetable__newHash diff__newHash"><div class="diff-file-header__newHash">' +
             '<h3 class="file-name__newHash">src/httpserver.cpp</h3></div><table><tr><td data-line-number="42"></td>' +
-            '<td class="diff-text-cell"><code class="diff-text addition">new_code();</code></td></tr></table></div>';
+            '<td class="diff-text-cell"><code class="diff-text addition">new_code();</code></td></tr></table></div>');
         const file = root.querySelector(DIFF_FILE_SELECTOR);
         ackAssert(file, 'renamed file container is recognized');
         ackAssert(file.querySelector(DIFF_FILE_HEADER_SELECTOR), 'renamed header is recognized');
         ackEq(readDiffFilePath(file), 'src/httpserver.cpp');
         ackEq(jevChangedRow(file.querySelector('tr')).parts[0].deleted, false, 'new cell is recognized as an addition');
-        root.innerHTML = '<div class="someUnrelateddiff__newHash"></div>';
+        setMarkup(root, '<div class="someUnrelateddiff__newHash"></div>');
         ackEq(root.querySelector(DIFF_FILE_SELECTOR), null, 'class prefix does not capture unrelated names');
     });
     ackTest('GitHub credential state belongs to the request token', () => {
@@ -38506,11 +38548,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const { path, earlier, current } = compareRevisionFixture();
         const bucket = document.createElement('div');
         bucket.id = 'files_bucket';
-        bucket.innerHTML = `<div class="file" data-tagsearch-path="unrelated.cpp"></div>` +
-            `<div class="file" data-tagsearch-path="${path}"></div>`;
+        setMarkup(bucket, `<div class="file" data-tagsearch-path="unrelated.cpp"></div>` +
+            `<div class="file" data-tagsearch-path="${path}"></div>`);
         const [other, original] = bucket.querySelectorAll(':scope > .file');
         for (const file of [other, original]) {
-            file.innerHTML = '<table><tr><td class="blob-code">Native line</td></tr></table>';
+            setMarkup(file, '<table><tr><td class="blob-code">Native line</td></tr></table>');
         }
         const requests = [];
         document.body.append(bucket);
@@ -38827,7 +38869,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('diff symbol links share current and classic changed-side detection', () => {
         const root = document.createElement('div');
-        root.innerHTML = `<div data-testid="diff-file" data-path="src/new.cpp"><table data-diff-anchor="diff-modern"><tbody>
+        setMarkup(root, `<div data-testid="diff-file" data-path="src/new.cpp"><table data-diff-anchor="diff-modern"><tbody>
             <tr data-line-anchor="diff-modernR42"><td data-line-number="12" data-diff-side="left"></td>
                 <td class="diff-text-cell"><code class="diff-text deletion"><span class="diff-text-inner">void OldFunction() {</span></code></td>
                 <td data-line-number="42" data-diff-side="right"></td>
@@ -38836,7 +38878,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             <div class="js-file" data-path="src/classic.cpp"><table><tbody><tr>
                 <td id="diff-classicL7" data-line-number="7"></td><td class="blob-code blob-code-deletion">void RemovedFunction() {</td>
                 <td id="diff-classicR17" data-line-number="17"></td><td class="blob-code-inner" data-code-marker="+">void ClassicFunction() {</td>
-            </tr></tbody></table></div>`;
+            </tr></tbody></table></div>`);
         const index = buildDiffSymbolIndex(root);
         ackEq(index.NewFunction?.anchor, 'diff-modernR42');
         ackEq(index.NewFunction?.line, '42');
@@ -38974,7 +39016,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const open = openReviewDialog;
         const find = findNativeReviewDialog;
         const host = document.createElement('div');
-        host.innerHTML = '<textarea id="pull_request_review_body">Existing review draft</textarea>';
+        setMarkup(host, '<textarea id="pull_request_review_body">Existing review draft</textarea>');
         document.body.appendChild(host);
         try {
             openReviewDialog = async () => true;
@@ -38993,7 +39035,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('accepted edits submit the replacement native form after a rerender', async () => {
         const show = showDiffDialog;
         const host = document.createElement('div');
-        host.innerHTML = '<div class="timeline-comment" id="issuecomment-900011"><form class="js-comment-update"><textarea>Before</textarea><button type="submit" class="js-comment-update">Update comment</button></form></div>';
+        setMarkup(host, '<div class="timeline-comment" id="issuecomment-900011"><form class="js-comment-update"><textarea>Before</textarea><button type="submit" class="js-comment-update">Update comment</button></form></div>');
         document.body.appendChild(host);
         let finish;
         let oldSubmits = 0;
@@ -39005,7 +39047,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             observeFixtureSave(oldForm.querySelector('button'), () => oldSubmits++);
             oldForm.querySelector('textarea').value = 'Draft';
             const request = confirmEditSave(oldForm, oldForm.querySelector('button'));
-            host.innerHTML = host.innerHTML;
+            setMarkup(host, host.innerHTML);
             trackEditForms(host);
             const newForm = host.querySelector('form');
             observeFixtureSave(newForm.querySelector('button'), () => newSubmits++);
@@ -39024,7 +39066,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const show = showDiffDialog;
         const oldAlert = window.alert;
         const host = document.createElement('div');
-        host.innerHTML = '<form class="js-comment-update"><textarea>Before</textarea><button type="submit" class="js-comment-update">Update comment</button></form>';
+        setMarkup(host, '<form class="js-comment-update"><textarea>Before</textarea><button type="submit" class="js-comment-update">Update comment</button></form>');
         document.body.appendChild(host);
         let finish;
         let submits = 0;
@@ -39053,7 +39095,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('classic inline review and split-side selection share the full file path', () => {
         const host = document.createElement('div');
-        host.innerHTML = '<div class="js-file"><div class="file-header"><span title="src/full/path.cpp">path.cpp</span></div><table class="diff-table"><tbody><tr><td data-line-number="5"></td><td class="blob-code blob-code-deletion">old_value</td><td data-line-number="15"></td><td class="blob-code blob-code-addition">new_value</td></tr><tr class="inline-comments"><td><div class="review-comment">Review</div></td></tr></tbody></table></div>';
+        setMarkup(host, '<div class="js-file"><div class="file-header"><span title="src/full/path.cpp">path.cpp</span></div><table class="diff-table"><tbody><tr><td data-line-number="5"></td><td class="blob-code blob-code-deletion">old_value</td><td data-line-number="15"></td><td class="blob-code blob-code-addition">new_value</td></tr><tr class="inline-comments"><td><div class="review-comment">Review</div></td></tr></tbody></table></div>');
         document.body.appendChild(host);
         try {
             const table = host.querySelector('table');
@@ -39066,9 +39108,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const line = gatherPageIndex().find((item) => item.el === cell.closest('tr') && item.text === 'new_value');
             ackEq(line?.file, 'src/full/path.cpp');
             ackEq(line?.line, '15');
-            host.innerHTML = '<table data-diff-anchor="fixture" aria-label="Diff for: src/modern.cpp"><tbody>' +
+            setMarkup(host, '<table data-diff-anchor="fixture" aria-label="Diff for: src/modern.cpp"><tbody>' +
                 '<tr data-line-anchor="diff-fixtureR7"><td data-line-number="7" data-diff-side="left"></td>' +
-                '<td class="diff-text-cell"><code class="diff-text">value</code></td></tr></tbody></table>';
+                '<td class="diff-text-cell"><code class="diff-text">value</code></td></tr></tbody></table>');
             const modern = getDiffSelectionLineMeta(host.querySelector('code'));
             ackDeepEq([modern.fileName, modern.lineNum, modern.side], ['src/modern.cpp', '7', 'R'], 'nested React code uses the file table and prefers the row anchor for the side');
         }
@@ -39080,7 +39122,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const host = document.createElement('div');
         const originalById = document.getElementById;
         const first = location.href + '#issuecomment-900021', second = location.href + '#issuecomment-900022';
-        host.innerHTML = `<div class="timeline-comment"><a class="author">same-user</a><a class="timestamp" href="${first}">time</a><details><summary>Signature</summary><pre>signed message</pre></details></div><div class="timeline-comment"><a class="author">same-user</a><a class="timestamp" href="${second}">time</a><details><summary>Unsigned</summary><pre>other message</pre></details></div><div id="${ACK_PANEL_ID}"><a href="${first}"><img><span>same-user</span></a><a href="${second}"><img><span>same-user</span></a></div>`;
+        setMarkup(host, `<div class="timeline-comment"><a class="author">same-user</a><a class="timestamp" href="${first}">time</a><details><summary>Signature</summary><pre>signed message</pre></details></div><div class="timeline-comment"><a class="author">same-user</a><a class="timestamp" href="${second}">time</a><details><summary>Unsigned</summary><pre>other message</pre></details></div><div id="${ACK_PANEL_ID}"><a href="${first}"><img><span>same-user</span></a><a href="${second}"><img><span>same-user</span></a></div>`);
         document.body.appendChild(host);
         document.getElementById = (id) => id === ACK_PANEL_ID ?
             host.querySelector(`#${ACK_PANEL_ID}`) : originalById.call(document, id);
@@ -39280,9 +39322,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const oldReviewState = jevCommentReviewState;
         const oldEvaluate = jevEvaluate;
         const host = document.createElement('div');
-        host.innerHTML = '<div class="review-comment"><div class="review-comment-header">' +
+        setMarkup(host, '<div class="review-comment"><div class="review-comment-header">' +
             '<a class="author" href="/achow101">achow101</a></div>' +
-            '<a href="#discussion_r3268872561"></a><div class="markdown-body">Removed</div></div>';
+            '<a href="#discussion_r3268872561"></a><div class="markdown-body">Removed</div></div>');
         document.body.appendChild(host);
         let modelCalls = 0;
         try {
@@ -39393,8 +39435,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const pr = parsePR();
         const root = document.createElement('div');
         root.className = 'js-line-comments';
-        root.innerHTML = '<div class="review-comment"><span class="ack-jev-badges ack-jev-comment-badges">✅</span><div class="markdown-body">Please guard the bound.</div></div>' +
-            '<div class="review-comment"><span class="ack-jev-badges ack-jev-comment-badges">🚨</span><div class="markdown-body">Done.</div></div>';
+        setMarkup(root, '<div class="review-comment"><span class="ack-jev-badges ack-jev-comment-badges">✅</span><div class="markdown-body">Please guard the bound.</div></div>' +
+            '<div class="review-comment"><span class="ack-jev-badges ack-jev-comment-badges">🚨</span><div class="markdown-body">Done.</div></div>');
         const bodies = root.querySelectorAll('.markdown-body');
         const slots = root.querySelectorAll('.ack-jev-badges');
         const listKey = jevCommentListKey(pr, 'review-comment');
@@ -39454,8 +39496,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const pr = parsePR();
         const prKey = `${pr.owner}/${pr.repo}#${pr.pr}`;
         const host = document.createElement('div');
-        host.innerHTML = '<div class="timeline-comment"><div class="comment-body markdown-body"><p>ACK abc</p>' +
-            '<details><summary>Show Signature</summary><pre>sig</pre></details></div></div>';
+        setMarkup(host, '<div class="timeline-comment"><div class="comment-body markdown-body"><p>ACK abc</p>' +
+            '<details><summary>Show Signature</summary><pre>sig</pre></details></div></div>');
         document.body.appendChild(host);
         const body = host.querySelector('.comment-body');
         const before = _githubHttpPrGenerations.get(prKey) || 0;
@@ -39493,10 +39535,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const root = document.createElement('div');
         root.className = 'js-line-comments';
         const permalink = `${location.origin}${location.pathname}#discussion_r77`;
-        root.innerHTML = '<div class="review-comment">' +
+        setMarkup(root, '<div class="review-comment">' +
             `<a id="discussion_r77-permalink" href="${permalink}"></a>` +
             '<span class="ack-jev-badges ack-jev-comment-badges">✅</span>' +
-            '<div class="markdown-body">Done.</div></div>';
+            '<div class="markdown-body">Done.</div></div>');
         const body = root.querySelector('.markdown-body');
         const slot = root.querySelector('.ack-jev-comment-badges');
         const hash = hashPrompt('Done.');
@@ -39549,11 +39591,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const version = jevCommentCacheVersions.get(versionKey);
         const thread = document.createElement('div');
         thread.className = 'js-line-comments';
-        thread.innerHTML = Array.from({ length: 32 }, (_, index) => {
+        setMarkup(thread, Array.from({ length: 32 }, (_, index) => {
             const id = `discussion_r${907400 + index}`;
             return `<div class="review-comment" id="${id}"><a id="${id}-permalink" href="#${id}"></a>` +
                 `<div class="markdown-body">Comment ${index}</div></div>`;
-        }).join('');
+        }).join(''));
         const previous = [...thread.children];
         const replacement = previous.map((comment) => comment.cloneNode(true));
         thread.replaceChildren(...replacement);
@@ -39615,10 +39657,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const head = 'c'.repeat(40);
         const base = 'b'.repeat(40);
         const mount = document.createElement('div');
-        mount.innerHTML = '<div class="js-line-comments">' +
+        setMarkup(mount, '<div class="js-line-comments">' +
             '<div class="review-comment"><a id="discussion_r1-permalink" href="https://github.com/acktopus-comment-fixture/demo/pull/5#discussion_r1"></a><div class="markdown-body">Please guard the bound.</div></div>' +
             '<div class="review-comment"><a id="discussion_r2-permalink" href="https://github.com/acktopus-comment-fixture/demo/pull/5#discussion_r2"></a><div class="markdown-body">Done.</div></div>' +
-            '</div>';
+            '</div>');
         const reply = mount.querySelectorAll('.review-comment')[1];
         const body = reply.querySelector('.markdown-body');
         const patch = `From ${head} Thu Jan 1 00:00:00 1970\n` +
@@ -39709,8 +39751,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const prBody = document.createElement('div');
             prBody.id = 'pullrequest-123';
             prBody.className = 'timeline-comment';
-            prBody.innerHTML = `<a id="discussion_r2-permalink" href="https://github.com/${pr.owner}/${pr.repo}/pull/5#discussion_r2"></a>` +
-                '<div class="markdown-body">Private PR description draft</div>';
+            setMarkup(prBody, `<a id="discussion_r2-permalink" href="https://github.com/${pr.owner}/${pr.repo}/pull/5#discussion_r2"></a>` +
+                '<div class="markdown-body">Private PR description draft</div>');
             ackEq(await jevCommentReviewState(pr, prBody, prBody.querySelector('.markdown-body')), null, 'a PR description is not a posted review comment');
             const state = await jevCommentReviewState(pr, reply, body);
             ackEq(state.comment_id, '2', 'the selected reply gets its own ID, not the root permalink');
@@ -39747,13 +39789,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 'deleted file mode 100644\n@@ deleted file contents omitted @@\n';
             const issueComment = document.createElement('div');
             issueComment.className = 'timeline-comment';
-            issueComment.innerHTML = `<a id="issuecomment-9-permalink" href="https://github.com/${pr.owner}/${pr.repo}/pull/5#issuecomment-9"></a>` +
-                '<div class="markdown-body">The relevant code is gone.</div>';
+            setMarkup(issueComment, `<a id="issuecomment-9-permalink" href="https://github.com/${pr.owner}/${pr.repo}/pull/5#issuecomment-9"></a>` +
+                '<div class="markdown-body">The relevant code is gone.</div>');
             const issueState = await jevCommentReviewState(pr, issueComment, issueComment.querySelector('.markdown-body'));
             ackAssert(issueState && !issueState.evidence_complete && issueState.evidence_note.includes('excerpt only'), 'a deleted-file placeholder makes an unanchored PR patch incomplete');
             const broad = document.createElement('div');
             broad.className = 'review-comment';
-            broad.innerHTML = '<a href="#discussion_r1"></a><div class="markdown-body">Root</div><div class="markdown-body">Done</div>';
+            setMarkup(broad, '<a href="#discussion_r1"></a><div class="markdown-body">Root</div><div class="markdown-body">Done</div>');
             ackEq(jevCommentOwnPermalink(broad.querySelectorAll('.markdown-body')[1]), '', 'a broad multi-comment wrapper cannot lend its first permalink to a reply');
         }
         finally {
@@ -40160,7 +40202,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const key = 'acktopus-retry-fixture/example';
         let currentPr = { owner: 'different-repository', repo: 'example', pr: '1' };
         const root = document.createElement('div');
-        root.innerHTML = '<span class="ack-jev-badges" id="retry-empty"></span><span class="ack-jev-badges" id="retry-filled">🧪</span>';
+        setMarkup(root, '<span class="ack-jev-badges" id="retry-empty"></span><span class="ack-jev-badges" id="retry-filled">🧪</span>');
         const visible = testDouble({ isConnected: true, getBoundingClientRect: () => new window.DOMRect(0, 0, 10, 10) });
         const hidden = testDouble({ isConnected: true, getBoundingClientRect: () => new window.DOMRect(0, -100, 10, 90) });
         let pages = 0;
@@ -40379,7 +40421,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const file = document.createElement('div');
         file.className = 'js-file';
         file.setAttribute('data-path', 'src/visible.cpp');
-        file.innerHTML = '<table><tr><td data-line-number="1"></td><td class="blob-code blob-code-addition">+value</td></tr></table>';
+        setMarkup(file, '<table><tr><td data-line-number="1"></td><td class="blob-code blob-code-addition">+value</td></tr></table>');
         file.getBoundingClientRect = () => new window.DOMRect(0, 10, 100, 70);
         document.body.appendChild(file);
         try {
@@ -40543,10 +40585,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const oldPublicRepository = jevPublicRepository;
         const row = document.createElement('div');
         row.setAttribute('data-testid', 'commit-row-item');
-        row.innerHTML = '<div data-testid="commit-row-grid"><div data-listview-item-title-container>' +
+        setMarkup(row, '<div data-testid="commit-row-grid"><div data-listview-item-title-container>' +
             '<h4><a href="/bitcoin/bitcoin/pull/36280/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">Fix bounds</a></h4>' +
             '<span class="Title-module__trailingBadgesContainer__INeSa"></span>' +
-            '</div><span data-testid="commit-row-metadata">authored yesterday</span></div>';
+            '</div><span data-testid="commit-row-metadata">authored yesterday</span></div>');
         try {
             jevEnabled = () => true;
             parsePR = () => ({ owner: 'bitcoin', repo: 'bitcoin', pr: '36280' });
@@ -40570,7 +40612,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const oldParsePR = parsePR;
         const oldPublicRepository = jevPublicRepository;
         const row = document.createElement('div');
-        row.innerHTML = '<div data-listview-item-title-container><h4><a>Fix bounds</a></h4></div>';
+        setMarkup(row, '<div data-listview-item-title-container><h4><a>Fix bounds</a></h4></div>');
         const commit = { sha: 'a'.repeat(40), msg: 'Fix bounds', el: row };
         let publicChecks = 0;
         try {
@@ -40600,12 +40642,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const oldParsePR = parsePR;
         const oldPublicRepository = jevPublicRepository;
         const mount = document.createElement('div');
-        mount.innerHTML = '<div class="d-flex flex-column flex-justify-between border-bottom tmp-p-3 bgColor-inset">' +
+        setMarkup(mount, '<div class="d-flex flex-column flex-justify-between border-bottom tmp-p-3 bgColor-inset">' +
             '<div class="flex-1"><h2 class="prc-Heading-Heading-MtWFE" data-component="Heading">' +
             '<span class="ws-pre-wrap f5 wb-break-word prc-Text-Text-9mHv3" data-component="Text">' +
             '<div>test: script compression with off-curve and wrong-Y P2PK pubkeys</div></span></h2>' +
             '<span class="ws-pre-wrap f6 wb-break-word text-mono mt-2 prc-Text-Text-9mHv3" data-component="Text">' +
-            'Adds coverage for two cases.</span></div></div>';
+            'Adds coverage for two cases.</span></div></div>');
         document.body.appendChild(mount);
         const heading = mount.querySelector('h2');
         const title = heading.querySelector('[data-component="Text"]');
@@ -40648,15 +40690,15 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('Jev comment badge stays beside the author, away from header actions', () => {
         const header = document.createElement('div');
         header.className = 'timeline-comment-header d-flex';
-        header.innerHTML = '<h3><div class="d-flex"><strong><a class="author" href="/reviewer">reviewer</a></strong>' +
-            '<span>commented</span></div></h3><div class="timeline-comment-actions"><button>More</button></div>';
+        setMarkup(header, '<h3><div class="d-flex"><strong><a class="author" href="/reviewer">reviewer</a></strong>' +
+            '<span>commented</span></div></h3><div class="timeline-comment-actions"><button>More</button></div>');
         const target = jevCommentBadgeTarget(header);
         const slot = jevSlot(target, 'comment-fixture');
         ackAssert(header.querySelector('strong').contains(slot), 'badge follows the author name');
         ackAssert(!header.querySelector(':scope > .ack-jev-badges'), 'badge is not an action-row flex item');
         ackEq(header.querySelector('.timeline-comment-actions').textContent, 'More', 'action menu stays intact');
-        header.innerHTML = '<h3><a data-hovercard-type="user" href="/reviewer"><img alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="></a>' +
-            '<a data-hovercard-type="user" href="/reviewer">reviewer</a></h3>';
+        setMarkup(header, '<h3><a data-hovercard-type="user" href="/reviewer"><img alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="></a>' +
+            '<a data-hovercard-type="user" href="/reviewer">reviewer</a></h3>');
         ackEq(jevCommentBadgeTarget(header).textContent, 'reviewer', 'a generic React user link with an avatar does not steal the badge');
     });
     ackTest('Jev requeues a React commit whose title badge container is replaced', () => {
@@ -40676,9 +40718,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const oldHead = getImmediatePRHeadSHA;
         const oldPublicRepository = jevPublicRepository;
         const mount = document.createElement('div');
-        mount.innerHTML = '<div data-testid="commit-row-item"><div data-testid="commit-row-grid">' +
+        setMarkup(mount, '<div data-testid="commit-row-item"><div data-testid="commit-row-grid">' +
             '<div data-listview-item-title-container><a>Fix bounds</a></div>' +
-            '<span data-testid="commit-row-metadata">authored yesterday</span></div></div>';
+            '<span data-testid="commit-row-metadata">authored yesterday</span></div></div>');
         const row = mount.querySelector(':scope > *');
         try {
             _ackTesting = false;
@@ -40708,7 +40750,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('Jev classifies changed diff rows without changing code text', () => {
         const host = document.createElement('div');
         host.setAttribute('data-path', 'src/example.cpp');
-        host.innerHTML = '<table><tr class="blob-code-addition"><td data-line-number="7" id="diff-abcR7"></td><td class="blob-code blob-code-addition">return value + 1;</td></tr></table>';
+        setMarkup(host, '<table><tr class="blob-code-addition"><td data-line-number="7" id="diff-abcR7"></td><td class="blob-code blob-code-addition">return value + 1;</td></tr></table>');
         const row = host.querySelector('tr');
         const changed = jevChangedRow(row);
         ackEq(changed?.text, 'return value + 1;');
@@ -40727,7 +40769,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackAssert(_ackSource.includes('padding-inline-end:34px!important') &&
             _ackSource.includes('right:2px;z-index:2'), 'gutter reserves room so badges do not cover line numbers');
         ackEq(slot.textContent, '🧮🔎');
-        host.innerHTML = '<table><tr><td data-line-number="6" id="diff-abcL6"></td><td class="blob-code blob-code-deletion">return old;</td><td data-line-number="7" id="diff-abcR7"></td><td class="blob-code blob-code-addition">return updated;</td></tr></table>';
+        setMarkup(host, '<table><tr><td data-line-number="6" id="diff-abcL6"></td><td class="blob-code blob-code-deletion">return old;</td><td data-line-number="7" id="diff-abcR7"></td><td class="blob-code blob-code-addition">return updated;</td></tr></table>');
         const split = jevChangedRow(host.querySelector('tr'));
         ackEq(split?.excerpt, '- return old;\n+ return updated;');
         ackEq(split?.parts?.length, 2, 'split diff keeps both changed lines for independent classification');
@@ -40742,7 +40784,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         // on the nested code.diff-text element and renders +/- separately.
         const host = document.createElement('div');
         host.setAttribute('data-path', 'src/node/miner.cpp');
-        host.innerHTML = `<table aria-label="Diff for: src/node/miner.cpp"><tbody>
+        setMarkup(host, `<table aria-label="Diff for: src/node/miner.cpp"><tbody>
             <tr class="diff-line-row" data-diff-line-key="4">
               <td data-diff-side="left" data-line-number="250"></td>
               <td class="diff-text-cell left-side-diff-cell" data-diff-side="left" data-line-number="250">
@@ -40753,7 +40795,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 <code class="diff-text syntax-highlighted-line addition"><span class="diff-text-marker">+</span><div class="diff-text-inner">    if (weight &gt; limit) {</div></code>
               </td>
             </tr>
-        </tbody></table>`;
+        </tbody></table>`);
         const changed = jevChangedRow(host.querySelector('tr'));
         ackEq(changed?.parts?.length, 2, 'keeps both sides of the React split row');
         ackEq(changed?.excerpt, '-     if (weight >= limit) {\n+     if (weight > limit) {', 'reads source text without duplicating GitHub’s visual +/- markers');
@@ -40767,8 +40809,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const host = document.createElement('div');
         host.className = 'js-file';
         host.setAttribute('data-path', 'src/example.cpp');
-        host.innerHTML = '<table><tr class="blob-code-addition"><td data-line-number="7" id="diff-abcR7"></td>' +
-            '<td class="blob-code blob-code-addition">total += entry.weight;</td></tr></table>';
+        setMarkup(host, '<table><tr class="blob-code-addition"><td data-line-number="7" id="diff-abcR7"></td>' +
+            '<td class="blob-code blob-code-addition">total += entry.weight;</td></tr></table>');
         document.body.appendChild(host);
         const line = jevChangedRow(host.querySelector('tr'));
         const codeBefore = line.cell.textContent;
@@ -40858,8 +40900,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const host = document.createElement('div');
         host.className = 'js-file';
         host.setAttribute('data-path', 'src/retry.cpp');
-        host.innerHTML = '<table><tr class="blob-code-addition"><td data-line-number="7" id="diff-abcR7"></td>' +
-            '<td class="blob-code blob-code-addition">return corrected;</td></tr></table>';
+        setMarkup(host, '<table><tr class="blob-code-addition"><td data-line-number="7" id="diff-abcR7"></td>' +
+            '<td class="blob-code blob-code-addition">return corrected;</td></tr></table>');
         document.body.appendChild(host);
         const line = jevChangedRow(host.querySelector('tr'));
         try {
@@ -40881,8 +40923,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const host = document.createElement('div');
         host.className = 'js-file';
         host.setAttribute('data-path', 'src/removed.cpp');
-        host.innerHTML = '<table><tr><td data-line-number="7"></td>' +
-            '<td class="blob-code blob-code-deletion">return stale;</td></tr></table>';
+        setMarkup(host, '<table><tr><td data-line-number="7"></td>' +
+            '<td class="blob-code blob-code-deletion">return stale;</td></tr></table>');
         document.body.appendChild(host);
         const line = jevChangedRow(host.querySelector('tr'));
         let hunkState;
@@ -40936,8 +40978,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('Jev line states are exact and independently cacheable', () => {
         const host = document.createElement('div');
         host.setAttribute('data-path', 'src/example.cpp');
-        host.innerHTML = '<table><tr class="blob-code-addition"><td data-line-number="9" id="diff-abcR9"></td>' +
-            '<td class="blob-code blob-code-addition">return total;</td></tr></table>';
+        setMarkup(host, '<table><tr class="blob-code-addition"><td data-line-number="9" id="diff-abcR9"></td>' +
+            '<td class="blob-code blob-code-addition">return total;</td></tr></table>');
         const line = jevChangedRow(host.querySelector('tr'));
         const pr = { owner: 'bitcoin', repo: 'bitcoin', pr: '1' };
         const review = jevLineReviewTarget('src/example.cpp', line);
@@ -40961,8 +41003,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('Jev commit line states include the exact PR, message, and full patch context', () => {
         const host = document.createElement('div');
         host.setAttribute('data-path', 'src/example.cpp');
-        host.innerHTML = '<table><tr class="blob-code-addition"><td data-line-number="9" id="diff-abcR9"></td>' +
-            '<td class="blob-code blob-code-addition">return total;</td></tr></table>';
+        setMarkup(host, '<table><tr class="blob-code-addition"><td data-line-number="9" id="diff-abcR9"></td>' +
+            '<td class="blob-code blob-code-addition">return total;</td></tr></table>');
         const line = jevChangedRow(host.querySelector('tr'));
         const pr = { owner: 'bitcoin', repo: 'bitcoin', pr: '1' };
         const review = jevLineReviewTarget('src/example.cpp', line);
@@ -40997,12 +41039,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const oldEvaluate = jevEvaluate;
         const host = document.createElement('div');
         host.setAttribute('data-path', 'src/example.cpp');
-        host.innerHTML = '<table>' +
+        setMarkup(host, '<table>' +
             '<tr class="blob-code-addition"><td data-line-number="7" id="diff-abcR7"></td>' +
             '<td class="blob-code blob-code-addition">#include &lt;vector&gt;</td></tr>' +
             '<tr class="blob-code-addition"><td data-line-number="8" id="diff-abcR8"></td>' +
             '<td class="blob-code blob-code-addition">total += entry.weight;</td></tr>' +
-            '</table>';
+            '</table>');
         document.body.appendChild(host);
         const lines = [...host.querySelectorAll('tr')].map((row) => jevChangedRow(row));
         const calls = [];
@@ -41037,7 +41079,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         // Reduced from a saved React Conversation page. GitHub does not add an
         // issue-body id or data-testid to this server-rendered PR body.
         const host = document.createElement('div');
-        host.innerHTML = `<form class="js-issue-update">
+        setMarkup(host, `<form class="js-issue-update">
             <section aria-label="Description"><div class="markdown-body">Draft preview.</div></section>
           </form>
           <div class="TimelineItem js-comment-container js-command-palette-pull-body">
@@ -41049,7 +41091,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
           </div>
           <div id="issuecomment-1" class="timeline-comment">
             <div class="comment-body markdown-body js-comment-body"><p>An ordinary comment.</p></div>
-          </div>`;
+          </div>`);
         document.body.appendChild(host);
         try {
             const description = host.querySelector('[id^="pullrequest-"] .markdown-body');
@@ -41068,8 +41110,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const oldUpdateToolbar = updateDiffSelectionToolbar;
         const host = document.createElement('div');
         host.className = 'markdown-body';
-        host.innerHTML = '<p><strong>Problem:</strong> The old path repeats work. The new path caches the result.</p>' +
-            '<ul><li>Run the functional test.</li></ul><pre>code.example();</pre>';
+        setMarkup(host, '<p><strong>Problem:</strong> The old path repeats work. The new path caches the result.</p>' +
+            '<ul><li>Run the functional test.</li></ul><pre>code.example();</pre>');
         document.body.appendChild(host);
         const textBefore = host.textContent;
         let hoverContext;
@@ -41117,12 +41159,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('Jev commit message guide annotates the subject and body with complete commit context', () => {
         const originalMode = getAnalysisMode;
         const host = document.createElement('div');
-        host.innerHTML = '<div class="bgColor-inset"><div class="flex-1">' +
+        setMarkup(host, '<div class="bgColor-inset"><div class="flex-1">' +
             '<h2><span data-component="Text"><div>fix: count exact-limit chunks</div></span>' +
             '<span class="ack-commit-heading-actions"><button>Explain</button></span>' +
             '<span class="ack-jev-badges"><span class="ack-jev-badge">🛠️</span></span></h2>' +
             '<span class="text-mono ws-pre-wrap f6">Explain the boundary. Preserve the existing behavior elsewhere.</span>' +
-            '</div></div>';
+            '</div></div>');
         document.body.appendChild(host);
         try {
             getAnalysisMode = () => ANALYSIS_MODES.commit;
@@ -41165,10 +41207,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const html = document.documentElement;
         const wasArmed = html.classList.contains('ack-ctrl-armed');
         const host = document.createElement('div');
-        host.innerHTML = '<div class="bgColor-inset"><div class="flex-1">' +
+        setMarkup(host, '<div class="bgColor-inset"><div class="flex-1">' +
             '<h2 class="prc-Heading-Heading-MtWFE"><span data-component="Text"><div>fix: count exact-limit chunks</div></span></h2>' +
             '<span class="text-mono ws-pre-wrap f6">Explain the boundary. Preserve the existing behavior elsewhere.</span>' +
-            '</div></div><div class="markdown-body"><p>The bound is exact. <span class="ack-pgp-badge">signed</span></p></div>';
+            '</div></div><div class="markdown-body"><p>The bound is exact. <span class="ack-pgp-badge">signed</span></p></div>');
         document.body.appendChild(host);
         try {
             getAnalysisMode = () => ANALYSIS_MODES.commit;
@@ -41196,7 +41238,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const oldEvaluate = jevEvaluate;
         const host = document.createElement('div');
         host.className = 'markdown-body';
-        host.innerHTML = '<p>The setup is routine. The bound check is the important review point.</p>';
+        setMarkup(host, '<p>The setup is routine. The bound check is the important review point.</p>');
         document.body.appendChild(host);
         const states = [];
         try {
@@ -41531,7 +41573,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         for (const p of payloads) {
             const out = renderMarkdown(p);
             const probe = document.createElement('div');
-            probe.innerHTML = out;
+            setMarkup(probe, out);
             ackAssert(!probe.querySelector('[onload],[onerror],[onclick],[onmouseover],[onfocus]'), `no event-handler attribute survives: ${p} -> ${out}`);
             ackAssert(!probe.querySelector('script,iframe,object,embed,form,meta,base'), `no dangerous tag survives: ${p} -> ${out}`);
             for (const a of probe.querySelectorAll('a[href]')) {
@@ -41744,7 +41786,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('qsa checks root itself with matches()', () => {
         const root = document.createElement('div');
         root.className = 'qsa-root';
-        root.innerHTML = `<div class="qsa-root"></div>`;
+        setMarkup(root, `<div class="qsa-root"></div>`);
         const results = qsa(root, '.qsa-root');
         ackEq(results.length, 2, 'qsa should include root + descendant match');
         ackEq(results[0], root, 'root match should be first');
@@ -42497,7 +42539,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('visibleDiffFileCategories detects fuzz targets from GitHub file headers', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="js-file" data-path="src/test/fuzz/crypto.cpp">
                 <div class="file-header"><span title="src/test/fuzz/crypto.cpp">src/test/fuzz/crypto.cpp</span></div>
             </div>
@@ -42506,7 +42548,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     <a title="src/test/fuzz/eval_script.cpp">src/test/fuzz/eval_script.cpp</a>
                 </div>
             </div>
-        `;
+        `);
         try {
             const c = visibleDiffFileCategories(host);
             ackDeepEq(c.fuzz, ['crypto', 'eval_script']);
@@ -42518,7 +42560,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('visibleDiffFileCategories reads current React diff paths', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="Diff-module__diffTargetable__pirZi Diff-module__diff__rx9XH">
                 <div class="DiffFileHeader-module__diff-file-header__UuNN4">
                     <h3 class="DiffFileHeader-module__file-name__VVXpg">src/test/fuzz/crypto.cpp</h3>
@@ -42527,7 +42569,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             <div class="Diff-module__diffTargetable__pirZi Diff-module__diff__rx9XH">
                 <table aria-label="Diff for: src/test/fuzz/eval_script.cpp" data-diff-anchor="diff-deadbeef"></table>
             </div>
-        `;
+        `);
         try {
             const c = visibleDiffFileCategories(host);
             ackDeepEq(c.fuzz, ['crypto', 'eval_script']);
@@ -42653,7 +42695,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('visible diff categories keep benchmark paths for source inspection', () => {
         const host = document.createElement('div');
-        host.innerHTML = '<div class="js-file" data-path="src/bench/block_assemble.cpp"></div>';
+        setMarkup(host, '<div class="js-file" data-path="src/bench/block_assemble.cpp"></div>');
         try {
             const cats = visibleDiffFileCategories(host, { owner: 'bitcoin', repo: 'bitcoin' });
             ackDeepEq(cats.benchFiles, ['src/bench/block_assemble.cpp']);
@@ -43488,12 +43530,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     function editHistoryFixture(rows) {
         const dialog = document.createElement('div');
         dialog.setAttribute('role', 'dialog');
-        dialog.innerHTML = `<div class="editHistoryContentScrollable__fixture">
+        setMarkup(dialog, `<div class="editHistoryContentScrollable__fixture">
             <header><button type="button">Close</button>Edited by reviewer</header>
             <div class="contentViewerContainer__fixture">
                 <div class="diffContainer__fixture">${rows}</div>
             </div>
-        </div>`;
+        </div>`);
         document.body.appendChild(dialog);
         const container = dialog.querySelector(EDIT_HISTORY_DIFF);
         const viewer = container.parentElement;
@@ -43585,7 +43627,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             addEditHistoryDiff(dialog);
             ackEq(container.children.length, 0, 'no panel while loading');
             viewer.__reactProps$fixture = { children: { props: { before: undefined, after: 'First version' } } };
-            container.innerHTML = '<div class="borderStylingAdded__x"><span class="diffLine__x"><span>First version</span></span></div>';
+            setMarkup(container, '<div class="borderStylingAdded__x"><span class="diffLine__x"><span>First version</span></span></div>');
             await Promise.resolve();
             const content = () => container.querySelector('.ack-diff-view')?.textContent;
             ackEq(content(), 'First version', 'initial addition');
@@ -43594,7 +43636,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             await Promise.resolve();
             ackEq(content(), 'Removed version', 'reused rows show the new revision');
             delete viewer.__reactProps$fixture;
-            container.innerHTML = '<div>Deleted</div>';
+            setMarkup(container, '<div>Deleted</div>');
             await Promise.resolve();
             ackEq(content(), undefined, 'unknown or deleted rows never retain stale text');
             ackEq(container.textContent, 'Deleted');
@@ -43679,7 +43721,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 viewer.textContent = 'Deleted';
                 return;
             }
-            viewer.innerHTML = '<div class="diffContainer__fixture"><div></div></div>';
+            setMarkup(viewer, '<div class="diffContainer__fixture"><div></div></div>');
         };
         const ids = ['latest', 'middle', 'unavailable', 'first'];
         const entries = ids.map((key) => ({ key, props: { 'data-telemetry-action': 'comments.edit_history.view_edit' } }));
@@ -43916,7 +43958,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('showDiffDialog can stay inside native review dialogs', async () => {
         const nativeDialog = document.createElement('div');
         nativeDialog.setAttribute('role', 'dialog');
-        nativeDialog.innerHTML = '<textarea>review summary</textarea>';
+        setMarkup(nativeDialog, '<textarea>review summary</textarea>');
         document.body.appendChild(nativeDialog);
         let bodyClicks = 0;
         const onBodyClick = () => {
@@ -43959,7 +44001,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 native.className = 'Overlay';
                 native.setAttribute('role', 'dialog');
                 native.style.transform = 'translateY(4000px)';
-                native.innerHTML = '<form><fieldset data-testid="markdown-editor"><markdown-toolbar for="ack-review-proofread-fixture"><button type="button" class="ack-toolbar-proofread">Proofread</button></markdown-toolbar><textarea id="ack-review-proofread-fixture" name="pull_request_review[body]">Thsi is clear.</textarea></fieldset><button type="submit">Submit review</button></form>';
+                setMarkup(native, '<form><fieldset data-testid="markdown-editor"><markdown-toolbar for="ack-review-proofread-fixture"><button type="button" class="ack-toolbar-proofread">Proofread</button></markdown-toolbar><textarea id="ack-review-proofread-fixture" name="pull_request_review[body]">Thsi is clear.</textarea></fieldset><button type="submit">Submit review</button></form>');
                 document.body.appendChild(native);
                 let dismissals = 0;
                 let submissions = 0;
@@ -44078,7 +44120,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('showDiffDialog owns modal keyboard shortcuts while open', async () => {
         const host = document.createElement('form');
-        host.innerHTML = '<textarea>underlying draft</textarea>';
+        setMarkup(host, '<textarea>underlying draft</textarea>');
         const ta = host.querySelector('textarea');
         let underlyingKeydowns = 0;
         ta.addEventListener('keydown', () => {
@@ -44138,7 +44180,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const proofFn = source.slice(source.indexOf('async function runProofreadOnComment'), source.indexOf('// --- Start a review'));
         ackAssert(proofFn.includes('buttonRestorer(commentEl)'), 'uses cancellable feedback for comment proofreading');
         const btn = document.createElement('button');
-        btn.innerHTML = PROOFREAD_ICON;
+        setMarkup(btn, PROOFREAD_ICON);
         const icon = btn.innerHTML;
         btn.title = 'Proofread';
         const first = buttonRestorer(btn);
@@ -44286,11 +44328,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('Overview title uses the native title pencil and never submits a neighboring form', async () => {
         const host = document.createElement('div');
         host.className = 'prc-PageHeader-PageHeader-fixture';
-        host.innerHTML = `<div class="titleWithAction__fixture">
+        setMarkup(host, `<div class="titleWithAction__fixture">
             <h1 class="inlineTitle__fixture"><span class="markdownTitle__fixture">Fix</span><span class="sr-only"> - #37151</span></h1>
             <span><button type="button" data-telemetry-action="pull_requests.title.edit" aria-labelledby="edit-title"></button>
             <span id="edit-title">Edit title</span></span></div>
-            <form><button type="button" class="btn-primary">Unrelated</button></form>`;
+            <form><button type="button" class="btn-primary">Unrelated</button></form>`);
         document.body.append(host);
         try {
             let unrelated = 0;
@@ -44330,7 +44372,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         try {
             parsePageContext = () => ({ owner: 'o', repo: 'r', pr: '7' });
             findPRTitleDom = () => ({ headerRoot: title, titleHost: title, titleTextEl: title, titleInputEl: null });
-            title.innerHTML = '<bdi>Backport #123</bdi> <span>#7</span>';
+            setMarkup(title, '<bdi>Backport #123</bdi> <span>#7</span>');
             ackEq(getPRTitleText(), 'Backport #123', 'drops the page number and keeps the reference');
             title.textContent = 'Backport #123';
             ackEq(getPRTitleText(), 'Backport #123', 'keeps a reference at the end of the title');
@@ -44642,7 +44684,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('review comment hash navigation stops at a matching closed thread header', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <review-thread-collapsible
                 id="closed-review-thread"
                 class="review-thread-component js-comment-container js-resolvable-timeline-thread-container"
@@ -44656,7 +44698,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     <div id="discussion_r9918503002"></div>
                 </div>
             </review-thread-collapsible>
-        `;
+        `);
         const button = host.querySelector('button');
         let clicks = 0;
         button.addEventListener('click', () => clicks++);
@@ -44675,12 +44717,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('review comment hash navigation leaves classic resolved threads closed', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <details id="classic-review-thread" class="js-resolvable-timeline-thread-container" data-resolved="true">
                 <summary id="classic-review-header">Resolved thread</summary>
                 <div id="discussion_r9918503010"></div>
             </details>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             const details = host.querySelector('details');
@@ -44695,14 +44737,14 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('review comment hash navigation prioritizes the matching hidden conversation loader', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <form class="ajax-pagination-form" data-hidden-comment-ids="9918503020">
                 <button id="unrelated-loader" class="ajax-pagination-btn">Load more...</button>
             </form>
             <form class="ajax-pagination-form" data-hidden-comment-ids="9918503021,9918503022">
                 <button id="target-loader" class="ajax-pagination-btn">Load more...</button>
             </form>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             const localLoaders = getReviewCommentRevealState('9918503022').paginationBtns.filter((button) => host.contains(button));
@@ -45018,7 +45060,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const original = copyCommentContext;
         const host = document.createElement('article');
         host.id = 'issuecomment-8321';
-        host.innerHTML = '<div data-testid="comment-header">Header</div><div class="markdown-body">Posted</div>';
+        setMarkup(host, '<div data-testid="comment-header">Header</div><div class="markdown-body">Posted</div>');
         document.body.append(host);
         const targets = [];
         try {
@@ -45156,10 +45198,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('triggerMenuAction coalesces repeated presses on one comment menu', () => {
         const host = document.createElement('div');
-        host.innerHTML = '<div class="timeline-comment"><div class="timeline-comment-header">' +
+        setMarkup(host, '<div class="timeline-comment"><div class="timeline-comment-header">' +
             '<details><summary class="timeline-comment-action">Actions</summary>' +
             '<details-menu><button type="button" role="menuitem">Delete</button></details-menu>' +
-            '</details></div></div>';
+            '</details></div></div>');
         document.body.appendChild(host);
         const comment = host.querySelector('.timeline-comment');
         const header = host.querySelector('.timeline-comment-header');
@@ -45189,15 +45231,15 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         for (const open of [false, true]) {
             ackTest(`pending-comment delete uses its React menu (thread disclosure: ${wrapped}, menu open: ${open})`, () => {
                 const host = document.createElement('div');
-                host.innerHTML = '<div class="timeline-comment current-user js-pending-review-comment">' +
+                setMarkup(host, '<div class="timeline-comment current-user js-pending-review-comment">' +
                     '<div class="timeline-comment-header"><button type="button" data-testid="comment-header-hamburger" ' +
-                    'aria-controls="ack-pending-delete-menu">Actions</button></div></div>';
+                    'aria-controls="ack-pending-delete-menu">Actions</button></div></div>');
                 if (wrapped)
-                    host.innerHTML = `<details open data-resolved="true"><summary>Review thread</summary>${host.innerHTML}</details>`;
+                    setMarkup(host, `<details open data-resolved="true"><summary>Review thread</summary>${host.innerHTML}</details>`);
                 const menu = document.createElement('div');
                 menu.id = 'ack-pending-delete-menu';
                 menu.setAttribute('role', 'menu');
-                menu.innerHTML = '<button type="button" role="menuitem">Delete</button>';
+                setMarkup(menu, '<button type="button" role="menuitem">Delete</button>');
                 menu.hidden = !open;
                 const comment = host.querySelector('.timeline-comment');
                 const header = host.querySelector('.timeline-comment-header');
@@ -45236,11 +45278,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const comment = document.createElement('div');
             comment.id = id;
             comment.className = 'timeline-comment current-user';
-            comment.innerHTML = `<div class="timeline-comment-header"><a class="author">me</a>` +
+            setMarkup(comment, `<div class="timeline-comment-header"><a class="author">me</a>` +
                 `<div class="timeline-comment-actions"><details class="details-overlay">` +
                 `<summary class="timeline-comment-action">Actions</summary>` +
                 `<details-menu><button type="button" role="menuitem">Delete</button></details-menu>` +
-                `</details></div></div><div class="markdown-body"></div>`;
+                `</details></div></div><div class="markdown-body"></div>`);
             comment.querySelector('.markdown-body').textContent = text;
             return comment;
         };
@@ -45286,11 +45328,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('failed delete icon lookup closes only the menu it opened', () => {
         const host = document.createElement('div');
         host.style.cssText = 'position:absolute;left:-10000px;top:0;width:400px';
-        host.innerHTML = '<div class="timeline-comment current-user"><div class="timeline-comment-header">' +
+        setMarkup(host, '<div class="timeline-comment current-user"><div class="timeline-comment-header">' +
             '<div class="timeline-comment-actions"><details class="details-overlay">' +
             '<summary class="timeline-comment-action">Actions</summary>' +
             '<details-menu><button type="button" role="menuitem">Edit</button></details-menu>' +
-            '</details></div></div></div>';
+            '</details></div></div></div>');
         document.body.appendChild(host);
         const comment = host.querySelector('.timeline-comment');
         const header = host.querySelector('.timeline-comment-header');
@@ -45315,18 +45357,18 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('closed React comment menu stops a queued delete retry before nearby menus', () => {
         const host = document.createElement('div');
-        host.innerHTML = '<div class="timeline-comment"><div class="timeline-comment-header">' +
+        setMarkup(host, '<div class="timeline-comment"><div class="timeline-comment-header">' +
             '<button type="button" data-component="IconButton" aria-label="Open comment actions" ' +
             'aria-controls="ack-test-delete-portal-a" aria-expanded="false">Actions</button>' +
-            '</div></div>';
+            '</div></div>');
         const portalA = document.createElement('div');
         portalA.id = 'ack-test-delete-portal-a';
         portalA.setAttribute('role', 'menu');
-        portalA.innerHTML = '<button type="button" role="menuitem">Copy link</button>';
+        setMarkup(portalA, '<button type="button" role="menuitem">Copy link</button>');
         const portalB = document.createElement('div');
         portalB.id = 'ack-test-delete-portal-b';
         portalB.setAttribute('role', 'menu');
-        portalB.innerHTML = '<button type="button" role="menuitem">Delete comment</button>';
+        setMarkup(portalB, '<button type="button" role="menuitem">Delete comment</button>');
         const box = (top) => new window.DOMRect(100, top, 80, 30);
         const trigger = host.querySelector('button');
         trigger.getBoundingClientRect = () => box(100);
@@ -45372,12 +45414,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('delete icon never uses a different comment menu visible before its own opens', () => {
         const host = document.createElement('div');
-        host.innerHTML = '<div class="timeline-comment"><div class="timeline-comment-header">' +
+        setMarkup(host, '<div class="timeline-comment"><div class="timeline-comment-header">' +
             '<button type="button" data-component="IconButton" aria-label="Open comment actions" ' +
-            'aria-expanded="false">Actions</button></div></div><span id="ack-shared-menu-label">Comment actions</span>';
+            'aria-expanded="false">Actions</button></div></div><span id="ack-shared-menu-label">Comment actions</span>');
         const otherMenu = document.createElement('div');
         otherMenu.setAttribute('role', 'menu');
-        otherMenu.innerHTML = '<button type="button" role="menuitem">Delete comment</button>';
+        setMarkup(otherMenu, '<button type="button" role="menuitem">Delete comment</button>');
         const box = (top) => new window.DOMRect(100, top, 80, 30);
         const trigger = host.querySelector('button');
         const otherTrigger = document.createElement('button');
@@ -45413,16 +45455,16 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     for (const association of ['trigger label', 'label list', 'late controls', 'late popover']) {
         ackTest(`delete follows the native menu relationship: ${association}`, () => {
             const host = document.createElement('div');
-            host.innerHTML = '<div class="timeline-comment"><div class="timeline-comment-header">' +
+            setMarkup(host, '<div class="timeline-comment"><div class="timeline-comment-header">' +
                 '<button type="button" id="ack-linked-trigger" data-testid="comment-header-hamburger">Actions</button>' +
-                '</div></div><span id="ack-menu-label">Comment actions</span><span id="ack-menu-heading">Comment menu</span>';
+                '</div></div><span id="ack-menu-label">Comment actions</span><span id="ack-menu-heading">Comment menu</span>');
             const trigger = host.querySelector('button');
             const comment = host.querySelector('.timeline-comment');
             const menu = document.createElement('div');
             menu.id = 'ack-linked-menu';
             menu.setAttribute('role', 'menu');
             menu.style.cssText = 'position:absolute;left:1500px;top:1500px';
-            menu.innerHTML = '<button type="button" role="menuitem">Delete</button>';
+            setMarkup(menu, '<button type="button" role="menuitem">Delete</button>');
             const late = association.startsWith('late');
             trigger.setAttribute('aria-expanded', String(!late));
             menu.hidden = late;
@@ -45458,15 +45500,15 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('delete quick action waits for a delayed React menu instead of clicking itself', () => {
         const comment = document.createElement('div');
         comment.className = 'timeline-comment current-user';
-        comment.innerHTML = '<div data-testid="comment-header"><a class="author">reviewer</a>' +
+        setMarkup(comment, '<div data-testid="comment-header"><a class="author">reviewer</a>' +
             '<button type="button" id="ack-delayed-trigger" data-testid="comment-header-hamburger" aria-expanded="false">Actions</button>' +
-            '</div><div class="markdown-body">Comment</div>';
+            '</div><div class="markdown-body">Comment</div>');
         const trigger = comment.querySelector('button');
         trigger.addEventListener('click', () => trigger.setAttribute('aria-expanded', 'true'));
         const menu = document.createElement('div');
         menu.setAttribute('role', 'menu');
         menu.setAttribute('aria-labelledby', trigger.id);
-        menu.innerHTML = '<button type="button" role="menuitem">Delete</button>';
+        setMarkup(menu, '<button type="button" role="menuitem">Delete</button>');
         let deletes = 0;
         menu.querySelector('button').addEventListener('click', () => deletes++);
         document.body.appendChild(comment);
@@ -45497,10 +45539,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('delete waits for an enabled native menu action', () => {
         const host = document.createElement('div');
-        host.innerHTML = '<div class="timeline-comment"><div class="timeline-comment-header">' +
+        setMarkup(host, '<div class="timeline-comment"><div class="timeline-comment-header">' +
             '<details><summary class="timeline-comment-action">Actions</summary>' +
             '<details-menu><button type="button" role="menuitem" disabled aria-disabled="true">Delete</button></details-menu>' +
-            '</details></div></div>';
+            '</details></div></div>');
         document.body.appendChild(host);
         const item = host.querySelector('button');
         const trigger = host.querySelector('summary');
@@ -45555,7 +45597,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('comment menu action matcher supports accessible and ActionList labels', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <button id="aria" aria-label="Edit comment"></button>
             <button id="title" title="Delete comment"></button>
             <button id="testid" data-testid="comment-edit-button"></button>
@@ -45565,7 +45607,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             <div id="history-list" role="menuitem"><span class="ActionListItem-label">Edit history</span></div>
             <button id="history-testid" data-testid="comment-edit-history-item">View changes</button>
             <a id="history-href" role="menuitem" aria-label="Show edits">edits</a>
-        `;
+        `);
         ackAssert(commentMenuItemMatchesAction(host.querySelector('#aria'), 'edit'), 'matches aria-label edit');
         ackAssert(commentMenuItemMatchesAction(host.querySelector('#title'), 'delete'), 'matches title delete');
         ackAssert(commentMenuItemMatchesAction(host.querySelector('#testid'), 'edit'), 'matches data-testid edit token');
@@ -45578,7 +45620,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('comment menu trigger ignores edit history dropdowns before the action menu', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="timeline-comment current-user">
                 <div class="timeline-comment-header">
                     <span class="js-comment-edit-history">
@@ -45593,7 +45635,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     </div>
                 </div>
             </div>
-        `;
+        `);
         const container = host.querySelector('.timeline-comment');
         const header = host.querySelector('.timeline-comment-header');
         const history = host.querySelector('.js-comment-edit-history summary');
@@ -45604,10 +45646,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('comment menu lookup stays in the selected header branch', () => {
         const thread = document.createElement('div');
-        thread.innerHTML = '<div><div data-testid="comment-header">First comment</div>' +
+        setMarkup(thread, '<div><div data-testid="comment-header">First comment</div>' +
             '<button data-testid="comment-header-hamburger">First actions</button></div>' +
             '<div><div data-testid="comment-header">Second comment</div>' +
-            '<button data-testid="comment-header-hamburger">Second actions</button></div>';
+            '<button data-testid="comment-header-hamburger">Second actions</button></div>');
         document.body.appendChild(thread);
         try {
             const header = thread.lastElementChild.querySelector('[data-testid="comment-header"]');
@@ -45623,8 +45665,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('comment menu discovery uses accessible labels without requiring Primer metadata', () => {
         const header = document.createElement('div');
         header.className = 'timeline-comment-actions';
-        header.innerHTML = '<button aria-haspopup="true" aria-label="Edit history">edited</button>' +
-            '<button data-component="IconButton" aria-haspopup="true" aria-label="Add reaction">React</button>';
+        setMarkup(header, '<button aria-haspopup="true" aria-label="Edit history">edited</button>' +
+            '<button data-component="IconButton" aria-haspopup="true" aria-label="Add reaction">React</button>');
         document.body.appendChild(header);
         try {
             for (const label of ['Actions for reviewer\'s comment', 'Show options', 'More options', 'Actions']) {
@@ -45651,21 +45693,21 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('comment menu roots can be scoped to the triggering kebab', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div id="comment-a" class="timeline-comment current-user">
                 <div class="timeline-comment-header">
                     <button id="kebab-a" aria-label="Open comment actions" aria-controls="menu-a" data-component="IconButton"></button>
                 </div>
             </div>
-        `;
+        `);
         const menuA = document.createElement('div');
         menuA.id = 'menu-a';
         menuA.setAttribute('role', 'menu');
-        menuA.innerHTML = '<button type="button" role="menuitem"><span class="ActionListItem-label">Edit</span></button>';
+        setMarkup(menuA, '<button type="button" role="menuitem"><span class="ActionListItem-label">Edit</span></button>');
         const menuB = document.createElement('div');
         menuB.id = 'menu-b';
         menuB.setAttribute('role', 'menu');
-        menuB.innerHTML = '<button type="button" role="menuitem"><span class="ActionListItem-label">Edit</span></button>';
+        setMarkup(menuB, '<button type="button" role="menuitem"><span class="ActionListItem-label">Edit</span></button>');
         const box = (left, top, width = 80, height = 40) => new window.DOMRect(left, top, width, height);
         try {
             document.body.appendChild(host);
@@ -45713,7 +45755,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const host = document.createElement('div');
         const comment = (id) => `<div class="timeline-comment" id="${id}"><form class="js-comment-update">` +
             '<textarea style="width:200px;height:60px"></textarea></form></div>';
-        host.innerHTML = comment('ack-first') + comment('ack-second');
+        setMarkup(host, comment('ack-first') + comment('ack-second'));
         document.body.appendChild(host);
         try {
             const [first, second] = host.querySelectorAll(':scope > *');
@@ -45729,8 +45771,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('getEditFormRequest ignores comment links inside the comment text', () => {
         const origParsePageContext = parsePageContext;
         const host = document.createElement('div');
-        host.innerHTML = '<div class="markdown-body"><a href="#discussion_r111">see this</a></div>' +
-            '<a href="#discussion_r222">permalink</a>';
+        setMarkup(host, '<div class="markdown-body"><a href="#discussion_r111">see this</a></div>' +
+            '<a href="#discussion_r222">permalink</a>');
         try {
             parsePageContext = () => ({ owner: 'bitcoin', repo: 'bitcoin', pr: '34684' });
             const { url } = getEditFormRequest(host);
@@ -45771,11 +45813,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const origParsePageContext = parsePageContext;
         const host = document.createElement('div');
         host.setAttribute('data-testid', 'issue-body');
-        host.innerHTML = `
+        setMarkup(host, `
             <a data-testid="issue-body-header-link" href="https://github.com/owner/repo/pull/123#issue-444">opened</a>
             <include-fragment class="js-comment-edit-form-deferred-include-fragment"
                 src="/owner/repo/pull/123/reviews/4540440508/update/edit_form?textarea_id=pullrequestreview-4540440508-body&comment_context=discussion"></include-fragment>
-        `;
+        `);
         try {
             parsePageContext = () => ({ owner: 'owner', repo: 'repo', pr: '123' });
             const req = getEditFormRequest(host, { isPRBody: true });
@@ -45790,10 +45832,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const origParsePageContext = parsePageContext;
         const host = document.createElement('div');
         host.id = 'pullrequest-3906742716';
-        host.innerHTML = `
+        setMarkup(host, `
             <include-fragment class="js-comment-edit-form-deferred-include-fragment"
                 src="/owner/repo/pull/123/reviews/4540440508/update/edit_form?textarea_id=pullrequestreview-4540440508-body&comment_context=discussion"></include-fragment>
-        `;
+        `);
         try {
             parsePageContext = () => ({ owner: 'owner', repo: 'repo', pr: '123' });
             const req = getEditFormRequest(host);
@@ -45937,7 +45979,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackAssert(!fn.includes('el.textContent = BRAILLE'), 'does NOT replace text with spinner');
         // Restores original innerHTML
         ackAssert(fn.includes('origHTML'), 'saves original innerHTML for restore');
-        ackAssert(fn.includes('el.innerHTML = origHTML'), 'restores original HTML on stop');
+        ackAssert(fn.includes('setMarkup(el, origHTML)'), 'restores original HTML on stop');
     });
     ackTest('processVisibleComment runs deferred work including commit badges', () => {
         const source = _ackSource;
@@ -46000,10 +46042,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('Reaction picker scans add controls without repeatedly walking their ancestors', () => {
         const host = document.createElement('div');
-        host.innerHTML = '<details class="js-reaction-popover-container"><summary aria-label="Add your reaction">' +
-            '<svg class="octicon-smiley"></svg></summary></details>';
-        host.innerHTML = host.innerHTML.repeat(64) + '<details id="reactor-list"><summary>Who reacted</summary>' +
-            '<button aria-label="reviewer reacted with heart emoji" aria-disabled="true"></button></details>';
+        setMarkup(host, '<details class="js-reaction-popover-container"><summary aria-label="Add your reaction">' +
+            '<svg class="octicon-smiley"></svg></summary></details>');
+        setMarkup(host, host.innerHTML.repeat(64) + '<details id="reactor-list"><summary>Who reacted</summary>' +
+            '<button aria-label="reviewer reacted with heart emoji" aria-disabled="true"></button></details>');
         let detailLookups = 0;
         const addControls = host.querySelectorAll('.js-reaction-popover-container');
         for (const details of addControls) {
@@ -46024,12 +46066,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="reactions">
                 <button id="existing" aria-label="React with thumbs up"><span>👍</span><span>1</span></button>
                 <button id="trigger" aria-label="Add your reaction"><svg class="octicon-smiley"></svg></button>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             const existing = host.querySelector('#existing');
@@ -46055,7 +46097,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('reaction hover skips newly rendered emoji chips and keeps an open picker open', async () => {
         const host = document.createElement('div');
         host.className = 'comment-reactions';
-        host.innerHTML = '<button aria-label="Add your reaction" aria-pressed="false" aria-expanded="false"><svg class="octicon-smiley"></svg></button>';
+        setMarkup(host, '<button aria-label="Add your reaction" aria-pressed="false" aria-expanded="false"><svg class="octicon-smiley"></svg></button>');
         document.body.appendChild(host);
         try {
             const trigger = host.querySelector('button');
@@ -46090,7 +46132,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const originalApply = applyReactionChoice;
         const host = document.createElement('div');
         host.className = 'comment-reactions';
-        host.innerHTML = '<button aria-label="Add your reaction"><svg class="octicon-smiley"></svg></button>';
+        setMarkup(host, '<button aria-label="Add your reaction"><svg class="octicon-smiley"></svg></button>');
         document.body.appendChild(host);
         const trigger = host.querySelector('button');
         const originalAdd = trigger.addEventListener;
@@ -46134,7 +46176,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = '<button aria-label="Add your reaction"><svg class="octicon-smiley"></svg></button>';
+        setMarkup(host, '<button aria-label="Add your reaction"><svg class="octicon-smiley"></svg></button>');
         document.body.appendChild(host);
         const previousQuietUntil = _ackInteractionQuietUntil;
         try {
@@ -46158,14 +46200,14 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="timeline-comment current-user">
                 <div class="timeline-comment-header"><a class="author" href="/acktest_user">acktest_user</a></div>
                 <button id="trigger" aria-label="Add your reaction" style="width:10px;height:10px">
                     <svg class="octicon-smiley"></svg>
                 </button>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         const metaUserExisting = document.querySelector('meta[name="user-login"]');
         const metaActorExisting = document.querySelector('meta[name="octolytics-actor-login"]');
@@ -46205,7 +46247,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         // Classic-UI reaction popover: the <details> wrapper *contains*
         // g-emoji elements inside its popup menu, but it's still the
         // add-reaction trigger, not an existing reaction button.
-        host.innerHTML = `
+        setMarkup(host, `
             <details class="js-reaction-popover-container">
                 <summary aria-label="Add your reaction"><svg class="octicon-smiley"></svg></summary>
                 <div class="reaction-popover">
@@ -46213,7 +46255,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     <button data-reaction-content="heart"><g-emoji>❤️</g-emoji></button>
                 </div>
             </details>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             autoOpenReactionPopup(host);
@@ -46318,13 +46360,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('getCommentReactionMeta extracts comment type and ID from DOM', () => {
         const root = document.createElement('div');
-        root.innerHTML = `<div id="issuecomment-123"><span id="x"></span></div>`;
+        setMarkup(root, `<div id="issuecomment-123"><span id="x"></span></div>`);
         ackDeepEq(getCommentReactionMeta(root.querySelector('#x')), { type: 'issue', id: '123' });
-        root.innerHTML = `<div id="discussion_r456"><span id="x"></span></div>`;
+        setMarkup(root, `<div id="discussion_r456"><span id="x"></span></div>`);
         ackDeepEq(getCommentReactionMeta(root.querySelector('#x')), { type: 'review', id: '456' });
-        root.innerHTML = `<div id="issue-789"><span id="x"></span></div>`;
+        setMarkup(root, `<div id="issue-789"><span id="x"></span></div>`);
         ackDeepEq(getCommentReactionMeta(root.querySelector('#x')), { type: 'pr_body' });
-        root.innerHTML = `<div class="timeline-comment-group"><a href="#discussion_r777">link</a><span id="x"></span></div>`;
+        setMarkup(root, `<div class="timeline-comment-group"><a href="#discussion_r777">link</a><span id="x"></span></div>`);
         ackDeepEq(getCommentReactionMeta(root.querySelector('#x')), { type: 'review', id: '777' });
     });
     ackTest('fetchCommentReactors uses correct API endpoints for each comment type', async () => {
@@ -46353,7 +46395,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('getReactorsFromPage extracts usernames from popover aria-labels', () => {
         const container = document.createElement('div');
-        container.innerHTML = `
+        setMarkup(container, `
             <details class="js-all-reactions-popover"><ul>
               <li aria-label="willcl-ark, chrisguida, jsarenik, Aa777263100, davidgumberg, romanz, l0rinc, Raimo33, and kaloudis reacted with rocket emoji">
                 <g-emoji alias="rocket">🚀</g-emoji>
@@ -46362,7 +46404,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 <g-emoji alias="+1">👍</g-emoji>
               </li>
             </ul></details>
-        `;
+        `);
         const result = getReactorsFromPage(container);
         ackAssert(result, 'expected parsed reactor map');
         const rocket = result.rocket?.map((x) => x.login) || [];
@@ -46390,7 +46432,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('Avatar overlays preserve native counts, skip menus and ignore incomplete results', async () => {
         const original = fetchCommentReactors;
         const root = document.createElement('div');
-        root.innerHTML = `<article id="pullrequestreview-5">
+        setMarkup(root, `<article id="pullrequestreview-5">
             <div class="markdown-body"><a href="#discussion_r10">Quote</a></div>
             <button id="summary"></button>
             <div id="pullrequestreviewcomment-10">
@@ -46404,7 +46446,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             <div id="issuecomment-12">
                 <button data-reaction-content="heart" role="menuitemcheckbox"><span class="count">1</span></button>
                 <button data-reaction-content="heart"><span class="count">10</span></button>
-            </div>`;
+            </div>`);
         const requests = [];
         const user = { login: 'viewer', avatar: 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=' };
         try {
@@ -46432,7 +46474,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('addDetailsButtons injects fold/proofread into markdown-toolbar ActionBar', () => {
         const root = document.createElement('div');
-        root.innerHTML = `
+        setMarkup(root, `
 	          <form class="js-comment-update">
 	          <div class="js-previewable-comment-form is-comment-editing">
 	            <markdown-toolbar class="CommentBox-toolbar" for="comment-body">
@@ -46445,7 +46487,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
 	            <textarea id="comment-body"></textarea>
 	          </div>
 	          </form>
-	        `;
+	        `);
         addDetailsButtons(root);
         const itemContainer = root.querySelector('[data-target="action-bar.itemContainer"]');
         ackAssert(itemContainer, 'expected action bar item container');
@@ -46458,7 +46500,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('addDetailsButtons allows manual proofreading in compose toolbars', () => {
         const root = document.createElement('div');
-        root.innerHTML = `
+        setMarkup(root, `
               <div class="js-previewable-comment-form">
                 <markdown-toolbar class="CommentBox-toolbar" for="comment-body">
                   <action-bar role="toolbar" class="ActionBar overflow-visible">
@@ -46469,7 +46511,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 </markdown-toolbar>
                 <textarea id="comment-body"></textarea>
               </div>
-            `;
+            `);
         addDetailsButtons(root, '/bitcoin-core/leveldb-subtree/pull/61');
         ackEq(root.querySelectorAll('.ack-details-btn').length, 1, 'details remains available in compose toolbar');
         ackEq(root.querySelectorAll('.ack-toolbar-proofread').length, 1, 'proofread is injected into compose toolbar');
@@ -46497,9 +46539,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('sticky edit toolbars preserve native scroll viewports', () => {
         const viewport = document.createElement('div');
         viewport.style.cssText = 'height:200px;overflow:auto';
-        viewport.innerHTML = '<div style="overflow:hidden"><div style="height:4000px">Diff</div>' +
+        setMarkup(viewport, '<div style="overflow:hidden"><div style="height:4000px">Diff</div>' +
             '<div class="is-comment-editing"><form class="js-previewable-comment-form">' +
-            '<div class="comment-form-head">Toolbar</div><textarea></textarea></form></div></div>';
+            '<div class="comment-form-head">Toolbar</div><textarea></textarea></form></div></div>');
         document.body.appendChild(viewport);
         try {
             viewport.scrollTop = 1200;
@@ -46515,8 +46557,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('sticky toolbar setup waits for a visible edit form', () => {
         const root = document.createElement('div');
-        root.innerHTML = '<div class="is-comment-editing" hidden><form class="js-previewable-comment-form">' +
-            '<div class="comment-form-head">Toolbar</div><textarea></textarea></form></div>';
+        setMarkup(root, '<div class="is-comment-editing" hidden><form class="js-previewable-comment-form">' +
+            '<div class="comment-form-head">Toolbar</div><textarea></textarea></form></div>');
         document.body.appendChild(root);
         try {
             const form = root.querySelector('form');
@@ -46533,8 +46575,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('issue and PR reply editors without a formatting toolbar get manual proofreading', () => {
         for (const [path, tag] of [['/owner/repo/issues/123', 'form'], ['/owner/repo/issues/123', 'div'], ['/owner/repo/pull/123', 'form']]) {
             const root = document.createElement('div');
-            root.innerHTML = `<${tag} class="js-new-comment-form"><div data-testid="markdown-editor">` +
-                `<textarea name="comment[body]">Draft reply</textarea></div><button type="submit">Comment</button></${tag}>`;
+            setMarkup(root, `<${tag} class="js-new-comment-form"><div data-testid="markdown-editor">` +
+                `<textarea name="comment[body]">Draft reply</textarea></div><button type="submit">Comment</button></${tag}>`);
             document.body.appendChild(root);
             try {
                 addDetailsButtons(root, path);
@@ -46551,9 +46593,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('issue reply proofreading updates the selected draft without posting', async () => {
         const original = { callLLM, showDiffDialog, fetchPRContext, parsePR, isPRPage, isIssuePage };
         const root = document.createElement('div');
-        root.innerHTML = '<form class="js-new-comment-form"><div data-testid="markdown-editor">' +
+        setMarkup(root, '<form class="js-new-comment-form"><div data-testid="markdown-editor">' +
             '<textarea name="comment[body]"></textarea></div><button type="submit">Comment</button></form>' +
-            '<textarea>Another draft</textarea>';
+            '<textarea>Another draft</textarea>');
         document.body.appendChild(root);
         let submissions = 0;
         root.querySelector('form').addEventListener('submit', (event) => { event.preventDefault(); submissions++; });
@@ -46602,11 +46644,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('installEditorErgonomics binds GitHub comment textareas', () => {
         const root = document.createElement('div');
-        root.innerHTML = `
+        setMarkup(root, `
               <div class="js-previewable-comment-form">
                 <textarea id="comment-body">hello</textarea>
               </div>
-            `;
+            `);
         document.body.appendChild(root);
         const ta = root.querySelector('textarea');
         ta.getBoundingClientRect = () => new window.DOMRect(0, 0, 200, 80);
@@ -46652,7 +46694,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('addDetailsButtons repairs stale iconless ACKtopus ActionBar buttons', () => {
         const root = document.createElement('div');
-        root.innerHTML = `
+        setMarkup(root, `
 	          <form class="js-comment-update">
 	          <div class="js-previewable-comment-form is-comment-editing">
 	            <markdown-toolbar class="CommentBox-toolbar" for="comment-body">
@@ -46666,7 +46708,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
 	            <textarea id="comment-body"></textarea>
 	          </div>
 	          </form>
-	        `;
+	        `);
         addDetailsButtons(root);
         ackAssert(root.querySelector('.ack-details-btn svg'), 'repairs stale empty details button icon');
         ackAssert(root.querySelector('.ack-toolbar-proofread svg'), 'repairs stale empty proofread button icon');
@@ -46682,39 +46724,39 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('addDetailsButtons does not inject into non-editor toolbars with Toolbar-module__toolbar substring', () => {
         const root = document.createElement('div');
-        root.innerHTML = `
+        setMarkup(root, `
 	          <section class="PullRequestFilesToolbar-module__toolbar__ztHN6">
 	            <button type="button">Submit review</button>
 	          </section>
-	        `;
+	        `);
         addDetailsButtons(root);
         ackEq(root.querySelectorAll('.ack-details-btn').length, 0, 'should not inject into PR files toolbar');
         ackEq(root.querySelectorAll('.ack-toolbar-proofread').length, 0, 'should not inject proofread into PR files toolbar');
     });
     ackTest('addDetailsButtons does not inject into PR files toolbar with unrelated textarea nearby', () => {
         const root = document.createElement('div');
-        root.innerHTML = `
+        setMarkup(root, `
 	          <div>
 	            <section class="PullRequestFilesToolbar-module__toolbar__ztHN6">
 	              <button type="button">Submit review</button>
 	            </section>
 	            <textarea></textarea>
 	          </div>
-	        `;
+	        `);
         addDetailsButtons(root);
         ackEq(root.querySelectorAll('.ack-details-btn').length, 0, 'should not inject details button when textarea is unrelated');
         ackEq(root.querySelectorAll('.ack-toolbar-proofread').length, 0, 'should not inject proofread button when textarea is unrelated');
     });
     ackTest('addDetailsButtons still injects into React formatting toolbar inside markdown editor', () => {
         const root = document.createElement('div');
-        root.innerHTML = `
+        setMarkup(root, `
 	          <form class="js-comment-update">
 	            <fieldset class="MarkdownEditor-module__fieldSet__RU0NL is-comment-editing">
 	              <div class="Toolbar-module__toolbar__oK14P"></div>
 	              <textarea></textarea>
 	            </fieldset>
 	          </form>
-	        `;
+	        `);
         const toolbar = root.querySelector('[class*="Toolbar-module__toolbar"]');
         ackAssert(toolbar, 'expected test toolbar');
         addDetailsButtons(root);
@@ -46723,7 +46765,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('addDetailsButtons uses shared SVG proofread icon for edit-mode toolbars', () => {
         const root = document.createElement('div');
-        root.innerHTML = `
+        setMarkup(root, `
 		          <form class="js-comment-update">
 		            <markdown-toolbar class="CommentBox-toolbar">
 		              <action-bar role="toolbar" class="ActionBar overflow-visible">
@@ -46734,7 +46776,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
 		            </markdown-toolbar>
 		            <textarea></textarea>
 		          </form>
-		        `;
+		        `);
         addDetailsButtons(root);
         const proofread = root.querySelector('.ack-toolbar-proofread');
         ackAssert(!!proofread, 'proofread button injected');
@@ -46744,12 +46786,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('addDetailsButtons adds fallback edit action row when no usable toolbar exists', () => {
         const root = document.createElement('div');
-        root.innerHTML = `
+        setMarkup(root, `
               <form class="js-comment-update">
                 <div class="comment-form-error"></div>
                 <textarea>nit: wording</textarea>
               </form>
-            `;
+            `);
         addDetailsButtons(root);
         const row = root.querySelector('.ack-toolbar-actions');
         ackAssert(!!row, 'fallback action row injected for edit form without toolbar');
@@ -46765,7 +46807,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('compose proofread guard allows PR, issue, and new-PR editors', () => {
         const root = document.createElement('div');
-        root.innerHTML = `
+        setMarkup(root, `
               <form>
                 <div class="js-previewable-comment-form">
                   <textarea id="compose-body" name="comment[body]"></textarea>
@@ -46774,7 +46816,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
               <form id="new-pr-form">
                 <textarea name="pull_request[body]"></textarea>
               </form>
-            `;
+            `);
         const commentTa = root.querySelector('#compose-body');
         const prTa = root.querySelector('textarea[name="pull_request[body]"]');
         ackEq(isProofreadableComposeTextarea(commentTa, '/bitcoin-core/leveldb-subtree/pull/61'), true, 'allows PR comment compose');
@@ -46783,7 +46825,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('suggest reply guard allows PR replies and conversation comments only', () => {
         const root = document.createElement('div');
-        root.innerHTML = `
+        setMarkup(root, `
               <div class="review-thread-component">
                 <div class="markdown-body">Please explain this.</div>
                 <form id="reply-form">
@@ -46804,7 +46846,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 <button type="submit">Update comment</button>
                 <button type="button">Cancel</button>
               </form>
-            `;
+            `);
         const prPath = '/bitcoin/bitcoin/pull/123';
         ackEq(isSuggestedReplyTextarea(root.querySelector('#reply-body'), `${prPath}/changes`), true, 'allows inline thread reply');
         ackEq(isSuggestedReplyTextarea(root.querySelector('#conversation-body'), prPath), true, 'allows PR conversation reply');
@@ -46814,7 +46856,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('suggest reply chooses the selected thread editor before the main PR editor', () => {
         const root = document.createElement('div');
-        root.innerHTML = `
+        setMarkup(root, `
               <div class="review-thread-component">
                 <div class="timeline-comment" id="selected-comment">
                   <a class="js-timestamp" href="#discussion_r77">now</a>
@@ -46832,7 +46874,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                   <button type="submit">Comment</button>
                 </div>
               </form>
-            `;
+            `);
         const path = '/owner/repo/pull/123';
         const comment = root.querySelector('#selected-comment');
         const threadTa = root.querySelector('#thread-reply');
@@ -46844,16 +46886,16 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('suggest reply keeps an inline draft out of the main PR editor', () => {
         const root = document.createElement('div');
-        root.innerHTML = '<div data-testid="review-thread"><div class="review-comment">Question</div></div>' +
-            '<form class="js-new-comment-form"><textarea name="comment[body]">Unrelated draft</textarea></form>';
+        setMarkup(root, '<div data-testid="review-thread"><div class="review-comment">Question</div></div>' +
+            '<form class="js-new-comment-form"><textarea name="comment[body]">Unrelated draft</textarea></form>');
         const inline = root.querySelector('.review-comment');
         ackEq(findSuggestedReplyTextareaForComment(inline, '/owner/repo/pull/123', root), null, 'waits for the editor inside the thread');
     });
     ackTest('suggest reply shares one request across buttons and refuses a reused thread editor', async () => {
         const original = { fetchPRContext, fetchPRReplyHistory, fetchCommitPatch, callLLM };
         const host = document.createElement('div');
-        host.innerHTML = '<form><input type="hidden" name="in_reply_to" value="77">' +
-            '<textarea id="ack-reused-reply">draft</textarea></form><button type="button">First</button><button type="button">Second</button>';
+        setMarkup(host, '<form><input type="hidden" name="in_reply_to" value="77">' +
+            '<textarea id="ack-reused-reply">draft</textarea></form><button type="button">First</button><button type="button">Second</button>');
         document.body.append(host);
         const ta = host.querySelector('textarea');
         const [first, second] = host.querySelectorAll('button');
@@ -46882,8 +46924,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('reply suggestions follow the same thread after a remount and label the fallback patch', async () => {
         const original = { fetchPRContext, fetchPRReplyHistory, fetchCommitPatch, callLLM };
         const host = document.createElement('div');
-        host.innerHTML = '<form><input type="hidden" name="in_reply_to" value="77001">' +
-            '<textarea id="ack-old-reply">draft</textarea></form><button type="button">Suggest</button>';
+        setMarkup(host, '<form><input type="hidden" name="in_reply_to" value="77001">' +
+            '<textarea id="ack-old-reply">draft</textarea></form><button type="button">Suggest</button>');
         document.body.append(host);
         const btn = host.querySelector('button');
         let prompt;
@@ -46923,7 +46965,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('suggest reply uses the main PR editor for a conversation comment', () => {
         const root = document.createElement('div');
-        root.innerHTML = `
+        setMarkup(root, `
               <div class="TimelineItem js-comment-container">
                 <div class="timeline-comment-group" id="issuecomment-77">
                   <div class="timeline-comment" id="selected-comment">
@@ -46946,10 +46988,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                   </form>
                 </div>
               </rails-partial>
-            `;
+            `);
         const mainTa = root.querySelector('#main-reply');
         const unscoped = document.createElement('form');
-        unscoped.innerHTML = '<input name="in_reply_to" value="77"><textarea></textarea>';
+        setMarkup(unscoped, '<input name="in_reply_to" value="77"><textarea></textarea>');
         ackEq(findPRConversationReplyTextarea('/owner/repo/pull/123', unscoped), null, 'an inline reply form is never the main PR composer, even without the thread wrapper');
         ackEq(findSuggestedReplyTextareaForComment(root.querySelector('#selected-comment'), '/owner/repo/pull/123', root), mainTa, 'uses the main Conversation editor');
         ackAssert(!isNewPostComposeForm(mainTa.closest('form'), '/owner/repo/pull/123'), 'does not depend on GitHub keeping a recognized form action or submit label');
@@ -46957,27 +46999,27 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('suggest reply waits for the conversation editor partial to hydrate', async () => {
         const root = document.createElement('div');
-        root.innerHTML = `
+        setMarkup(root, `
               <div class="timeline-comment" id="selected-comment">
                 <a class="js-timestamp" href="#issuecomment-77">now</a>
                 <div class="markdown-body">What happens when this fails?</div>
               </div>
               <div id="issue-comment-box"></div>
-            `;
+            `);
         const resultPromise = waitForSuggestedReplyTextareaForComment(root.querySelector('#selected-comment'), '/owner/repo/pull/123', root, 4, 5);
         setTimeout(() => {
-            root.querySelector('#issue-comment-box').innerHTML = `
+            setMarkup(root.querySelector('#issue-comment-box'), `
                   <form class="js-new-comment-form">
                     <div class="js-previewable-comment-form"><textarea id="hydrated-reply"></textarea></div>
                   </form>
-                `;
+                `);
         }, 0);
         ackEq(await resultPromise, root.querySelector('#hydrated-reply'), 'finds the editor after hydration');
     });
     ackTest("addQuickCommentActions shows suggest reply beside another user's comment", () => {
         const root = document.createElement('div');
         Object.assign(root.style, { position: 'absolute', left: '-10000px', top: '0', width: '400px' });
-        root.innerHTML = `
+        setMarkup(root, `
               <div class="timeline-comment">
                 <div class="timeline-comment-header">
                   <div class="d-flex flex-row-reverse">
@@ -46990,7 +47032,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 </div>
                 <div class="markdown-body">What happens when this fails?</div>
               </div>
-            `;
+            `);
         document.body.appendChild(root);
         try {
             root.querySelector('.timeline-comment-header').dataset.ackQuickProcessed = 'v';
@@ -47007,7 +47049,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('addDetailsButtons adds suggest reply to an inline reply toolbar', () => {
         const root = document.createElement('div');
-        root.innerHTML = `
+        setMarkup(root, `
               <div class="review-thread-component">
                 <div class="markdown-body">Could this use the existing helper?</div>
                 <form>
@@ -47018,7 +47060,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                   </fieldset>
                 </form>
               </div>
-            `;
+            `);
         const toolbar = root.querySelector('[class*="Toolbar-module__toolbar"]');
         addDetailsButtons(root, '/bitcoin/bitcoin/pull/123/changes');
         const btn = toolbar.querySelector('.ack-toolbar-suggest-reply');
@@ -47302,7 +47344,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const originalRoots = [...pendingMutationRoots];
         const originalFlags = [mutationPending, pendingMutationReviewUiChanged, pendingMutationDocRefreshNeeded];
         const host = document.createElement('div');
-        host.innerHTML = '<div></div>'.repeat(64);
+        setMarkup(host, '<div></div>'.repeat(64));
         document.body.appendChild(host);
         const queued = [];
         const processed = [];
@@ -47343,7 +47385,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('Removing the script’s Review button does not request another pending-review scan', () => {
         const original = pendingMutationReviewUiChanged;
         const host = document.createElement('div');
-        host.innerHTML = '<div class="color-bg-subtle ack-submit-review-wrap">Review</div><div class="js-pending-review-comment"></div>';
+        setMarkup(host, '<div class="color-bg-subtle ack-submit-review-wrap">Review</div><div class="js-pending-review-comment"></div>');
         const observer = new MutationObserver(() => { });
         observer.observe(host, { childList: true });
         try {
@@ -47363,7 +47405,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const file = document.createElement('div');
         file.className = 'js-file';
         file.dataset.path = 'src/fixture.cpp';
-        file.innerHTML = `<table>${'<tr><td>Changed line</td></tr>'.repeat(128)}</table>`;
+        setMarkup(file, `<table>${'<tr><td>Changed line</td></tr>'.repeat(128)}</table>`);
         document.body.appendChild(file);
         let fullScans = 0;
         let queued = 0;
@@ -47429,12 +47471,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('fast editor and attribute gates ignore ordinary comment hydration', () => {
         const comment = document.createElement('div');
         comment.className = 'timeline-comment';
-        comment.innerHTML = `
+        setMarkup(comment, `
             <div class="timeline-comment-header"></div>
             <div class="markdown-body"><span id="content">text</span></div>
-        `;
+        `);
         const editor = document.createElement('div');
-        editor.innerHTML = '<textarea></textarea>';
+        setMarkup(editor, '<textarea></textarea>');
         const reaction = document.createElement('details');
         reaction.className = 'js-reaction-popover-container';
         const resolved = document.createElement('details');
@@ -47479,12 +47521,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('lazy comment queue removes nested wrapper duplicates', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="timeline-comment-group">
                 <div class="timeline-comment" id="inner-comment"></div>
             </div>
             <div data-testid="issue-body" id="issue-body-candidate"></div>
-        `;
+        `);
         const leaves = leafLazyCommentContainers(host);
         ackDeepEq(leaves.map((el) => el.id), ['inner-comment', 'issue-body-candidate'], 'keeps only innermost comments and the PR body');
         const fn = sourceSection(_ackSource, 'function leafLazyCommentContainers', 'function processVisibleComment');
@@ -47734,11 +47776,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const original = { gmFetch, GM_setClipboard, readPRSSRData };
         const section = document.createElement('section');
         section.setAttribute('aria-label', 'Description');
-        section.innerHTML = `<div>Last edited by someone <relative-time>Dec 14</relative-time></div>
+        setMarkup(section, `<div>Last edited by someone <relative-time>Dec 14</relative-time></div>
             <div data-testid="markdown-editor"><div class="markdown-body">Unsent preview</div></div>
             <div class="markdown-body"><ul>
                 <li><a href="/martinus/nanobench/pull/136">#136</a> adds <code>setup()</code>.</li>
-            </ul></div><button type="button">Copy</button>`;
+            </ul></div><button type="button">Copy</button>`);
         document.body.append(section);
         const copies = [];
         try {
@@ -47767,11 +47809,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const original = { gmFetch, GM_setClipboard, getCurrentGitHubLogin };
         const root = document.createElement('article');
         root.id = 'issuecomment-9031';
-        root.innerHTML = `<div data-testid="comment-header">
+        setMarkup(root, `<div data-testid="comment-header">
             <a class="author">viewer</a><a href="#issuecomment-9031">Nov 13</a>
             <div class="BadgesGroupContainer__fixture">Contributor Author</div>
             <button type="button" aria-haspopup="menu">More options</button>
-        </div><div class="markdown-body"><p>Thanks @reviewer</p></div>`;
+        </div><div class="markdown-body"><p>Thanks @reviewer</p></div>`);
         document.body.append(root);
         const requests = [], copies = [];
         const source = 'Thanks @reviewer, see `BlockIndex`.\n\n[Full results][bench]\n\n[bench]: https://example.org/';
@@ -47807,13 +47849,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('Copy Markdown uses only the selected inline reply when GitHub cannot supply its source', async () => {
         const original = { gmFetch, GM_setClipboard };
         const root = document.createElement('div');
-        root.innerHTML = `<div data-testid="review-thread">
+        setMarkup(root, `<div data-testid="review-thread">
             <div id="discussion_r9040"><div class="markdown-body">Previous comment</div></div>
             <div id="discussion_r9041">
                 <div data-testid="comment-header"><a href="#discussion_r9041">now</a></div>
                 <div data-testid="markdown-editor"><div class="markdown-body">Unsaved preview</div></div>
                 <div class="markdown-body"><p>Review <code>foo</code><span class="ack-jev-badges">🔍</span></p></div>
-            </div></div>`;
+            </div></div>`);
         document.body.append(root);
         const copies = [], requests = [];
         try {
@@ -47841,12 +47883,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('Narrow review headers keep the Markdown and reply controls next to the native menu', () => {
         const root = document.createElement('div');
         root.id = 'discussion_r9304';
-        root.innerHTML = `<div data-testid="comment-header"><a class="author">reviewer</a>
+        setMarkup(root, `<div data-testid="comment-header"><a class="author">reviewer</a>
             <div style="display:flex;width:112px">
                 <div class="ActionsButtonsContainer__test" style="flex:none;width:32px">
                     <button type="button">...</button>
                 </div>
-            </div></div><div class="markdown-body">Comment</div>`;
+            </div></div><div class="markdown-body">Comment</div>`);
         document.body.append(root);
         try {
             addQuickCommentActions(root);
@@ -47875,14 +47917,14 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('Overview summary refresh preserves the copy and reply buttons of nested review comments', () => {
         const root = document.createElement('article');
         root.id = 'pullrequestreview-8310';
-        root.innerHTML = `<div data-testid="comment-header"><a class="author">reviewer</a></div>
+        setMarkup(root, `<div data-testid="comment-header"><a class="author">reviewer</a></div>
             <div class="markdown-body">Review summary</div>
             <div data-testid="review-thread">
                 <div id="discussion_r8311" class="ReviewThreadContainer__fixture">
                     <div data-testid="comment-header"><a class="author">reviewer</a><a href="#discussion_r8311">now</a></div>
                     <div class="markdown-body">Inline question</div>
                 </div>
-            </div>`;
+            </div>`);
         document.body.append(root);
         try {
             addQuickCommentActions(root);
@@ -47897,7 +47939,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackAssert(copy.isConnected && reply.isConnected, 'a whole-thread scan also preserves both buttons');
             refreshQuickCommentActionsInRoot(root);
             ackAssert(copy.isConnected && reply.isConnected, 'post-edit retries only force the edited summary to rebuild');
-            inline.insertAdjacentHTML('beforeend', '<form class="js-comment-update"><textarea>Editing</textarea></form>');
+            inline.append(htmlFragment('<form class="js-comment-update"><textarea>Editing</textarea></form>'));
             addQuickCommentActions(root);
             ackEq(root.querySelector(':scope > *').dataset.ackQuickProcessed, 'v', 'editing a reply does not put the summary in edit mode');
         }
@@ -47908,14 +47950,14 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('review comment actions recover when React replaces just the contents of a header', () => {
         const root = document.createElement('div');
         root.className = 'ReviewThreadContainer__fixture';
-        root.innerHTML = '<div data-testid="comment-header"><a class="author">reviewer</a></div>' +
-            '<div class="markdown-body">Question</div>';
+        setMarkup(root, '<div data-testid="comment-header"><a class="author">reviewer</a></div>' +
+            '<div class="markdown-body">Question</div>');
         document.body.append(root);
         try {
             addQuickCommentActions(root);
             const header = root.firstElementChild;
             ackAssert(header.querySelector('.ack-copy-comment-btn'), 'initial scan adds context copy');
-            header.innerHTML = '<div><a class="author">reviewer</a></div>';
+            setMarkup(header, '<div><a class="author">reviewer</a></div>');
             const added = header.firstElementChild;
             runRootInjectorsForNames(added, ['quickActions']);
             ackAssert(header.querySelector('.ack-copy-comment-btn'), 'restores copy from the added subtree');
@@ -47929,7 +47971,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('review actions bind each React reply to its own body without a CSS thread class', () => {
         const root = document.createElement('div');
-        root.innerHTML = `<div data-testid="review-thread" class="ReviewThreadContainer__wrapper">
+        setMarkup(root, `<div data-testid="review-thread" class="ReviewThreadContainer__wrapper">
             <div id="discussion_r8312">
                 <div class="activityHeader__fixture"><a class="author">alice</a><a href="#discussion_r8312">now</a></div>
                 <div class="markdown-body">First question</div>
@@ -47938,7 +47980,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 <div data-testid="comment-header"><a class="author">bob</a><a href="#discussion_r8313">now</a></div>
                 <div class="markdown-body">Second question</div>
             </div>
-        </div>`;
+        </div>`);
         document.body.append(root);
         const original = { copyCommentContext, suggestDraftReplyForComment };
         try {
@@ -47978,14 +48020,14 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('classic lazy discovery keeps the PR body and inline comments with no menu', () => {
         const root = document.createElement('div');
-        root.innerHTML = `<div id="pullrequest-8314" class="timeline-comment">
+        setMarkup(root, `<div id="pullrequest-8314" class="timeline-comment">
             <div class="timeline-comment-header"><a id="issue-8314-permalink" href="#issue-8314">now</a></div>
             <div class="markdown-body">Description</div><form id="issue-8314-edit-form"></form>
         </div>
         <div id="discussion_r8315" class="timeline-comment-group comment review-comment">
             <div data-morpheus-enabled="false"><a class="author">viewer2</a><a href="#discussion_r8315">now</a></div>
             <div class="comment-body">Review question</div>
-        </div>`;
+        </div>`);
         document.body.append(root);
         try {
             for (const entry of leafLazyCommentContainers(root))
@@ -48002,7 +48044,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const root = document.createElement('div');
         root.id = 'acktest-qactions-pending-copy-scope';
         Object.assign(root.style, { position: 'absolute', left: '-10000px', top: '0', width: '400px' });
-        root.innerHTML = `
+        setMarkup(root, `
             <div class="js-line-comments">
                 <div id="acktest-published-parent" class="timeline-comment current-user">
                     <div class="timeline-comment-header"><a class="author">me</a></div>
@@ -48016,7 +48058,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     <div class="comment-body markdown-body">Pending reply</div>
                 </div>
             </div>
-        `;
+        `);
         document.body.appendChild(root);
         try {
             addQuickCommentActions(root);
@@ -48348,14 +48390,14 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('PR-body explain button sends the PR overview prompt for React absolute permalinks', async () => {
         const root = document.createElement('div');
         Object.assign(root.style, { position: 'absolute', left: '-10000px', top: '0', width: '400px' });
-        root.innerHTML = `
+        setMarkup(root, `
             <div data-testid="issue-body">
                 <div><button type="button" aria-haspopup="true" aria-label="Issue body actions"></button></div>
                 <a data-testid="issue-body-header-author" href="https://github.com/pr_author">pr_author</a>
                 <a data-testid="issue-body-header-link" href="https://github.com/owner/repo/pull/123#issue-444">opened</a>
                 <div class="markdown-body">Original PR description.</div>
             </div>
-        `;
+        `);
         document.body.appendChild(root);
         const orig = { isProviderAvailable, parsePR, fetchPRContext, callLLM, getCurrentGitHubLogin };
         let system = '';
@@ -48430,7 +48472,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('post-edit refresh follows a replaced comment and leaves siblings alone', () => {
         const host = document.createElement('div');
         host.style.display = 'none';
-        host.innerHTML = `
+        setMarkup(host, `
             <div id="issuecomment-901" class="timeline-comment">
                 <div class="timeline-comment-header" data-ack-quick-processed="v">
                     <span class="ack-quick-actions"></span>
@@ -48440,15 +48482,15 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 <div class="timeline-comment-header" data-ack-quick-processed="v">
                     <span class="ack-quick-actions"></span>
                 </div>
-            </div>`;
+            </div>`);
         document.body.appendChild(host);
         try {
             const original = host.querySelector('#issuecomment-901');
             const locator = postEditRefreshLocator(original);
-            original.outerHTML = `
+            original.replaceWith(htmlFragment(`
                 <div id="issuecomment-901" class="timeline-comment">
                     <div class="timeline-comment-header" data-ack-quick-processed="v"></div>
-                </div>`;
+                </div>`));
             const replacement = host.querySelector('#issuecomment-901');
             ackEq(resolvePostEditRefreshRoot(locator, original), replacement, 'finds the live replacement by comment id');
             const sibling = host.querySelector('#issuecomment-902');
@@ -48605,10 +48647,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     ackTest('unsubmitted edit previews cannot create ACKs or enter reply history', () => {
         const host = document.createElement('article');
         host.id = 'issuecomment-900029';
-        host.innerHTML = `<div data-testid="comment-header"><a class="author">preview-fixture</a>
+        setMarkup(host, `<div data-testid="comment-header"><a class="author">preview-fixture</a>
             <a href="#issuecomment-900029">Posted</a></div>
             <div data-testid="markdown-editor"><div class="markdown-body">ACK aaaaaaa</div></div>
-            <div class="markdown-body">Still checking</div>`;
+            <div class="markdown-body">Still checking</div>`);
         document.body.append(host);
         try {
             const preview = host.querySelector('.markdown-body');
@@ -48639,10 +48681,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const original = { parsePR, parseAcksFromPage, parseAcksFromAPI, fetchRepoMembers, fetchPRFileCategories,
             parseForcePushesFromPage, fetchReviewCommentCommits, getImmediatePRHeadSHA, ackSetTimeout };
         const host = document.createElement('div');
-        host.innerHTML = `<div><div><button title="Toggle ACK panel"></button></div><div id="${ACK_PANEL_ID}"></div></div>` +
+        setMarkup(host, `<div><div><button title="Toggle ACK panel"></button></div><div id="${ACK_PANEL_ID}"></div></div>` +
             '<article id="issuecomment-900019"><div data-testid="comment-header"><a class="author">ack-fixture</a>' +
             '<a id="issuecomment-900019-permalink" href="#issuecomment-900019">Posted</a></div>' +
-            '<div class="markdown-body"><p>ACK <code>aaaaaaa</code></p></div></article>';
+            '<div class="markdown-body"><p>ACK <code>aaaaaaa</code></p></div></article>');
         document.body.appendChild(host);
         const wrapper = host.querySelector(':scope > *');
         const toolbar = wrapper.querySelector(':scope > *');
@@ -48713,8 +48755,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const oldParsePR = parsePR;
         const oldProofread = runReadOnlyCommitMessagesProofread;
         const mount = document.createElement('div');
-        mount.innerHTML = '<div class="commit-desc"><h1 class="commit-title">' +
-            '<span id="classic-commit-subject">Fix the bound</span></h1></div>';
+        setMarkup(mount, '<div class="commit-desc"><h1 class="commit-title">' +
+            '<span id="classic-commit-subject">Fix the bound</span></h1></div>');
         document.body.appendChild(mount);
         let proofreadTarget = null;
         let bubbled = false;
@@ -48771,13 +48813,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('getHiddenCount counts singular hidden items and conversations', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <form class="ajax-pagination-form">
                 <span>1 hidden item</span>
                 <button class="ajax-pagination-btn">Load more...</button>
             </form>
             <button class="ajax-pagination-btn">1 hidden conversation</button>
-        `;
+        `);
         const before = getHiddenCount();
         document.body.appendChild(host);
         try {
@@ -48789,7 +48831,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('conversation loaders submit each GitHub pagination form once', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <form id="ready" class="ajax-pagination-form">
                 <button id="count" class="ajax-pagination-btn">134 hidden items</button>
                 <button id="load" class="ajax-pagination-btn">Load more...</button>
@@ -48807,7 +48849,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 <button id="unknown" class="ajax-pagination-btn">4 hidden conversations</button>
             </form>
             <button id="standalone" class="ajax-pagination-btn">Load more...</button>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             const buttons = getConversationLoaderElements().paginationBtns.filter((button) => host.contains(button));
@@ -48822,13 +48864,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('getLoadableElements detects React issue timeline load-more items', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div data-testid="issue-timeline-load-more-container-load-top">
                 <h3><span data-testid="issue-timeline-load-more-count-load-top">23</span><span> remaining <span>items</span></span></h3>
                 <button aria-disabled="false" data-testid="issue-timeline-load-more-load-top" type="button">
                     <span><span><div>Load more</div></span></span>
                 </button>
-            </div>`;
+            </div>`);
         const beforeCount = getHiddenCount();
         document.body.appendChild(host);
         try {
@@ -48843,7 +48885,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('pending review reveal ignores visible comment menus and reactions', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="js-line-comments">
                 <div class="timeline-comment js-pending-review-comment">
                     <div class="timeline-comment-header">
@@ -48860,7 +48902,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     <div class="markdown-body">Pending draft</div>
                 </div>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             ackEq(getPendingReviewRevealTargets(host).length, 0, 'does not target visible menus or reaction popovers');
@@ -48871,7 +48913,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('pending review reveal opens only ancestor collapsed review wrappers', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="js-line-comments">
                 <details class="js-resolvable-timeline-thread-container">
                     <summary id="safe-pending-summary">Collapsed pending thread</summary>
@@ -48881,7 +48923,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     </div>
                 </details>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             const targets = getPendingReviewRevealTargets(host);
@@ -48894,20 +48936,20 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('current-user comment discovery excludes the PR description', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div data-testid="issue-body">
                 <div class="timeline-comment current-user"><a class="author">me</a></div>
             </div>
             <div id="mine" class="timeline-comment"><a class="author">me</a></div>
             <div id="mine-class" class="review-comment current-user"><a class="author">someone</a></div>
             <div class="timeline-comment"><a class="author">someone</a></div>
-        `;
+        `);
         const mine = getCurrentUserCommentContainers(host, 'me');
         ackDeepEq(mine.map((comment) => comment.id), ['mine', 'mine-class'], 'keeps authored/current-user comments without treating the PR body as a comment');
     });
     ackTest('review thread controls find every thread containing one of my comments', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <details id="classic-mine" data-resolved="true">
                 <summary>Resolved</summary>
                 <div class="timeline-comment"><a class="author">someone</a></div>
@@ -48943,7 +48985,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     </details>
                 </div>
             </div>
-        `;
+        `);
         const mine = getReviewThreadToggleItems({
             root: host,
             mineOnly: true,
@@ -48956,7 +48998,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('reveal mine classifies lazy GitHub threads without opening unrelated ones', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <review-thread-collapsible
                 id="known-other"
                 class="review-thread-component js-comment-container js-resolvable-timeline-thread-container"
@@ -48977,7 +49019,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 <button data-target="review-thread-collapsible.button" aria-expanded="false"></button>
                 <div data-target="review-thread-collapsible.body" hidden><include-fragment></include-fragment></div>
             </review-thread-collapsible>
-        `;
+        `);
         const state = getRevealMineState(host, 'me', { commentAuthors: { 200: 'someone' } });
         ackEq(state.targets.length, 0, 'does not treat a known other-user thread as mine');
         ackDeepEq(state.unknownTargets.map((item) => item.scope.id), ['unknown'], 'falls back only for a lazy thread whose author is not cached');
@@ -48985,7 +49027,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('review thread controls open and close classic and modern threads', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <details id="classic" data-resolved="true">
                 <summary>Resolved</summary>
                 <div class="timeline-comment"><a class="author">me</a></div>
@@ -48995,7 +49037,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 <div data-target="review-thread-collapsible.body" hidden></div>
                 <div class="ActivityThread"><a class="author">me</a></div>
             </div>
-        `;
+        `);
         const modernButton = host.querySelector('#modern button');
         const modernBody = host.querySelector('[data-target="review-thread-collapsible.body"]');
         modernButton.addEventListener('click', () => {
@@ -49018,7 +49060,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('reveal mine opens minimized current-user comments only', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div id="mine" class="minimized-comment">
                 <div class="timeline-comment-header"></div>
                 <div class="timeline-comment"><a class="author">me</a></div>
@@ -49027,7 +49069,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 <div class="timeline-comment-header"></div>
                 <div class="timeline-comment"><a class="author">someone</a></div>
             </div>
-        `;
+        `);
         const targets = getMineRevealTargets(host, 'me');
         ackEq(targets.length, 1, 'finds only my minimized comment');
         ackEq(targets[0].scope.id, 'mine', 'targets the matching minimized wrapper');
@@ -49529,7 +49571,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const host = document.createElement('div');
             host.style.position = 'absolute';
             host.style.left = '-99999px';
-            host.innerHTML = `
+            setMarkup(host, `
                 <span class="PullRequestHeaderSummary-module__summaryContainer__dA7dP">
                     <a href="/bitcoin/bitcoin/tree/master">bitcoin:master</a>
                     <div>
@@ -49539,7 +49581,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                         <span id="ack-copy-tip">Copy head branch name to clipboard</span>
                     </div>
                 </span>
-            `;
+            `);
             document.body.appendChild(host);
             try {
                 ackEq(normalizePRHeaderHeadBranch(host), true, 'normalizes PR header branch summary');
@@ -49716,8 +49758,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('Explain can resolve a split Files header without borrowing the next comment', () => {
         const root = document.createElement('div');
-        root.innerHTML = '<div class="review-thread-component"><div class="review-comment-header"></div>' +
-            '<div class="markdown-body">Separate body</div></div>';
+        setMarkup(root, '<div class="review-thread-component"><div class="review-comment-header"></div>' +
+            '<div class="markdown-body">Separate body</div></div>');
         const header = root.querySelector('.review-comment-header');
         const body = root.querySelector('.markdown-body');
         ackEq(explanationBody(header), body);
@@ -49731,7 +49773,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const original = { fetchPRContext, callLLM };
         const host = document.createElement('div');
         host.className = 'js-discussion';
-        host.innerHTML = `<article id="issuecomment-9043"><div class="markdown-body">Unrelated conversation</div></article>
+        setMarkup(host, `<article id="issuecomment-9043"><div class="markdown-body">Unrelated conversation</div></article>
             <article id="pullrequestreview-9044"><button type="button">💡</button>
                 <div data-testid="review-thread">
                     <table class="diff-table"><tr><td data-line-number="7"></td>
@@ -49739,7 +49781,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     <div id="discussion_r9045">
                     <div class="markdown-body">Nested reply</div><div class="ack-explain-panel"></div>
                 </div></div>
-            </article>`;
+            </article>`);
         document.body.append(host);
         const review = host.querySelector(':scope > :last-child');
         const button = review.querySelector('button');
@@ -49929,21 +49971,26 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('local repo compare rewrite reads generic GitHub repository metadata', () => {
         const host = document.createElement('div');
-        host.innerHTML = [
+        setMarkup(host, [
             '<meta name="octolytics-dimension-repository_nwo" content="octo/demo">',
             '<meta name="octolytics-dimension-repository_default_branch" content="trunk">',
-        ].join('');
+        ].join(''));
         ackDeepEq(currentGitHubRepo(host, '/fallback/repo'), { owner: 'octo', repo: 'demo', repoKey: 'octo/demo' });
         ackEq(currentGitHubRepoBaseBranch(host), 'trunk');
     });
+    // Chrome checks even type="application/json" when a script joins the DOM.
+    // Keep the fixture element empty and mock only the text read by the parser.
+    function fixtureEmbeddedData(text) {
+        const script = document.createElement('script');
+        script.type = 'application/json';
+        script.dataset.target = 'react-app.embeddedData';
+        Object.defineProperty(script, 'textContent', { get: typeof text === 'function' ? text : () => text });
+        return script;
+    }
     ackTest('local repo compare rewrite reads embedded GitHub repository metadata', () => {
         const host = document.createElement('div');
-        host.innerHTML = [
-            '<script type="application/json" data-target="react-app.embeddedData">',
-            '{"payload":{"repository":{"ownerLogin":"octo","name":"demo","defaultBranch":"develop"}}}',
-            '</script>',
-            '<a href="/octo/demo/compare/topic/remove-foo?expand=1" class="btn btn-primary">Compare & pull request</a>',
-        ].join('');
+        setMarkup(host, '<a href="/octo/demo/compare/topic/remove-foo?expand=1" class="btn btn-primary">Compare & pull request</a>');
+        host.prepend(fixtureEmbeddedData('{"payload":{"repository":{"ownerLogin":"octo","name":"demo","defaultBranch":"develop"}}}'));
         ackDeepEq(currentGitHubRepo(host, '/octo/demo/pulls'), { owner: 'octo', repo: 'demo', repoKey: 'octo/demo' });
         ackEq(currentGitHubRepoBaseBranch(host, '/octo/demo/pulls'), 'develop');
         ackEq(rewriteLocalRepoCompareLinks(host, { path: '/octo/demo/pulls' }), 1);
@@ -50026,7 +50073,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('Jev PR list rendering preserves titles and does not mutate unchanged rows', () => {
         const host = document.createElement('div');
-        host.innerHTML = '<div class="js-issue-row"><a id="issue_1_link" href="/bitcoin/bitcoin/pull/1">coins: cleanup</a></div>';
+        setMarkup(host, '<div class="js-issue-row"><a id="issue_1_link" href="/bitcoin/bitcoin/pull/1">coins: cleanup</a></div>');
         const entry = findPullRequestListEntries(host, { owner: 'bitcoin', repo: 'bitcoin', repoKey: 'bitcoin/bitcoin' })[0];
         const record = { viewer: 'viewer', at: Date.now(), data: { author: { login: 'viewer' }, title: 'coins: cleanup' }, result: { model: 'jev-latest', answers: { classification: { type: 'choice', choice: 'essence_refactor', probability: .9 } } } };
         renderJevPullList(entry, record);
@@ -50055,9 +50102,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 fullScans++;
             return queryAll(selector);
         };
-        host.innerHTML = rows.map((n) => `<div class="js-issue-row"><a id="issue_${n}_link" href="/bitcoin/bitcoin/pull/${n}">coins cleanup</a></div>`).join('');
+        setMarkup(host, rows.map((n) => `<div class="js-issue-row"><a id="issue_${n}_link" href="/bitcoin/bitcoin/pull/${n}">coins cleanup</a></div>`).join(''));
         const unrelated = document.createElement('div');
-        unrelated.innerHTML = Array.from({ length: 6 }, (_, index) => `<div class="js-issue-row"><a id="issue_${982000 + index}_link" href="/bitcoin/bitcoin/pull/${982000 + index}">Unrelated page row</a></div>`).join('');
+        setMarkup(unrelated, Array.from({ length: 6 }, (_, index) => `<div class="js-issue-row"><a id="issue_${982000 + index}_link" href="/bitcoin/bitcoin/pull/${982000 + index}">Unrelated page row</a></div>`).join(''));
         document.body.append(host, unrelated);
         let fetches = 0;
         let calls = 0;
@@ -50109,10 +50156,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             enhancePullRequestListPage(inner, options);
             ackEq(host.querySelectorAll('.ack-jev-pr-list-badges').length, rows.length, 'title subtree restores its badges');
             ackEq(fullScans, 1, 'partial mutations stay local to their own rows');
-            const metadata = document.createElement('script');
-            metadata.type = 'application/json';
-            metadata.dataset.target = 'react-app.embeddedData';
-            metadata.textContent = '{}';
+            const metadata = fixtureEmbeddedData('{}');
             host.append(metadata);
             enhancePullRequestListPage(metadata, options);
             ackEq(fullScans, 2, 'a replaced metadata script prompts a single list refresh');
@@ -50148,14 +50192,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             login: getCurrentGitHubLogin, evaluate: jevEvaluate, read: jevReadCache };
         const host = document.createElement('div');
         const rows = [981235, 981236, 981237, 981238];
-        host.innerHTML = rows.map((n) => `<li role="listitem"><a data-testid="listitem-title-link" href="/bitcoin/bitcoin/pull/${n}">original title</a></li>`).join('');
-        const metadata = document.createElement('script');
-        metadata.type = 'application/json';
-        metadata.dataset.target = 'react-app.embeddedData';
+        setMarkup(host, rows.map((n) => `<li role="listitem"><a data-testid="listitem-title-link" href="/bitcoin/bitcoin/pull/${n}">original title</a></li>`).join(''));
         const revision = (headSha) => JSON.stringify({ payload: { repoPullsDashboardContentRoute: { results: [
                         { number: rows[3], repoNameWithOwner: 'bitcoin/bitcoin', headSha, updatedAt: '2026-09-01T12:00:00Z' },
                     ] } } });
-        metadata.textContent = revision('a'.repeat(40));
+        let head = 'a'.repeat(40);
+        const metadata = fixtureEmbeddedData(() => revision(head));
         host.appendChild(metadata);
         document.body.appendChild(host);
         let release;
@@ -50173,7 +50215,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             links[0].textContent = 'edited title';
             links[1].parentElement.remove();
             links[2].href = '/bitcoin/bitcoin/pull/981239';
-            metadata.textContent = revision('b'.repeat(40));
+            head = 'b'.repeat(40);
             const repository = Object.fromEntries(rows.map((number, i) => [`p${i}`, {
                     number, title: 'original title', author: { login: 'author' }, headRefOid: 'a'.repeat(40),
                 }]));
@@ -50212,7 +50254,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             jevWriteCache, jevPageKey, jevPageScheduled, jevPagePostAttempts };
         const host = document.createElement('div');
         const rows = [981240, 981241];
-        host.innerHTML = rows.map((n) => `<li><a data-testid="listitem-title-link" href="/octo/demo/pull/${n}">PR ${n}</a></li>`).join('');
+        setMarkup(host, rows.map((n) => `<li><a data-testid="listitem-title-link" href="/octo/demo/pull/${n}">PR ${n}</a></li>`).join(''));
         document.body.appendChild(host);
         const first = host.firstElementChild;
         const options = { path: '/octo/demo/pulls', scanRoot: host, testRun: true };
@@ -50384,8 +50426,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('recent pushes sit below the native fragment, above filters, and recognize delayed compare links', () => {
         const root = document.createElement('main');
-        root.innerHTML = '<include-fragment src="/me/app/show_partial?partial=tree%2Frecently_touched_branches_list"></include-fragment>' +
-            '<div class="controls"><div role="search"><input id="js-issues-search"></div><a href="/me/app/compare">New pull request</a></div>';
+        setMarkup(root, '<include-fragment src="/me/app/show_partial?partial=tree%2Frecently_touched_branches_list"></include-fragment>' +
+            '<div class="controls"><div role="search"><input id="js-issues-search"></div><a href="/me/app/compare">New pull request</a></div>');
         const host = document.createElement('div');
         host.className = 'ack-recent-pushes';
         placeRecentPushes(host, root);
@@ -50412,7 +50454,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('pull request list injects Mine button beside Author filter', () => {
         const host = document.createElement('div');
-        host.innerHTML = '<div class="table-list-header"><details><summary>Author</summary></details></div>';
+        setMarkup(host, '<div class="table-list-header"><details><summary>Author</summary></details></div>');
         document.body.appendChild(host);
         const metaUserExisting = document.querySelector('meta[name="user-login"]');
         const metaActorExisting = document.querySelector('meta[name="octolytics-actor-login"]');
@@ -50460,7 +50502,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('pull request list finds each PR once and renders additions and deletions', () => {
         const host = document.createElement('div');
-        host.innerHTML = [
+        setMarkup(host, [
             '<div id="issue_12" class="Box-row js-issue-row">',
             '<a data-hovercard-type="pull_request" href="/octo/demo/pull/12">First PR</a>',
             '<a class="IssueLabel">bug</a>',
@@ -50473,7 +50515,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             '<div class="Box-row js-issue-row">',
             '<a data-hovercard-type="pull_request" href="/other/repo/pull/99">Other repo</a>',
             '</div>',
-        ].join('');
+        ].join(''));
         document.body.appendChild(host);
         try {
             const repo = { owner: 'octo', repo: 'demo', repoKey: 'octo/demo' };
@@ -50505,18 +50547,16 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('pull request list supports current React rows and revision-bound size keys', () => {
         const host = document.createElement('div');
-        host.innerHTML = [
-            '<script type="application/json" data-target="react-app.embeddedData">',
-            '{"payload":{"repoPullsDashboardContentRoute":{"results":[',
-            '{"number":14,"repoNameWithOwner":"octo/demo","headSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",',
-            '"updatedAt":"2026-09-25T20:30:28Z"}]}}}',
-            '</script>',
+        setMarkup(host, [
             '<ul data-listview-component="items-list"><li class="PullsListItem-module__listItem__abc">',
             '<div data-listview-item-title-container="true"><h3>',
             '<a data-testid="listitem-title-link" href="/octo/demo/pull/14">Current PR</a>',
             '</h3><span class="Title-module__trailingBadgesSpacer__abc"></span></div>',
             '</li></ul>',
-        ].join('');
+        ].join(''));
+        host.prepend(fixtureEmbeddedData(JSON.stringify({ payload: { repoPullsDashboardContentRoute: { results: [
+                        { number: 14, repoNameWithOwner: 'octo/demo', headSha: 'a'.repeat(40), updatedAt: '2026-09-25T20:30:28Z' },
+                    ] } } })));
         document.body.appendChild(host);
         try {
             const entries = findPullRequestListEntries(host, { owner: 'octo', repo: 'demo', repoKey: 'octo/demo' });
@@ -50540,7 +50580,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('pull request sizes fetch classic rows once and never persist them', async () => {
         const host = document.createElement('div');
-        host.innerHTML = '<div class="js-issue-row"><a data-hovercard-type="pull_request" href="/octo/demo/pull/15">Classic PR</a></div>';
+        setMarkup(host, '<div class="js-issue-row"><a data-hovercard-type="pull_request" href="/octo/demo/pull/15">Classic PR</a></div>');
         document.body.appendChild(host);
         const originalGmFetch = gmFetch;
         const fetched = [];
@@ -50565,7 +50605,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('pull request size fallback still drains after navigation aborts the page lifetime', async () => {
         const host = document.createElement('div');
-        host.innerHTML = '<div class="js-issue-row"><a data-hovercard-type="pull_request" href="/octo/demo/pull/16">Classic PR</a></div>';
+        setMarkup(host, '<div class="js-issue-row"><a data-hovercard-type="pull_request" href="/octo/demo/pull/16">Classic PR</a></div>');
         document.body.appendChild(host);
         const originalGmFetch = gmFetch;
         const fetched = [];
@@ -50634,12 +50674,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             updatedAt: fresh.updated_at,
         });
         const host = document.createElement('div');
-        host.innerHTML = [
-            '<script type="application/json" data-target="react-app.embeddedData">',
-            `{"payload":{"repoPullsDashboardContentRoute":{"results":[{"number":91,"repoNameWithOwner":"octo/demo","headSha":"${oldPr.headSha}","updatedAt":"${oldPr.updatedAt}"}]}}}`,
-            '</script>',
-            '<li><a data-testid="listitem-title-link" href="/octo/demo/pull/91">Updated PR</a></li>',
-        ].join('');
+        setMarkup(host, '<li><a data-testid="listitem-title-link" href="/octo/demo/pull/91">Updated PR</a></li>');
+        host.prepend(fixtureEmbeddedData(JSON.stringify({ payload: { repoPullsDashboardContentRoute: { results: [
+                        { number: 91, repoNameWithOwner: 'octo/demo', headSha: oldPr.headSha, updatedAt: oldPr.updatedAt },
+                    ] } } })));
         document.body.appendChild(host);
         const originalQueue = queueJevPullRequestList;
         try {
@@ -50751,9 +50789,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('local repo compare rewrite preserves the button and follows alternate toolbar mode', () => {
         let host = document.createElement('div');
-        host.innerHTML =
-            '<a href="/octo/demo/compare/detached537?expand=1" class="btn btn-primary" title="Open comparison">Compare & pull request</a>' +
-                '<a href="/octo/demo/compare/other?expand=1">Plain compare link</a>';
+        setMarkup(host, '<a href="/octo/demo/compare/detached537?expand=1" class="btn btn-primary" title="Open comparison">Compare & pull request</a>' +
+            '<a href="/octo/demo/compare/other?expand=1">Plain compare link</a>');
         document.body.appendChild(host);
         try {
             setAckAlternateMode(false);
@@ -50803,8 +50840,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('local repo compare rewrite ignores click modifiers', () => {
         const host = document.createElement('div');
-        host.innerHTML =
-            '<a href="/octo/demo/compare/detached537?expand=1" class="btn btn-primary">Compare & pull request</a>';
+        setMarkup(host, '<a href="/octo/demo/compare/detached537?expand=1" class="btn btn-primary">Compare & pull request</a>');
         document.body.appendChild(host);
         try {
             setAckAlternateMode(false);
@@ -50834,8 +50870,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('local repo compare rewrite handles secp fork banners without default-branch metadata', () => {
         const host = document.createElement('div');
-        host.innerHTML =
-            '<a href="/bitcoin-core/secp256k1/compare/master...l0rinc:topic/remove-foo?expand=1" class="btn btn-primary">Compare & pull request</a>';
+        setMarkup(host, '<a href="/bitcoin-core/secp256k1/compare/master...l0rinc:topic/remove-foo?expand=1" class="btn btn-primary">Compare & pull request</a>');
         const count = rewriteLocalRepoCompareLinks(host, {
             currentRepo: { owner: 'l0rinc', repo: 'secp256k1', repoKey: 'l0rinc/secp256k1' },
             currentUser: 'l0rinc',
@@ -50859,8 +50894,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const origGmFetch = gmFetch;
         let fetchedUrl = '';
         const host = document.createElement('div');
-        host.innerHTML =
-            '<a href="/octo/async-demo/compare/topic/remove-foo?expand=1" class="btn btn-primary">Compare & pull request</a>';
+        setMarkup(host, '<a href="/octo/async-demo/compare/topic/remove-foo?expand=1" class="btn btn-primary">Compare & pull request</a>');
         document.body.appendChild(host);
         try {
             gmFetch = async (url) => {
@@ -50995,13 +51029,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const host = document.createElement('div');
         host.className = 'js-file';
         host.dataset.path = 'src/example.cpp';
-        host.innerHTML = '<table>' + [
+        setMarkup(host, '<table>' + [
             ['1', 'stale value'],
             ['2', 'kept value'],
             ['3', 'duplicate value'],
             ['4', 'duplicate value'],
         ].map(([line, text]) => `<tr class="blob-code-addition"><td data-line-number="${line}" id="diff-xR${line}"></td>` +
-            `<td class="blob-code blob-code-addition">${text}</td></tr>`).join('') + '</table>';
+            `<td class="blob-code blob-code-addition">${text}</td></tr>`).join('') + '</table>');
         try {
             jevLineReadingEnabled = () => true;
             _compareJevFilter = { key: `${path}?pr=1`, root: null, visiblePaths: null, finalLineCounts: compareFinalDiffLineCounts(finalDiff) };
@@ -51059,7 +51093,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('compare mutation gate only accepts new file cards', () => {
         const unrelated = document.createElement('div');
-        unrelated.innerHTML = '<span>status</span>';
+        setMarkup(unrelated, '<span>status</span>');
         const file = document.createElement('div');
         file.dataset.tagsearchPath = 'src/file.cpp';
         const wrapper = document.createElement('div');
@@ -51070,8 +51104,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
     ackTest('compare file discovery supports classic and current React diff cards', () => {
         const host = document.createElement('div');
-        host.innerHTML = '<div data-tagsearch-path="src/classic.cpp"></div>' +
-            '<div data-testid="diff-file" data-path="src/react.cpp"><table aria-label="Diff for: src/react.cpp"></table></div>';
+        setMarkup(host, '<div data-tagsearch-path="src/classic.cpp"></div>' +
+            '<div data-testid="diff-file" data-path="src/react.cpp"><table aria-label="Diff for: src/react.cpp"></table></div>');
         document.body.appendChild(host);
         try {
             ackDeepEq(compareFileElements().filter((file) => host.contains(file)).map(readDiffFilePath), ['src/classic.cpp', 'src/react.cpp'], 'both GitHub generations are eligible for filtering and navigation');
@@ -51227,7 +51261,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackEq(mutationBatchMightContainForcePush([{ addedNodes: [comment], removedNodes: [] }]), false, 'comment prose alone does not trigger a toolbar refresh');
         const event = document.createElement('div');
         event.className = 'TimelineItem';
-        event.innerHTML = '<span>force-pushed commits</span><a href="/owner/repo/compare/abc...def">Compare</a>';
+        setMarkup(event, '<span>force-pushed commits</span><a href="/owner/repo/compare/abc...def">Compare</a>');
         ackEq(mutationBatchMightContainForcePush([{ addedNodes: [event], removedNodes: [] }]), true, 'a timeline compare event triggers the refresh check');
     });
     ackTest('buildContextBlock is exported and respects char budgets', () => {
@@ -51472,7 +51506,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     const testAvatarDataUrl = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
     ackTest('addCoAuthorAvatars recognizes classic GitHub avatar markup', () => {
         const root = document.createElement('div');
-        root.innerHTML = `<div class="commit">
+        setMarkup(root, `<div class="commit">
             <div class="commit-desc"><pre>Co-authored-by: MarcoFalke &lt;odd@example.com&gt;
 Co-authored-by: optout &lt;13562139+optout21@users.noreply.github.com&gt;
 Co-authored-by: ryanofsky &lt;ryan@ryandesktop.com&gt;
@@ -51483,7 +51517,7 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
             ${['l0rinc', 'optout21', 'sedited', 'w0xlt', 'achow101', 'pablomartin4btc']
             .map((login) => `<a href="/${login}"><img data-test-selector="commits-avatar-stack-avatar-image" alt="@${login}" src="${testAvatarDataUrl}"></a>`)
             .join('')}
-        </div>`;
+        </div>`);
         addCoAuthorAvatars(root);
         const desc = root.querySelector('.commit-desc pre');
         for (const login of ['optout21', 'sedited', 'w0xlt', 'achow101', 'pablomartin4btc']) {
@@ -51496,17 +51530,16 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
     });
     ackTest('addCoAuthorAvatars retries after GitHub hydrates the avatar stack', () => {
         const root = document.createElement('div');
-        root.innerHTML =
-            '<div class="commit"><div class="commit-desc"><pre>' +
-                'Co-authored-by: Ava Chow &lt;github@achow101.com&gt;' +
-                '</pre></div></div>';
+        setMarkup(root, '<div class="commit"><div class="commit-desc"><pre>' +
+            'Co-authored-by: Ava Chow &lt;github@achow101.com&gt;' +
+            '</pre></div></div>');
         const desc = root.querySelector('.commit-desc pre');
         addCoAuthorAvatars(root);
         ackAssert(!desc.querySelector('img'), 'renders nothing while the avatar stack is missing');
         ackEq(desc.dataset.ackCoauthorProcessed, undefined, 'stays retryable while unresolved');
         const commit = root.querySelector('.commit');
         for (const login of ['l0rinc', 'achow101']) {
-            commit.insertAdjacentHTML('beforeend', `<a href="/${login}"><img data-test-selector="commits-avatar-stack-avatar-image" alt="@${login}" src="${testAvatarDataUrl}"></a>`);
+            commit.append(htmlFragment(`<a href="/${login}"><img data-test-selector="commits-avatar-stack-avatar-image" alt="@${login}" src="${testAvatarDataUrl}"></a>`));
         }
         addCoAuthorAvatars(root);
         ackAssert(desc.querySelector('a[href="https://github.com/achow101"]'), 'resolves once the stack hydrates');
@@ -51514,10 +51547,10 @@ Co-authored-by: Pablo Martin &lt;pablomartin4btc@gmail.com&gt;</pre></div>
     });
     ackTest('addCoAuthorAvatars does not reuse a linked avatar on the next pass', () => {
         const root = document.createElement('div');
-        root.innerHTML = `<div class="commit"><div class="commit-desc"><pre>Co-authored-by: Alice &lt;alice@example.com&gt;
+        setMarkup(root, `<div class="commit"><div class="commit-desc"><pre>Co-authored-by: Alice &lt;alice@example.com&gt;
 Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             ${['l0rinc', 'bob'].map((login) => `<a href="/${login}"><img data-test-selector="commits-avatar-stack-avatar-image" alt="@${login}" src="${testAvatarDataUrl}"></a>`).join('')}
-        </div>`;
+        </div>`);
         addCoAuthorAvatars(root);
         addCoAuthorAvatars(root);
         const desc = root.querySelector('.commit-desc pre');
@@ -52641,7 +52674,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         ackAssert(fn.includes("'Fact-check'"), 'has Fact-check button');
         ackAssert(fn.includes("'Simplify'"), 'has Simplify button');
         ackAssert(fn.includes("'Proofread'"), 'has Proofread button');
-        ackAssert(fn.includes('chatBtn.innerHTML = CHAT_ICON'), 'uses icon-only Chat button');
+        ackAssert(fn.includes('setMarkup(chatBtn, CHAT_ICON)'), 'uses icon-only Chat button');
         ackAssert(fn.includes("chatBtn.setAttribute('aria-label', 'Chat')"), 'adds accessible Chat label');
         ackAssert(fn.includes('ack-diff-selection-chatbtn'), 'has Chat button (docked by output)');
     });
@@ -52889,8 +52922,8 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const previousContext = fetchPRContext;
         const previousCall = callLLM;
         const host = document.createElement('div');
-        host.innerHTML = '<div class="js-preview-body markdown-body">Unsent preview</div>' +
-            '<div class="comment-body">Is this loop bounded?<span class="ack-jev-badges">⭐</span></div>';
+        setMarkup(host, '<div class="js-preview-body markdown-body">Unsent preview</div>' +
+            '<div class="comment-body">Is this loop bounded?<span class="ack-jev-badges">⭐</span></div>');
         const btn = document.createElement('button');
         btn.textContent = '👤';
         document.body.append(host, btn);
@@ -52942,7 +52975,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
 		          <div class="js-line-comments">
 		            <div id="discussion_r1" class="timeline-comment-group review-comment">
 		              <a class="author" href="/alice">alice</a>
@@ -52952,7 +52985,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
 		              <a class="author" href="/bob">bob</a>
 		              <div class="comment-body markdown-body js-comment-body">sure, done</div>
 		            </div>
-		          </div>`;
+		          </div>`);
         document.body.appendChild(host);
         const sel = window.getSelection();
         try {
@@ -53120,11 +53153,11 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         host.style.position = 'absolute';
         host.style.left = '-99999px';
         host.style.top = '0';
-        host.innerHTML = `
+        setMarkup(host, `
 	            <form action="/x/review_comment/create">
 	                <textarea style="width:200px;height:60px"></textarea>
 	            </form>
-	        `;
+	        `);
         document.body.appendChild(host);
         const ta = host.querySelector('textarea');
         const pfx = '> [abc1234](https://github.com/o/r/pull/1/changes/abc1234) _msg_:\n\n';
@@ -53146,12 +53179,12 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         host.style.position = 'absolute';
         host.style.left = '-99999px';
         host.style.top = '0';
-        host.innerHTML = `
+        setMarkup(host, `
 		            <form action="/x/review_comment/create">
 		                <input type="hidden" name="in_reply_to" value="123">
 		                <textarea style="width:200px;height:60px"></textarea>
 		            </form>
-		        `;
+		        `);
         document.body.appendChild(host);
         const ta = host.querySelector('textarea');
         const pfx = '> [abc1234](https://github.com/o/r/pull/1/changes/abc1234) _msg_:\n\n';
@@ -53172,7 +53205,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         host.style.position = 'absolute';
         host.style.left = '-99999px';
         host.style.top = '0';
-        host.innerHTML = `<div class="review-thread-reply"><textarea style="width:200px;height:60px"></textarea></div>`;
+        setMarkup(host, `<div class="review-thread-reply"><textarea style="width:200px;height:60px"></textarea></div>`);
         document.body.appendChild(host);
         const ta = host.querySelector('textarea');
         const pfx = '> [abc1234](https://github.com/o/r/pull/1/changes/abc1234) _msg_:\n\n';
@@ -53193,7 +53226,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         host.style.position = 'absolute';
         host.style.left = '-99999px';
         host.style.top = '0';
-        host.innerHTML = `
+        setMarkup(host, `
 		            <div class="js-line-comments">
 		                <div id="discussion_r123" class="timeline-comment-group review-comment">
 		                    <a class="js-timestamp" href="#discussion_r123">now</a>
@@ -53204,7 +53237,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
 		                    <textarea style="width:200px;height:60px"></textarea>
 		                </form>
 		            </div>
-		        `;
+		        `);
         document.body.appendChild(host);
         const ta = host.querySelector('textarea');
         const pfx = '> [abc1234](https://github.com/o/r/pull/1/changes/abc1234) _msg_:\n\n';
@@ -53225,11 +53258,11 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         host.style.position = 'absolute';
         host.style.left = '-99999px';
         host.style.top = '0';
-        host.innerHTML = `
+        setMarkup(host, `
 		            <form action="/x/review_comment/create">
 		                <textarea style="width:200px;height:60px"></textarea>
 		            </form>
-		        `;
+		        `);
         document.body.appendChild(host);
         const ta = host.querySelector('textarea');
         const pfx = '> [abc1234](https://github.com/o/r/pull/1/changes/abc1234) _msg_:\n\n';
@@ -53252,11 +53285,11 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         host.style.position = 'absolute';
         host.style.left = '-99999px';
         host.style.top = '0';
-        host.innerHTML = `
+        setMarkup(host, `
 	            <form action="/x/review_comment/create">
 	                <textarea style="width:200px;height:60px"></textarea>
 	            </form>
-	        `;
+	        `);
         document.body.appendChild(host);
         const ta = host.querySelector('textarea');
         const pfx = '> [abc1234](https://github.com/o/r/pull/1/changes/abc1234) _msg_:\n\n';
@@ -53278,11 +53311,11 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         host.style.position = 'absolute';
         host.style.left = '-99999px';
         host.style.top = '0';
-        host.innerHTML = `
+        setMarkup(host, `
 		            <form action="/x/review_comment/create">
 		                <textarea style="width:200px;height:60px"></textarea>
 		            </form>
-		        `;
+		        `);
         document.body.appendChild(host);
         const ta = host.querySelector('textarea');
         const pfx = '> [abc1234](https://github.com/o/r/pull/1/changes/abc1234) _msg_:\n\n';
@@ -53305,7 +53338,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         host.style.position = 'absolute';
         host.style.left = '-99999px';
         host.style.top = '0';
-        host.innerHTML = `<div class="js-line-comments"><textarea style="width:200px;height:60px"></textarea></div>`;
+        setMarkup(host, `<div class="js-line-comments"><textarea style="width:200px;height:60px"></textarea></div>`);
         document.body.appendChild(host);
         const ta = host.querySelector('textarea');
         const pfx = '> [abc1234](https://github.com/o/r/pull/1/changes/abc1234) _msg_:\n\n';
@@ -53328,7 +53361,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         host.style.position = 'absolute';
         host.style.left = '-99999px';
         host.style.top = '0';
-        host.innerHTML = `<div data-inline-markers="true"><textarea style="width:200px;height:60px"></textarea></div>`;
+        setMarkup(host, `<div data-inline-markers="true"><textarea style="width:200px;height:60px"></textarea></div>`);
         document.body.appendChild(host);
         const ta = host.querySelector('textarea');
         const pfx = '> [abc1234](https://github.com/o/r/pull/1/changes/abc1234) _msg_:\n\n';
@@ -53923,10 +53956,10 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('gatherPageIndex caches comment positions per discussion', () => {
         const thread = document.createElement('div');
-        thread.innerHTML = `
+        setMarkup(thread, `
             <div class="timeline-comment" id="first"></div>
             <div class="timeline-comment" id="second"></div>
-        `;
+        `);
         const cache = new Map();
         const first = getPageIndexThreadInfo(thread, cache);
         const second = getPageIndexThreadInfo(thread, cache);
@@ -53939,14 +53972,14 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('gatherPageIndex indexes code in nested diff containers once', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="file js-file">
                 <div class="file-header"><a title="src/foo.cpp" href="#diff-1">src/foo.cpp</a></div>
                 <table class="diff-table"><tbody>
                     <tr><td data-line-number="7"></td><td class="blob-code">int answer = 42;</td></tr>
                 </tbody></table>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             const code = gatherPageIndex().filter((item) => item.type === 'code' && host.contains(item.el));
@@ -54363,7 +54396,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('isPRCreationPage detects compare page with PR creation form', () => {
         const host = document.createElement('div');
-        host.innerHTML = '<input name="pull_request[title]"><textarea name="pull_request[body]"></textarea>';
+        setMarkup(host, '<input name="pull_request[title]"><textarea name="pull_request[body]"></textarea>');
         ackEq(isPRCreationPage('/bitcoin/bitcoin/compare/master...topic', host), true);
         ackEq(isPRCreationPage('/bitcoin/bitcoin/compare/master...user/topic', host), true);
         ackEq(isPRCreationPage('/bitcoin/bitcoin/compare/master...topic', document.createElement('div')), false);
@@ -54637,7 +54670,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
           <div class="timeline-comment">
             <a class="author" href="/alice">alice</a>
             <a id="discussion_r1-permalink" href="#discussion_r1"><relative-time datetime="2026-04-10T01:48:24Z"></relative-time></a>
@@ -54648,7 +54681,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             <a id="discussion_r1-copy-permalink" href="#discussion_r1"><relative-time datetime="2026-04-10T01:48:24Z"></relative-time></a>
             <div class="markdown-body"><p>Suggested change</p><p>Use setup here.</p></div>
           </div>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             const comments = gatherVisibleComments();
@@ -54662,7 +54695,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     ackTest('renderBodyMarkdown preserves GitHub suggested-change blocks as diff fences', () => {
         const body = document.createElement('div');
         body.className = 'markdown-body';
-        body.innerHTML = `
+        setMarkup(body, `
           <p>Suggested change</p>
           <div class="suggested-change">
             <table>
@@ -54672,7 +54705,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             <button data-snippet-clipboard-copy-content="bench.epochIterations(1).setup([&] {">Copy</button>
           </div>
           <p>here and elsewhere</p>
-        `;
+        `);
         const rendered = renderBodyMarkdown(body);
         ackAssert(rendered.includes('Suggested change'), 'keeps suggestion label');
         ackAssert(rendered.includes('```diff'), 'renders suggestion as diff fence');
@@ -54683,22 +54716,22 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     ackTest('renderBodyMarkdown excludes injected controls while preserving wrapped prose', () => {
         const body = document.createElement('div');
         body.className = 'markdown-body';
-        body.innerHTML = '<p><span class="ack-jev-description-priority" data-emoji="🚦"></span>' +
+        setMarkup(body, '<p><span class="ack-jev-description-priority" data-emoji="🚦"></span>' +
             '<span class="ack-jev-description-segment">Review this sentence.</span></p>' +
-            '<div class="ack-explain-panel">generated explanation</div>';
+            '<div class="ack-explain-panel">generated explanation</div>');
         ackEq(renderBodyMarkdown(body), 'Review this sentence.');
     });
     ackTest('renderBodyMarkdown preserves inline runs and nested list indentation', () => {
         const body = document.createElement('div');
-        body.innerHTML = `<ol start="10"><li><strong>Check</strong> <code>x</code>:
+        setMarkup(body, `<ol start="10"><li><strong>Check</strong> <code>x</code>:
             <ul><li><input type="checkbox" checked>See <a href="/a/b">details</a>.</li></ul></li>
-            <li><p>Next</p></li></ol>`;
+            <li><p>Next</p></li></ol>`);
         ackEq(renderBodyMarkdown(body, { preserveInlineCode: true }), '10. **Check** `x`:\n    - [x] See [details](https://github.com/a/b).\n11. Next');
     });
     ackTest('renderBodyMarkdown keeps links whose href cannot be parsed as a URL', () => {
         const body = document.createElement('div');
         body.className = 'markdown-body';
-        body.innerHTML = '<p>See <a href="https://">empty host</a> and <a href="/a/b">relative</a>.</p>';
+        setMarkup(body, '<p>See <a href="https://">empty host</a> and <a href="/a/b">relative</a>.</p>');
         ackEq(renderBodyMarkdown(body), `See [empty host](https://) and [relative](${new URL('/a/b', location.href).href}).`, 'falls back to the raw href instead of throwing');
     });
     ackTest('gatherFullPRContext fetches PR URL, title, description, commits, patch, comments', () => {
@@ -54749,7 +54782,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('getCommentLocationInfo ignores quoted files and other replies when finding the thread revision', () => {
         const host = document.createElement('div');
-        host.innerHTML = `<div class="js-resolvable-timeline-thread-container">
+        setMarkup(host, `<div class="js-resolvable-timeline-thread-container">
             <a class="text-mono Link--primary" href="/owner/repo/pull/1/files/123456789#diff-abcR42">src/a.cpp</a>
             <div class="js-line-comments">
                 <div class="review-comment">
@@ -54757,7 +54790,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     <div class="markdown-body"><a class="text-mono" href="/files/abcdef0#diff-123R11">quoted</a></div>
                 </div>
                 <div class="review-comment"><div class="markdown-body">Reply</div></div>
-            </div></div>`;
+            </div></div>`);
         const reply = host.querySelector('.js-line-comments').lastElementChild;
         const loc = getCommentLocationInfo(reply);
         ackDeepEq([loc.file, loc.line, loc.commitSha], ['src/a.cpp', '42', '12345678']);
@@ -54810,7 +54843,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <table class="diff-table">
                 <tbody>
                     <tr>
@@ -54833,7 +54866,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     </tr>
                 </tbody>
             </table>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             const commentRow = host.querySelector('tr.inline-comments');
@@ -54892,13 +54925,13 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('renderBodyMarkdown preserves blockquotes without adding inline backticks', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="markdown-body">
                 <p>Thanks.</p>
                 <blockquote><p>quoted line</p></blockquote>
                 <p>Use <code>CallOneOf</code> here.</p>
             </div>
-        `;
+        `);
         const out = renderBodyMarkdown(host.firstElementChild);
         ackAssert(out.includes('> quoted line'), 'preserves blockquote marker');
         ackAssert(out.includes('Use CallOneOf here.'), 'preserves inline code text without adding markdown backticks');
@@ -54906,11 +54939,11 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('renderBodyMarkdown preserves GitHub snippet clipboard blocks without spacer lines', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="markdown-body">
                 <div data-snippet-clipboard-copy-content="    it->Seek(seek_key.value_or(uint16_t{0}));\n(IsEmpty already covers SeekToFirst)"></div>
             </div>
-        `;
+        `);
         const out = renderBodyMarkdown(host.firstElementChild);
         ackAssert(out.includes('        it->Seek(seek_key.value_or(uint16_t{0}));'), 'preserves snippet body exactly');
         ackAssert(!out.includes('      \n'), 'does not inject spacer-only blank lines from snippet wrapper DOM');
@@ -54918,7 +54951,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     ackTest('getEditFormRequest prefers local edit fragment over unrelated earlier one', () => {
         const host = document.createElement('div');
         const origParsePageContext = parsePageContext;
-        host.innerHTML = `
+        setMarkup(host, `
             <div id="first" class="timeline-comment">
                 <include-fragment class="js-comment-edit-form-deferred-include-fragment"
                     src="/bitcoin/bitcoin/pull/1/review_comment/111/edit_form?textarea_id=discussion_r111-body&comment_context=discussion"></include-fragment>
@@ -54929,7 +54962,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     src="/bitcoin/bitcoin/pull/1/review_comment/222/edit_form?textarea_id=discussion_r222-body&comment_context=discussion"></include-fragment>
                 <div class="markdown-body">second</div>
             </div>
-        `;
+        `);
         try {
             parsePageContext = () => null;
             const second = host.querySelector('#second');
@@ -54946,12 +54979,12 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="timeline-comment">
                 <div class="js-comment-edit-form-deferred-include-fragment"></div>
                 <div class="markdown-body">hello</div>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         const container = host.querySelector('.timeline-comment');
         const fakeFrag = host.querySelector('.js-comment-edit-form-deferred-include-fragment');
@@ -54972,7 +55005,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         });
         try {
             setTimeout(() => {
-                container.insertAdjacentHTML('beforeend', '<form class="js-comment-update"><textarea style="width:200px;height:60px">native</textarea></form>');
+                container.append(htmlFragment('<form class="js-comment-update"><textarea style="width:200px;height:60px">native</textarea></form>'));
             }, 60);
             const ta = await tryOpenEditFormFromFragment(container, lt, 'unit test', {
                 allowGM: true,
@@ -54992,7 +55025,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="timeline-comment">
                 <div class="edit-comment-hide"><div class="markdown-body">hello</div></div>
                 <form class="js-comment-update" hidden action="/owner/repo/issues/123">
@@ -55002,7 +55035,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     </div>
                 </form>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         const container = host.querySelector('.timeline-comment');
         const form = host.querySelector('form.js-comment-update');
@@ -55052,7 +55085,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="timeline-comment">
                 <div class="edit-comment-hide"><div class="markdown-body">hello</div></div>
                 <form class="js-comment-update" hidden action="/owner/repo/issues/123">
@@ -55065,7 +55098,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     </div>
                 </form>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         const container = host.querySelector('.timeline-comment');
         const form = host.querySelector('form.js-comment-update');
@@ -55107,7 +55140,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="timeline-comment">
                 <div class="edit-comment-hide"><div class="markdown-body">hello</div></div>
                 <form class="js-comment-update" hidden action="/owner/repo/issues/123">
@@ -55117,7 +55150,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     </div>
                 </form>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         const container = host.querySelector('.timeline-comment');
         const form = host.querySelector('form.js-comment-update');
@@ -55130,7 +55163,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         GM_xmlhttpRequest = (opts) => {
             if (opts?.url === targetUrl) {
                 gmCalls++;
-                fakeFrag.insertAdjacentHTML('beforebegin', '<textarea style="width:200px;height:60px">native after failure</textarea>');
+                fakeFrag.before(htmlFragment('<textarea style="width:200px;height:60px">native after failure</textarea>'));
             }
             opts?.onload?.({ status: 404, responseText: '' });
         };
@@ -55161,7 +55194,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="timeline-comment">
                 <div class="edit-comment-hide"><div class="markdown-body">hello</div></div>
                 <form class="js-comment-update" hidden action="/owner/repo/issues/123">
@@ -55171,7 +55204,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     </div>
                 </form>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         const container = host.querySelector('.timeline-comment');
         const form = host.querySelector('form.js-comment-update');
@@ -55213,7 +55246,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="timeline-comment">
                 <div class="edit-comment-hide"><div class="markdown-body">rendered body</div></div>
                 <form class="js-comment-update" hidden action="/owner/repo/issues/123">
@@ -55226,7 +55259,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     </div>
                 </form>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         const container = host.querySelector('.timeline-comment');
         const hiddenView = host.querySelector('.edit-comment-hide');
@@ -55251,7 +55284,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = '<div class="timeline-comment"><div class="markdown-body">hello</div></div>';
+        setMarkup(host, '<div class="timeline-comment"><div class="markdown-body">hello</div></div>');
         document.body.appendChild(host);
         const container = host.querySelector('.timeline-comment');
         const lt = ensureAckLifetime('test no synthetic edit form');
@@ -55283,19 +55316,19 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('edit form discovery stops at an unrelated comment', () => {
         const host = document.createElement('div');
-        host.innerHTML = `<div class="js-discussion">
+        setMarkup(host, `<div class="js-discussion">
             <div class="timeline-comment"><span id="loaded-comment-text">Loaded text</span></div>
             <div class="timeline-comment is-comment-editing">
                 <form class="js-comment-update"><textarea>Draft</textarea><button>Update</button><button>Cancel</button></form>
             </div>
-        </div>`;
+        </div>`);
         ackEq(findEditForm(host.querySelector('#loaded-comment-text')), null, 'does not search the rest of the discussion');
         ackEq(findEditForm(host.querySelector('textarea')), host.querySelector('form'), 'still resolves the real editor');
     });
     ackTest('edit form lookup keeps a timeline comment separate from neighboring review comments', () => {
         const previousPage = parsePageContext;
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="js-discussion">
                 <div id="issuecomment-81"><div class="timeline-comment" id="ack-target-comment">
                     <include-fragment src="/octo/demo/issue_comments/81/edit_form"></include-fragment>
@@ -55303,7 +55336,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                 <div id="discussion_r82" class="review-comment">
                     <include-fragment src="/octo/demo/pull/123/review_comment/82/edit_form"></include-fragment>
                 </div>
-            </div>`;
+            </div>`);
         try {
             parsePageContext = () => ({ owner: 'octo', repo: 'demo', pr: '123' });
             const request = getEditFormRequest(host.querySelector('#ack-target-comment'));
@@ -55318,7 +55351,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="timeline-comment">
                 <div class="ReviewThreadComment-module__ReviewThreadWrapper__maToZ">
                     <fieldset>
@@ -55332,7 +55365,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     </fieldset>
                 </div>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         const container = host.querySelector('.timeline-comment');
         const lt = ensureAckLifetime('test react edit wait');
@@ -55350,7 +55383,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="js-line-comments">
                 <a href="/bitcoin/bitcoin/pull/34124/files/8bd49123#diff-deadbeefR760" class="text-mono Link--primary">src/txmempool.cpp</a>
                 <table class="diff-table" style="white-space: pre">
@@ -55378,7 +55411,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     <div class="markdown-body">Later reply</div>
                 </div>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             const ctx = gatherCommentContext(host.querySelector('#discussion_r2'));
@@ -55400,7 +55433,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('gatherCommentContext ignores malformed permalinks when selecting a reply', () => {
         const host = document.createElement('div');
-        host.innerHTML = `<div data-testid="review-thread">
+        setMarkup(host, `<div data-testid="review-thread">
             <article id="discussion_r1" class="review-comment">
                 <a class="timestamp" href="https://">Original timestamp</a>
                 <div class="markdown-body"><p>Original review comment</p></div>
@@ -55409,7 +55442,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                 <a class="timestamp" href="https://">Reply timestamp</a>
                 <div class="markdown-body"><p>Selected reply</p></div>
             </article>
-        </div>`;
+        </div>`);
         document.body.appendChild(host);
         try {
             const ctx = gatherCommentContext(host.querySelector('#discussion_r2'));
@@ -55426,7 +55459,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="timeline-comment-group review-comment" id="discussion_r77">
                 <h3><a class="author" href="/alice">alice</a><a id="discussion_r77-permalink" href="#discussion_r77"><relative-time datetime="2026-03-05T11:00:00Z"></relative-time></a></h3>
                 <div class="markdown-body">
@@ -55435,7 +55468,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     <p>Run <code>git diff a..b</code></p>
                 </div>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             const ctx = gatherCommentContext(host.querySelector('#discussion_r77'));
@@ -55652,8 +55685,8 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     ackTest('minisign badge shows the trusted comment, not the untrusted one', () => {
         const origApply = applyPGPBadge;
         const host = document.createElement('div');
-        host.innerHTML = '<details><summary>Signature</summary><pre>untrusted comment: signature from minisign secret key\n' +
-            'RUQabc=\ntrusted comment: timestamp:1700000000\nsig=</pre></details>';
+        setMarkup(host, '<details><summary>Signature</summary><pre>untrusted comment: signature from minisign secret key\n' +
+            'RUQabc=\ntrusted comment: timestamp:1700000000\nsig=</pre></details>');
         let badge;
         try {
             applyPGPBadge = (_, result) => { badge = result; };
@@ -55695,12 +55728,12 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('toolbar dropdown closer hides old menus before opening another', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div data-ack-toolbar-dropdown="hide" data-ack-toolbar-dropdown-id="context-copy" style="display:block"></div>
             <div data-ack-toolbar-dropdown="hide" data-ack-toolbar-dropdown-id="robot-recipe" style="display:block"></div>
             <div data-ack-toolbar-dropdown="remove" data-ack-toolbar-dropdown-id="provider"></div>
             <div id="${ACK_PANEL_ID}" data-ack-toolbar-dropdown="hide" data-ack-toolbar-dropdown-id="ack-panel" style="display:block"></div>
-        `;
+        `);
         try {
             const contextMenu = host.querySelector('[data-ack-toolbar-dropdown-id="context-copy"]');
             const robotMenu = host.querySelector('[data-ack-toolbar-dropdown-id="robot-recipe"]');
@@ -55717,7 +55750,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('toolbar dropdown manager handles click-only activation and outside clicks', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div data-outside="true"></div>
             <div data-toolbar="true">
                 <button data-ack-toolbar-dropdown-trigger="context-copy">open context</button>
@@ -55725,7 +55758,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                 <div data-ack-toolbar-dropdown="hide" data-ack-toolbar-dropdown-id="context-copy" style="display:block"></div>
             </div>
             <div id="${ACK_PANEL_ID}" data-ack-toolbar-dropdown="hide" data-ack-toolbar-dropdown-id="ack-panel" style="display:block"></div>
-        `;
+        `);
         const toolbar = host.querySelector('[data-toolbar]');
         const shaMenu = host.querySelector('[data-ack-toolbar-dropdown-id="sha-format"]');
         const contextMenu = host.querySelector('[data-ack-toolbar-dropdown-id="context-copy"]');
@@ -55753,14 +55786,14 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const previousRefresh = refreshExistingConversationEnhancements;
         const previousCloser = toolbarDropdownController;
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div data-outside="true"></div>
             <div data-wrapper="true">
                 <div data-toolbar="true">
                     <div data-ack-toolbar-dropdown="hide" data-ack-toolbar-dropdown-id="sha-format" style="display:block"></div>
                 </div>
             </div>
-        `;
+        `);
         const wrapper = host.querySelector('[data-wrapper]');
         const toolbar = host.querySelector('[data-toolbar]');
         const menu = toolbar.querySelector('[data-ack-toolbar-dropdown]');
@@ -55948,7 +55981,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('pending review DOM collection keeps discussion parents as context only', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="js-line-comments" id="discussion_r123">
                 <div class="timeline-comment">
                     <a class="author" href="/sipa">sipa</a>
@@ -55963,7 +55996,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     <div class="markdown-body"><p>Draft reply</p></div>
                 </div>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             const comments = gatherPendingReviewDomComments(host);
@@ -55978,14 +56011,14 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('pending review DOM collection finds new comment containers through accessible pending labels', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="NewReviewThread">
                 <div class="NewReviewComment">
                     <span aria-label="Pending review comment">Pending</span>
                     <div data-testid="markdown-body"><p>Draft from new React markup</p></div>
                 </div>
             </div>
-        `;
+        `);
         const diagnostics = {};
         const comments = gatherPendingReviewDomComments(host, diagnostics);
         ackEq(comments.length, 1, 'copies a pending comment without a known GitHub container class');
@@ -55995,7 +56028,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('pending review DOM collection ignores empty preview placeholders', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="NewReviewThread">
                 <div class="NewReviewComment">
                     <span aria-label="Pending review comment">Pending</span>
@@ -56006,7 +56039,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     <div data-testid="markdown-body"><p>Nothing to preview</p></div>
                 </div>
             </div>
-        `;
+        `);
         const diagnostics = {};
         const comments = gatherPendingReviewDomComments(host, diagnostics);
         ackEq(comments.length, 1, 'copies only the real pending draft');
@@ -56015,33 +56048,33 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('pending review DOM collection does not assign a thread-level marker to a parent comment', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="NewReviewThread">
                 <span aria-label="Pending review">Pending</span>
                 <div class="NewReviewComment"><div data-testid="markdown-body">Published parent</div></div>
                 <div class="NewReviewComment"><div data-testid="markdown-body">Draft reply</div></div>
             </div>
-        `;
+        `);
         const comments = gatherPendingReviewDomComments(host);
         ackEq(comments.length, 0, 'a marker around multiple comment bodies is not treated as one pending comment');
     });
     ackTest('pending review DOM collection ignores page-level pending controls', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <button aria-label="Submit pending review">Submit review</button>
             <div id="issue-body"><div data-testid="markdown-body">PR description</div></div>
-        `;
+        `);
         const comments = gatherPendingReviewDomComments(host);
         ackEq(comments.length, 0, 'a page-level pending control does not turn the PR body into a pending comment');
     });
     ackTest('pending review DOM collection ignores pending review timeline summaries', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div id="pullrequestreview-123" class="timeline-comment">
                 <span title="Label: Pending" class="Label--warning">Pending</span>
                 <div class="markdown-body">Review summary, not a pending inline comment</div>
             </div>
-        `;
+        `);
         const comments = gatherPendingReviewDomComments(host);
         ackEq(comments.length, 0, 'does not copy a pending review summary as a pending inline comment');
     });
@@ -56103,22 +56136,21 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     ackTest('pending review detection follows changed JSON in the same script', () => {
         const host = document.createElement('react-app');
         host.setAttribute('app-name', 'pull-requests');
-        const script = document.createElement('script');
-        script.type = 'application/json';
-        script.dataset.target = 'react-app.embeddedData';
-        script.textContent = 'null';
+        let json = 'null';
+        const script = fixtureEmbeddedData(() => json);
         host.append(script);
         document.body.prepend(host);
         try {
+            ackEq(script.childNodes.length, 0, 'the fixture never puts script text in the document');
             const diagnostics = {};
             ackEq(readViewerPendingReviewFromSSR(diagnostics), null);
             ackEq(diagnostics.parsed, true, 'a literal null is valid JSON');
             const cached = {};
             readViewerPendingReviewFromSSR(cached);
             ackEq(cached.cached, true, 'caches the absence of a review');
-            script.textContent = '{"payload":{"viewerPendingReview":{"id":42}}}';
+            json = '{"payload":{"viewerPendingReview":{"id":42}}}';
             ackEq(readViewerPendingReviewFromSSR()?.id, 42, 'finds a review added to the same script');
-            script.textContent = '{invalid';
+            json = '{invalid';
             const invalid = {};
             ackEq(readViewerPendingReviewFromSSR(invalid), null, 'discards the stale review after malformed JSON');
             let parseError;
@@ -56672,12 +56704,12 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <a href="/x/y/pull/1/files/abc#diff-deadbeefcafebabe" class="text-mono Link--primary">src/validation.cpp</a>
             <form id="f" action="/x/review_comment/create">
                 <textarea id="new_inline_comment_discussion_diff-deadbeefcafebabe_123_0"></textarea>
             </form>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             const form = host.querySelector('#f');
@@ -56695,7 +56727,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             const host = document.createElement('div');
             host.style.position = 'absolute';
             host.style.left = '-99999px';
-            host.innerHTML = `
+            setMarkup(host, `
                 <form id="f" action="/x/review_comment/create">
                     <input type="hidden" name="inReplyTo" value="123">
                     <input type="hidden" name="comparisonStartOid" value="aaa">
@@ -56703,7 +56735,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     <input type="hidden" name="comparisonBaseOid" value="ccc">
                     <textarea>reply text</textarea>
                 </form>
-            `;
+            `);
             document.body.appendChild(host);
             let call;
             createReviewCommentViaPageData = async (_pr, args) => {
@@ -56741,7 +56773,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             const host = document.createElement('div');
             host.style.position = 'absolute';
             host.style.left = '-99999px';
-            host.innerHTML = `
+            setMarkup(host, `
                 <form id="reply" action="/x/review_comment/create">
                     <input type="hidden" name="in_reply_to" value="123">
                     <div class="actions"><button type="submit">Comment</button></div>
@@ -56749,7 +56781,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                 <form id="new" action="/x/review_comment/create">
                     <div class="actions"><button type="submit">Comment</button></div>
                 </form>
-            `;
+            `);
             document.body.appendChild(host);
             try {
                 addStartReviewButtons(host);
@@ -56788,12 +56820,12 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             const host = document.createElement('div');
             host.style.position = 'absolute';
             host.style.left = '-99999px';
-            host.innerHTML = `
+            setMarkup(host, `
                 <form id="reply" action="/x/review_comment/create">
                     <input type="hidden" name="inReplyTo" value="123">
                     <div class="actions"><button type="submit">Comment</button></div>
                 </form>
-            `;
+            `);
             document.body.appendChild(host);
             try {
                 addStartReviewButtons(host);
@@ -56825,7 +56857,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             const host = document.createElement('div');
             host.style.position = 'absolute';
             host.style.left = '-99999px';
-            host.innerHTML = `
+            setMarkup(host, `
                 <form id="reply">
                     <input type="hidden" name="in_reply_to" value="123">
                     <div class="actions">
@@ -56833,7 +56865,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                         <button type="submit">Comment</button>
                     </div>
                 </form>
-            `;
+            `);
             document.body.appendChild(host);
             try {
                 addStartReviewButtons(host);
@@ -56868,7 +56900,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             const host = document.createElement('div');
             host.style.position = 'absolute';
             host.style.left = '-99999px';
-            host.innerHTML = `
+            setMarkup(host, `
                 <div id="discussion_r123" class="timeline-comment">
                     <div class="timeline-comment-header">
                         <span title="Label: Pending" class="Label Label--warning">Pending</span>
@@ -56881,7 +56913,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                 <form id="new" action="/x/review_comment/create">
                     <div class="actions"><button type="submit">Comment</button></div>
                 </form>
-            `;
+            `);
             document.body.appendChild(host);
             try {
                 addStartReviewButtons(host);
@@ -56903,11 +56935,11 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <div id="pullrequestreview-1">
                 <span class="Label Label--warning">Pending</span>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             ackEq(detectPendingReview(), true, 'pending review label on started-review item is detected');
@@ -56920,12 +56952,12 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <button type="button">
               Submit review
               <span data-component="ButtonCounter">0</span>
             </button>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             ackEq(detectPendingReview(host), false, 'zero counter alone is not treated as a pending review');
@@ -56947,7 +56979,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             const host = document.createElement('div');
             host.style.position = 'absolute';
             host.style.left = '-99999px';
-            host.innerHTML = `
+            setMarkup(host, `
                 <button type="button">
                   Submit review
                   <span data-component="ButtonCounter">0</span>
@@ -56956,7 +56988,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     <input type="hidden" name="in_reply_to" value="123">
                     <div class="actions"><button type="submit">Comment</button></div>
                 </form>
-            `;
+            `);
             document.body.appendChild(host);
             try {
                 detectPendingReview = (root = document) => root === host;
@@ -56989,7 +57021,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             const host = document.createElement('div');
             host.style.position = 'absolute';
             host.style.left = '-99999px';
-            host.innerHTML = `
+            setMarkup(host, `
                 <div id="discussion_r123" class="timeline-comment">
                     <div class="timeline-comment-header">
                         <span title="Label: Pending" class="Label Label--warning">Pending</span>
@@ -57002,7 +57034,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                         <button type="submit">Comment</button>
                     </div>
                 </form>
-            `;
+            `);
             document.body.appendChild(host);
             try {
                 addStartReviewButtons(host);
@@ -57027,22 +57059,22 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             isPRPage = () => true;
             _ackPendingReviewActive = false;
             const pageMarker = document.createElement('div');
-            pageMarker.innerHTML = `
+            setMarkup(pageMarker, `
                 <div id="discussion_r999" class="timeline-comment">
                     <div class="timeline-comment-header">
                         <span title="Label: Pending" class="Label Label--warning">Pending</span>
                     </div>
                 </div>
-            `;
+            `);
             const partialRoot = document.createElement('div');
-            partialRoot.innerHTML = `
+            setMarkup(partialRoot, `
                 <form id="reply">
                     <input type="hidden" name="in_reply_to" value="999">
                     <div class="actions">
                         <button type="submit">Comment</button>
                     </div>
                 </form>
-            `;
+            `);
             document.body.appendChild(pageMarker);
             document.body.appendChild(partialRoot);
             try {
@@ -57071,7 +57103,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             const host = document.createElement('div');
             host.style.position = 'absolute';
             host.style.left = '-99999px';
-            host.innerHTML = `
+            setMarkup(host, `
                 <div id="discussion_r123" class="timeline-comment">
                     <div class="timeline-comment-header">
                         <span title="Label: Pending" class="Label Label--warning">Pending</span>
@@ -57084,7 +57116,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                         <button type="button">Comment</button>
                     </div>
                 </div>
-            `;
+            `);
             document.body.appendChild(host);
             try {
                 addStartReviewButtons(host);
@@ -57114,12 +57146,12 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             const host = document.createElement('div');
             host.style.position = 'absolute';
             host.style.left = '-99999px';
-            host.innerHTML = `
+            setMarkup(host, `
                 <form id="reply">
                     <input type="hidden" name="in_reply_to" value="123">
                     <div class="actions"><button type="submit">Comment</button></div>
                 </form>
-            `;
+            `);
             document.body.appendChild(host);
             try {
                 ackEq(resyncPendingReviewUi(host), false, 'returns non-pending when live document has no pending changes');
@@ -57140,14 +57172,14 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <div id="discussion_r123" class="timeline-comment">
                 <div class="timeline-comment-header">
                     <span title="Label: Pending" class="Label Label--warning">Pending</span>
                 </div>
                 <div class="comment-body">draft</div>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             ackEq(detectPendingReview(host), true, 'pending comment marker implies pending review');
@@ -57161,11 +57193,11 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <div id="pullrequestreview-1">
                 <span title="Label: Pending" class="Label Label--warning">Pending</span>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             ackEq(detectPendingReview(host), true, 'started review still counts as pending review');
@@ -57194,7 +57226,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             const host = document.createElement('div');
             host.style.position = 'absolute';
             host.style.left = '-99999px';
-            host.innerHTML = `
+            setMarkup(host, `
                 <button type="button">
                   Submit review
                   <span data-component="ButtonCounter">1</span>
@@ -57205,7 +57237,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     <div class="color-bg-subtle mt-2"><button type="submit" class="btn-primary btn">Comment</button></div>
                   </div>
                 </form>
-            `;
+            `);
             document.body.appendChild(host);
             try {
                 addSubmitReviewButtonToConversation(host);
@@ -57249,14 +57281,14 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             const host = document.createElement('div');
             host.style.position = 'absolute';
             host.style.left = '-99999px';
-            host.innerHTML = `
+            setMarkup(host, `
                 <form class="js-new-comment-form">
                   <textarea id="new_comment_field">hello</textarea>
                   <div id="partial-new-comment-form-actions">
                     <div class="color-bg-subtle mt-2"><button type="submit" class="btn-primary btn" title="original">Comment</button></div>
                   </div>
                 </form>
-            `;
+            `);
             document.body.appendChild(host);
             try {
                 addSubmitReviewButtonToConversation(host);
@@ -57286,7 +57318,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             const host = document.createElement('div');
             host.style.position = 'absolute';
             host.style.left = '-99999px';
-            host.innerHTML = `
+            setMarkup(host, `
                 <form id="new_comment_form" class="js-new-comment-form">
                   <textarea id="new_comment_field">hello</textarea>
                   <div id="partial-new-comment-form-actions">
@@ -57298,7 +57330,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     </div>
                   </div>
                 </form>
-            `;
+            `);
             document.body.appendChild(host);
             try {
                 addSubmitReviewButtonToConversation(host);
@@ -57321,12 +57353,12 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <div id="acktopus-buttons">
                 <button type="button" class="ack-submit-review-btn">Submit review</button>
             </div>
             <button type="button" data-testid="submit-review-button">Submit review</button>
-        `;
+        `);
         document.body.appendChild(host);
         let ackClicks = 0;
         let nativeClicks = 0;
@@ -57345,13 +57377,13 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <button type="button">Submit review</button>
             <div role="dialog" style="display:block;width:320px;height:200px">
                 <textarea style="display:block;width:200px;height:60px"></textarea>
                 <button type="button">Submit review</button>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             const dialog = host.querySelector('[role="dialog"]');
@@ -57365,7 +57397,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <div popover="auto" style="display:block;width:320px;height:220px">
                 <div class="prc-Dialog-Dialog">
                     <label><input type="radio" name="reviewEvent" value="comment"> Comment</label>
@@ -57373,7 +57405,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     <button type="button">Comment review</button>
                 </div>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             const dialog = host.querySelector('[popover]');
@@ -57570,11 +57602,11 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('findUserReactedButtons returns reacted buttons in cycle order', () => {
         const container = document.createElement('div');
-        container.innerHTML = `
+        setMarkup(container, `
             <button class="js-reaction-group-button" data-reaction-content="+1" aria-pressed="true" style="width:10px;height:10px"></button>
             <button class="js-reaction-group-button user-has-reacted" data-reaction-content="heart" style="width:10px;height:10px"></button>
             <button class="js-reaction-group-button" data-reaction-content="rocket" data-user-reacted="true" style="width:10px;height:10px"></button>
-        `;
+        `);
         const out = findUserReactedButtons(container).map((x) => x.content);
         ackDeepEq(out, ['+1', 'heart', 'rocket']);
     });
@@ -57582,11 +57614,11 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <details open>
               <button data-reaction-content="heart" style="width:10px;height:10px"></button>
             </details>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             const details = host.querySelector('details');
@@ -57602,11 +57634,11 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="Overlay">
               <button data-reaction-content="rocket" style="width:10px;height:10px"></button>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             const trigger = document.createElement('button');
@@ -57634,7 +57666,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('wrapSelectionInDetails preserves a selected fenced block and its language', () => {
         const root = document.createElement('div');
-        root.innerHTML = '<div class="js-previewable-comment-form"><div class="toolbar"></div><textarea></textarea></div>';
+        setMarkup(root, '<div class="js-previewable-comment-form"><div class="toolbar"></div><textarea></textarea></div>');
         const toolbar = root.querySelector('.toolbar');
         const ta = root.querySelector('textarea');
         const fence = '`'.repeat(3);
@@ -57647,7 +57679,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('wrapSelectionInDetails expands a selection inside an existing fenced block', () => {
         const root = document.createElement('div');
-        root.innerHTML = '<div class="js-previewable-comment-form"><div class="toolbar"></div><textarea></textarea></div>';
+        setMarkup(root, '<div class="js-previewable-comment-form"><div class="toolbar"></div><textarea></textarea></div>');
         const toolbar = root.querySelector('.toolbar');
         const ta = root.querySelector('textarea');
         const fence = '`'.repeat(3);
@@ -57813,7 +57845,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('proofread keeps the selected unnamed editor and stops if it disappears', async () => {
         const form = document.createElement('form');
-        form.innerHTML = '<textarea>Other draft</textarea><div><textarea>Original</textarea></div>';
+        setMarkup(form, '<textarea>Other draft</textarea><div><textarea>Original</textarea></div>');
         document.body.append(form);
         try {
             const [other, selected] = form.querySelectorAll('textarea');
@@ -57831,7 +57863,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('a retry cannot switch to another unnamed editor with an identical draft', async () => {
         const form = document.createElement('form');
-        form.innerHTML = '<textarea>draft</textarea><textarea>draft</textarea>';
+        setMarkup(form, '<textarea>draft</textarea><textarea>draft</textarea>');
         document.body.append(form);
         const [first, second] = form.querySelectorAll('textarea');
         first.addEventListener('input', () => first.remove(), { once: true });
@@ -57869,7 +57901,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = '<form id="old-form"><textarea id="ack-live-ta">old</textarea></form>';
+        setMarkup(host, '<form id="old-form"><textarea id="ack-live-ta">old</textarea></form>');
         document.body.appendChild(host);
         const oldForm = host.querySelector('form');
         const oldTa = host.querySelector('textarea');
@@ -57967,7 +57999,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('expandTooltipMarkers does not double-escape rendered markdown explanations', () => {
         const host = document.createElement('div');
-        host.innerHTML = expandTooltipMarkers(renderMarkdown('{{mapTx||keys a < b & "c"}}'));
+        setMarkup(host, expandTooltipMarkers(renderMarkdown('{{mapTx||keys a < b & "c"}}')));
         ackEq(host.querySelector('.ack-tip')?.title, 'keys a < b & "c"', 'tooltip shows the plain explanation text');
         ackEq(host.querySelector('.ack-tip')?.textContent, 'mapTx', 'term text is preserved');
     });
@@ -58749,10 +58781,10 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         event.textContent = 'force-pushed some commits';
         const comment = document.createElement('div');
         comment.className = 'timeline-comment';
-        comment.innerHTML = '<div class="markdown-body">real comment</div>';
+        setMarkup(comment, '<div class="markdown-body">real comment</div>');
         const resolved = document.createElement('details');
         resolved.setAttribute('data-resolved', 'true');
-        resolved.innerHTML = '<div class="markdown-body">resolved thread</div>';
+        setMarkup(resolved, '<div class="markdown-body">resolved thread</div>');
         ackEq(timelineFilterShouldShowItem(event, 'comments', false), false, 'comments mode hides timeline noise');
         ackEq(timelineFilterShouldShowItem(comment, 'comments', false), true, 'comments mode keeps comments');
         ackEq(timelineFilterShouldShowItem(resolved, 'comments', false), true, 'comments mode keeps resolved comments');
@@ -58763,7 +58795,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const originalUrl = location.href;
         const event = document.createElement('div');
         event.className = 'js-timeline-item';
-        event.innerHTML = '<span id="ack-pin target"></span>';
+        setMarkup(event, '<span id="ack-pin target"></span>');
         document.body.appendChild(event);
         try {
             history.replaceState(history.state, '', '#ack-pin%20target');
@@ -58823,7 +58855,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const existingParent = existingHost?.parentNode;
         const existingNext = existingHost?.nextSibling;
         const fixture = document.createElement('div');
-        fixture.innerHTML = '<details><summary>Diff settings</summary></details><button>File options</button>';
+        setMarkup(fixture, '<details><summary>Diff settings</summary></details><button>File options</button>');
         const observer = new MutationObserver(() => { });
         let host;
         try {
@@ -58869,12 +58901,12 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     ackTest('findDiffFileToggle prefers native diff toggle controls', () => {
         const file = document.createElement('div');
         file.className = 'js-file';
-        file.innerHTML = `
+        setMarkup(file, `
           <div class="file-header">
             <button class="js-details-target" aria-label="Toggle diff contents">toggle</button>
             <a href="#diff">src/file.cpp</a>
           </div>
-        `;
+        `);
         document.body.appendChild(file);
         file.querySelectorAll('*').forEach((el) => {
             el.getBoundingClientRect = () => new window.DOMRect(0, 0, 120, 20);
@@ -58919,7 +58951,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('closeOutOfViewMenus closes stale GitHub details menus only', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
           <details open class="details-overlay" id="visible-menu"><summary>Visible</summary></details>
           <details open class="details-overlay" id="offscreen-menu"><summary>Offscreen</summary></details>
           <details open class="details-overlay" id="dropdown-menu-open">
@@ -58927,7 +58959,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             <ul class="dropdown-menu" id="dropdown-popup">popup</ul>
           </details>
           <div class="ack-diff-dialog-overlay"><details open class="details-overlay" id="ack-menu"><summary>ACK</summary></details></div>
-        `;
+        `);
         document.body.appendChild(host);
         host.querySelector('#visible-menu').getBoundingClientRect = () => new window.DOMRect(10, 10, 10, 10);
         host.querySelector('#offscreen-menu').getBoundingClientRect = () => new window.DOMRect(10, -100, 10, 10);
@@ -58976,7 +59008,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
           <div data-testid="issue-body">
             <a id="issue-1-permalink" href="#issue-1">permalink</a>
             <relative-time datetime="2026-03-01T00:00:00Z"></relative-time>
@@ -58987,7 +59019,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             <relative-time datetime="2026-03-02T00:00:00Z"></relative-time>
             <div data-testid="markdown-body" class="markdown-body"><p>Issue comment text</p></div>
           </div>
-        `;
+        `);
         document.body.appendChild(host);
         const origParsePR = parsePR;
         parsePR = () => null; // simulate issue page
@@ -59006,7 +59038,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
           <div class="js-discussion">
             <div class="markdown-body"><p>Thread summary only</p></div>
             <div class="timeline-comment">
@@ -59016,7 +59048,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             </div>
             <div class="markdown-body"></div>
           </div>
-        `;
+        `);
         document.body.appendChild(host);
         const origParsePR = parsePR;
         parsePR = () => ({ owner: 'o', repo: 'r', pr: '1' });
@@ -59034,7 +59066,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const host = document.createElement('div');
         host.style.position = 'absolute';
         host.style.left = '-99999px';
-        host.innerHTML = `
+        setMarkup(host, `
           <div data-testid="issue-body">
             <a href="#issue-1">permalink</a>
             <relative-time title="Mar 1, 2026, 12:00 AM GMT"></relative-time>
@@ -59045,7 +59077,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             <relative-time title="Mar 2, 2026, 12:00 AM GMT"></relative-time>
             <div data-testid="markdown-body" class="markdown-body"><p>Issue comment text</p></div>
           </div>
-        `;
+        `);
         document.body.appendChild(host);
         const origParsePR = parsePR;
         parsePR = () => null;
@@ -59229,7 +59261,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     ackTest('addCommitBadges updates each reply when its original revision arrives', () => {
         const saved = _reviewCommitMap;
         const host = document.createElement('div');
-        host.innerHTML = `<article id="pullrequestreview-1">
+        setMarkup(host, `<article id="pullrequestreview-1">
             <div data-testid="comment-header">Summary</div>
             <div class="markdown-body"><a href="#discussion_r21">See reply</a></div>
             <article><div><button aria-label="Close review comment in a.cpp, line 3"></button>
@@ -59241,7 +59273,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                 <div id="r22" class="ReviewThreadContainer__fixture">
                 <div data-testid="comment-header"><a href="#r22">Later</a></div>
                 <div class="markdown-body">Second</div></div>
-            </turbo-frame></div></article></article>`;
+            </turbo-frame></div></article></article>`);
         try {
             _reviewCommitMap = null;
             addCommitBadges(host);
@@ -59281,13 +59313,13 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     ackTest('addCommitBadges ignores quoted links, other PRs and sibling revisions', () => {
         const saved = _reviewCommitMap;
         const host = document.createElement('div');
-        host.innerHTML = `<div class="js-line-comments">
+        setMarkup(host, `<div class="js-line-comments">
             <turbo-frame id="review-thread-or-comment-id-31">
             <div class="review-comment"><div class="review-comment-header">First</div>
             <div class="markdown-body"><a href="/commit/abcdef0">quoted</a></div></div>
             <div class="review-comment"><div class="review-comment-header"><a href="#r32">Reply</a></div>
             <div class="markdown-body"><a href="/files/abcdef0#diff-123">quoted</a></div></div>
-            </turbo-frame></div>`;
+            </turbo-frame></div>`);
         try {
             _reviewCommitMap = { prKey: 'other/repo#1', map: { 31: 'eeeeeee', 32: 'ddddddd' } };
             addCommitBadges(host);
@@ -59693,13 +59725,13 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('loadDiffs lists a Primer Load diff button once', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <button id="load-diff" type="button">
                 <span data-component="buttonContent" class="prc-Button-ButtonContent-HKbr-">
                     <span data-component="text" class="prc-Button-Label-pTQ3x">Load diff</span>
                 </span>
             </button>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             const button = host.querySelector('#load-diff');
@@ -59767,13 +59799,13 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         host.style.position = 'absolute';
         host.style.left = '-99999px';
         host.style.top = '0';
-        host.innerHTML = `
+        setMarkup(host, `
             <form class="js-comment-update">
                 <textarea style="width:200px;height:60px">Hello **world**</textarea>
                 <button type="button" class="js-comment-cancel-button">Cancel</button>
                 <button type="submit" class="js-comment-update">Update comment</button>
             </form>
-        `;
+        `);
         document.body.appendChild(host);
         const form = host.querySelector('form');
         const ta = host.querySelector('textarea');
@@ -59838,7 +59870,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         host.style.position = 'absolute';
         host.style.left = '-99999px';
         host.style.top = '0';
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="timeline-comment">
                 <form class="js-comment-update">
                     <textarea style="width:200px;height:60px">Edited text</textarea>
@@ -59846,7 +59878,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     <button type="submit" class="js-comment-update">Update comment</button>
                 </form>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         const form = host.querySelector('form');
         const ta = host.querySelector('textarea');
@@ -59885,13 +59917,13 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('trackEditForms handles PR description edit forms', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <form action="/owner/repo/issues/123">
                 <textarea name="issue[body]">Original PR body</textarea>
                 <button type="button">Cancel</button>
                 <button type="submit">Update comment</button>
             </form>
-        `;
+        `);
         const form = host.querySelector('form');
         const saveBtn = host.querySelector('button[type="submit"]');
         try {
@@ -59931,8 +59963,8 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         ackTest(`Overview ${kind} compares edits before native Save`, async () => {
             const originalDialog = showDiffDialog;
             const host = document.createElement('div');
-            host.innerHTML = wrapper;
-            host.firstElementChild.innerHTML = overviewPostEditorMarkup(kind, '**Original**');
+            setMarkup(host, wrapper);
+            setMarkup(host.firstElementChild, overviewPostEditorMarkup(kind, '**Original**'));
             document.body.appendChild(host);
             const editor = host.querySelector('fieldset');
             const ta = host.querySelector('textarea');
@@ -59984,7 +60016,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             const original = { showDiffDialog, gmFetch };
             const originalUrl = location.href;
             const host = document.createElement('div');
-            host.innerHTML = `<section aria-label="Description">${overviewPostEditorMarkup('description', '**Original**')}</section>`;
+            setMarkup(host, `<section aria-label="Description">${overviewPostEditorMarkup('description', '**Original**')}</section>`);
             const editor = host.querySelector('fieldset');
             let ta = editor.querySelector('textarea');
             const footer = editor.querySelector('[data-testid="markdown-editor-footer"]');
@@ -60027,7 +60059,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     editor.firstElementChild.appendChild(footer);
                 if (scenario === 'replaced-editor') {
                     const replacement = document.createElement('div');
-                    replacement.innerHTML = overviewPostEditorMarkup('description', ta.value);
+                    setMarkup(replacement, overviewPostEditorMarkup('description', ta.value));
                     editor.closest('[class*="commentBoxContainer__"]').replaceWith(replacement.firstElementChild);
                     ta = host.querySelector('textarea');
                     save = host.querySelector('[data-dd-action-name="pull_requests.description.save"]');
@@ -60060,15 +60092,15 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const originalDialog = showDiffDialog;
         const previousAlert = window.alert;
         const host = document.createElement('div');
-        host.innerHTML = '<section aria-label="Description"><div class="markdown-body">Original</div>' +
-            '<button type="button" aria-label="Edit description" data-dd-action-name="pull_requests.description.edit"></button></section>';
+        setMarkup(host, '<section aria-label="Description"><div class="markdown-body">Original</div>' +
+            '<button type="button" aria-label="Edit description" data-dd-action-name="pull_requests.description.edit"></button></section>');
         document.body.appendChild(host);
         let finish;
         let rerenderedSave = '';
         try {
             const section = host.firstElementChild;
             const pencil = section.querySelector('button');
-            pencil.addEventListener('click', () => { section.innerHTML = overviewPostEditorMarkup('description', 'Original'); });
+            pencil.addEventListener('click', () => { setMarkup(section, overviewPostEditorMarkup('description', 'Original')); });
             const target = findPostEditTargetInRoot(host);
             ackEq(target?.container, section, 'finds the Overview description without a comment menu');
             addQuickCommentActions(host);
@@ -60080,7 +60112,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             editor.querySelector('textarea').value = 'Draft';
             const pending = confirmEditSave(editor, findEditSaveButton(editor));
             const replacement = section.cloneNode(false);
-            replacement.innerHTML = overviewPostEditorMarkup('description', 'Original');
+            setMarkup(replacement, overviewPostEditorMarkup('description', 'Original'));
             section.replaceWith(replacement);
             replacement.querySelector('[data-dd-action-name="pull_requests.description.save"]').addEventListener('click', () => {
                 rerenderedSave = replacement.querySelector('textarea').value;
@@ -60106,13 +60138,13 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('trackEditForms ignores compare-page PR creation forms', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <form action="/owner/repo/pulls">
                 <input name="pull_request[title]" value="Draft title">
                 <textarea name="pull_request[body]">Draft PR body</textarea>
                 <button type="submit">Create pull request</button>
             </form>
-        `;
+        `);
         const form = host.querySelector('form');
         try {
             ackEq(isPRCreationForm(form, '/owner/repo/compare/master...topic/with/slash'), true, 'detects compare-page PR creation form with branch slashes');
@@ -60130,13 +60162,13 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         host.style.position = 'absolute';
         host.style.left = '-99999px';
         host.style.top = '0';
-        host.innerHTML = `
+        setMarkup(host, `
             <form class="js-comment-update" action="/owner/repo/issues/123/comments">
                 <textarea class="js-comment-field" name="comment[body]"></textarea>
                 <button type="button">Cancel</button>
                 <button type="submit">Update comment</button>
             </form>
-        `;
+        `);
         document.body.appendChild(host);
         const form = host.querySelector('form');
         const ta = host.querySelector('textarea');
@@ -60168,7 +60200,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         host.style.position = 'absolute';
         host.style.left = '-99999px';
         host.style.top = '0';
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="ActivityThread">
                 <form action="/owner/repo/pull/123/review_comment/create">
                     <div data-testid="markdown-editor">
@@ -60178,7 +60210,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     <button type="submit">Update comment</button>
                 </form>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         const form = host.querySelector('form');
         const scope = host.querySelector('.ActivityThread');
@@ -60202,13 +60234,13 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         host.style.position = 'absolute';
         host.style.left = '-99999px';
         host.style.top = '0';
-        host.innerHTML = `
+        setMarkup(host, `
             <form action="/owner/repo/pull/123/review_comment/456/update">
                 <textarea style="width:200px;height:60px">Original review comment</textarea>
                 <button type="button">Cancel</button>
                 <button type="submit">Update review comment</button>
             </form>
-        `;
+        `);
         document.body.appendChild(host);
         const form = host.querySelector('form');
         const ta = host.querySelector('textarea');
@@ -60241,18 +60273,18 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('trackEditForms keeps original value and allows save when textarea appears later', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <form class="js-comment-update">
                 <button type="button" class="js-comment-cancel-button">Cancel</button>
                 <button type="submit" class="js-comment-update">Update comment</button>
             </form>
-        `;
+        `);
         const form = host.querySelector('form');
         try {
             trackEditForms(host);
             ackEq(form._ackEditTracked, true, 'form is tracked even before textarea exists');
             ackEq(isNoOpEditSave(form), false, 'no textarea means no no-op interception');
-            form.insertAdjacentHTML('afterbegin', '<textarea>Original _markdown_</textarea>');
+            form.prepend(htmlFragment('<textarea>Original _markdown_</textarea>'));
             const ta = form.querySelector('textarea');
             trackEditForms(form);
             ackEq(form._ackEditInitialValue, 'Original _markdown_', 'captures initial textarea value once available');
@@ -60270,7 +60302,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         host.style.position = 'absolute';
         host.style.left = '-99999px';
         host.style.top = '0';
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="ActivityThread">
                 <div data-testid="markdown-editor">
                     <textarea style="width:200px;height:60px">Edited text</textarea>
@@ -60280,7 +60312,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     <button type="button">Update comment</button>
                 </div>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         const ta = host.querySelector('textarea');
         const cancelBtn = [...host.querySelectorAll('button')].find((btn) => btn.textContent === 'Cancel');
@@ -60308,7 +60340,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         host.style.position = 'absolute';
         host.style.left = '-99999px';
         host.style.top = '0';
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="ActivityThread">
                 <div data-testid="markdown-editor">
                     <textarea style="width:200px;height:60px">Original comment</textarea>
@@ -60318,7 +60350,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     <button type="button">Update comment</button>
                 </div>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         const ta = host.querySelector('textarea');
         const saveBtn = [...host.querySelectorAll('button')].find((btn) => editButtonLabel(btn) === 'Update comment');
@@ -60352,7 +60384,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         host.style.position = 'absolute';
         host.style.left = '-99999px';
         host.style.top = '0';
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="ActivityThread">
                 <div data-testid="markdown-editor">
                     <div class="MarkdownToolbar-module__toolbar__abc"></div>
@@ -60363,7 +60395,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     <button type="button">Update comment</button>
                 </div>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             trackEditForms(host);
@@ -60487,7 +60519,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     // --- EXTENDED_COMMENT_CONTAINER_SELECTOR ---
     ackTest('EXTENDED_COMMENT_CONTAINER_SELECTOR matches legacy + React comment container variants', () => {
         const root = document.createElement('div');
-        root.innerHTML = `
+        setMarkup(root, `
             <div class="timeline-comment" data-kind="timeline"></div>
             <div class="review-comment" data-kind="review"></div>
             <div class="js-comment-container" data-kind="js-container"></div>
@@ -60495,7 +60527,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             <div class="js-comment" data-kind="js-comment"></div>
             <div class="js-line-comments" data-kind="line-comments"></div>
             <div class="inline-comment-form-container" data-kind="inline-form"></div>
-        `;
+        `);
         const matched = qsa(root, EXTENDED_COMMENT_CONTAINER_SELECTOR);
         const kinds = new Set(matched.map((el) => el.getAttribute('data-kind')).filter(Boolean));
         ackEq(kinds.size, 7, `expected all selector variants to match exactly once, got: ${Array.from(kinds).join(', ')}`);
@@ -60660,8 +60692,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     ackTest('refreshThreadAfterPendingComment swaps the live thread when React replaced it during the fetch', async () => {
         const originalFetchPageText = gmFetchPageText;
         const host = document.createElement('div');
-        host.innerHTML =
-            '<div class="js-resolvable-timeline-thread-container" id="ack-refresh-thread"><form><textarea></textarea></form></div>';
+        setMarkup(host, '<div class="js-resolvable-timeline-thread-container" id="ack-refresh-thread"><form><textarea></textarea></form></div>');
         document.body.appendChild(host);
         const form = host.querySelector('form');
         try {
@@ -60705,12 +60736,12 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackTest('isInlineThreadReplyTextarea detects existing thread bodies', () => {
         const host = document.createElement('div');
-        host.innerHTML = `
+        setMarkup(host, `
             <div class="review-thread-component">
                 <div class="markdown-body">Existing review comment</div>
                 <form><textarea></textarea><button>Reply</button></form>
             </div>
-        `;
+        `);
         document.body.appendChild(host);
         try {
             const form = host.querySelector('form');
@@ -60736,9 +60767,9 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     ackTest('commit prefix click fallback recognizes comment controls only', () => {
         const file = document.createElement('div');
         file.className = 'js-file';
-        file.innerHTML = `
+        setMarkup(file, `
             <button aria-label="Add a comment"><span id="comment-trigger">+</span></button>
-            <button><span id="ordinary-trigger">Expand</span></button>`;
+            <button><span id="ordinary-trigger">Expand</span></button>`);
         document.body.appendChild(file);
         try {
             ackEq(inlineCommentClickScope(file.querySelector('#comment-trigger')), file, 'scopes an add-comment click to its diff file');
@@ -60770,10 +60801,10 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         document.body.prepend(heading);
         try {
             heading.className = 'commit-title ack-commit-heading';
-            heading.innerHTML = '<span data-component="Text"><span class="ack-jev-description-priority" data-emoji="🧹"></span>' +
+            setMarkup(heading, '<span data-component="Text"><span class="ack-jev-description-priority" data-emoji="🧹"></span>' +
                 '<span class="ack-jev-description-segment">move-only: Extract ProcessSendTxRcncl() helper</span></span>' +
                 '<span class="ack-commit-heading-actions"><button class="ack-commit-proofread">Proofread</button></span>' +
-                '<span class="ack-jev-badges"><span class="ack-jev-badge">🧹</span></span>';
+                '<span class="ack-jev-badges"><span class="ack-jev-badge">🧹</span></span>');
             const result = buildCommitPrefix('/bitcoin/bitcoin/pull/35502/changes/6bba1fc96b4aa6a80a84f1654ea4994958e57414');
             ackEq(result, '> [6bba1fc](https://github.com/bitcoin/bitcoin/pull/35502/changes/' +
                 '6bba1fc96b4aa6a80a84f1654ea4994958e57414) ' +
@@ -61097,12 +61128,12 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     ackTest('Modern GitHub UI: Overview editor, sibling diff table, LRM diff paths, and Issue titles', () => {
         // 1. Modern Overview editor root & textarea resolution via writeWrapper__ + Formatting tools
         const editorHost = document.createElement('div');
-        editorHost.innerHTML = `
+        setMarkup(editorHost, `
             <div class="MarkdownEditor-module__writeWrapper__abc123">
                 <div role="toolbar" aria-label="Formatting tools"><button type="button">B</button></div>
                 <textarea aria-label="Markdown value">hello draft</textarea>
             </div>
-        `;
+        `);
         document.body.appendChild(editorHost);
         try {
             const tb = editorHost.querySelector('[aria-label="Formatting tools"]');
@@ -61114,7 +61145,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         // 2. Modern Range Diff LRM stripping and inline marker cleaning
         const diffHost = document.createElement('div');
         diffHost.className = 'Diff-module__diff__xyz';
-        diffHost.innerHTML = `
+        setMarkup(diffHost, `
             <div class="DiffFileHeader-module__diff-file-header__xyz">
                 <a class="Link--primary" href="#diff-1">\u200esrc/validation.cpp\u200f</a>
             </div>
@@ -61126,12 +61157,12 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     </td>
                 </tr>
             </table>
-        `;
+        `);
         ackEq(readDiffFilePath(diffHost), 'src/validation.cpp', 'strips bidi LRM/RLM marks from Modern Range Diff paths');
         ackEq(readCleanCodeCellText(diffHost.querySelector('td.diff-text-cell')), 'return true;', 'strips GitHub inline marker badges from Modern Range Diff code cells');
         // 3. Modern Overview sibling diff preview table in getCommentCodeContext
         const threadHost = document.createElement('div');
-        threadHost.innerHTML = `
+        setMarkup(threadHost, `
             <div data-testid="review-thread">
                 <table class="UnifiedDiffLines-module__unifiedDiffLines__xyz">
                     <tbody>
@@ -61149,7 +61180,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                     <div class="markdown-body">Check line 42</div>
                 </div>
             </div>
-        `;
+        `);
         const commentEl = threadHost.querySelector('[class*="ReviewThreadComment"]');
         const threadRoot = threadHost.querySelector('[data-testid="review-thread"]');
         const codeCtx = getCommentCodeContext(commentEl, threadRoot, { file: 'src/a.cpp', line: '42', commitSha: '' });
@@ -61202,8 +61233,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         ackAssert(oversized.length <= 2000, `formatOversizedRecipeContext stays within maxChars (got ${oversized.length})`);
         // PGP block selection skips unrelated code tags before the signature
         const details = document.createElement('details');
-        details.innerHTML =
-            '<summary>PGP</summary><code>unrelated</code><pre>-----BEGIN PGP SIGNED MESSAGE-----\nACK\n-----BEGIN PGP SIGNATURE-----\n-----END PGP SIGNATURE-----</pre>';
+        setMarkup(details, '<summary>PGP</summary><code>unrelated</code><pre>-----BEGIN PGP SIGNED MESSAGE-----\nACK\n-----BEGIN PGP SIGNATURE-----\n-----END PGP SIGNATURE-----</pre>');
         ackAssert(pgpSignatureText(details).includes('BEGIN PGP SIGNED MESSAGE'), 'pgpSignatureText selects the PGP block even when preceded by another code element');
         // Jev PR list GraphQL schema uses valid commits(last:1) statusCheckRollup
         const { query } = jevPullListQuery([{ identity: 'bitcoin/bitcoin#123', pr: { owner: 'bitcoin', repo: 'bitcoin', pr: '123' } }]);
@@ -61221,14 +61251,13 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         // 1. renderBodyMarkdown preserves whitespace around inline code/links wrapped in Jev segments
         const mdBody = document.createElement('div');
         mdBody.className = 'markdown-body';
-        mdBody.innerHTML =
-            '<p><span class="ack-jev-description-segment"><span class="ack-jev-description-priority">🧠</span>Fix <code>foo()</code> and <a href="https://example.com">bar</a> today.</span></p>';
+        setMarkup(mdBody, '<p><span class="ack-jev-description-segment"><span class="ack-jev-description-priority">🧠</span>Fix <code>foo()</code> and <a href="https://example.com">bar</a> today.</span></p>');
         const rendered = renderBodyMarkdown(mdBody);
         ackEq(rendered, 'Fix foo() and [bar](https://example.com/) today.', 'preserves spaces inside Jev spans and drops Jev emoji');
         // 2. jevApplyDescriptionReading lifts emoji button outside anchor/code elements
         const linkBody = document.createElement('div');
         linkBody.className = 'markdown-body';
-        linkBody.innerHTML = '<p><a href="https://example.com/pr/1">Important linked sentence here.</a></p>';
+        setMarkup(linkBody, '<p><a href="https://example.com/pr/1">Important linked sentence here.</a></p>');
         document.body.appendChild(linkBody);
         const origJevConfigured = jevConfigured;
         try {
@@ -61566,7 +61595,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const allTas = document.querySelectorAll('textarea');
         const commentTas = [...allTas].filter((ta) => ta.classList.contains('js-comment-field') || ta.name === 'comment[body]');
         if (commentTas.length === 0)
-            return 'No inline comment textareas are present.';
+            return 'Open an inline comment editor on Files changed and rerun the tests. You can leave it empty.';
         ackAssert(tas.length >= commentTas.length, `COMMENT_TA_SELECTOR found ${tas.length} but manual check found ${commentTas.length} — selector may be incomplete`);
     });
     // --- Selector constant validation (cross-referenced against saved GitHub HTML snapshots) ---
