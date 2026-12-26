@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.496
+// @version      1.497
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -16985,7 +16985,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             input.rows = draft ? 5 : 3;
             saveButton.textContent = draft ? 'Save locally' : 'Save task';
             editor.hidden = false;
-            input.value = note?.text || '';
+            input.value = input.defaultValue = note?.text || '';
             input.focus();
         }
         function save() {
@@ -39156,11 +39156,16 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         }
         return false;
     }
+    // In-page visits keep an open walkthrough note recoverable. A reload does not.
+    function hasUnsavedWalkthroughNote(root = document) {
+        const note = root.querySelector('.ack-voice-ui .work-edit:not([hidden]) textarea');
+        return !!note && note.value !== note.defaultValue;
+    }
     const navWindow = pageWindow;
     navWindow.addEventListener('beforeunload', (e) => {
         if (_ackSuppressUnsavedCommentWarning)
             return;
-        if (hasUnsavedCommentText()) {
+        if (hasUnsavedCommentText() || hasUnsavedWalkthroughNote()) {
             e.preventDefault();
             e.returnValue = '';
         }
@@ -40614,6 +40619,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackAssert(!voiceHasOpenDraft(root));
             root.querySelector('.work-edit').hidden = false;
             ackAssert(voiceHasOpenDraft(root));
+            ackAssert(!hasUnsavedWalkthroughNote(root), 'an unchanged note needs no warning');
+            root.querySelector('textarea').value = 'Rewritten';
+            ackAssert(hasUnsavedWalkthroughNote(root), 'a reload would lose this text');
             setMarkup(root, '<textarea name="pull_request[body]"></textarea>');
             root.querySelector('textarea').getBoundingClientRect = () => new DOMRect(0, 0, 120, 80);
             ackAssert(voiceHasOpenDraft(root), 'a cleared PR description is still an edit');
