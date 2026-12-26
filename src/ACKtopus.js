@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.490
+// @version      1.491
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -8400,7 +8400,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         const commitRepo = currentCommitRepoContext();
         const sha = pathCommitSha();
         if (commitRepo && sha) {
-            return { kind: 'commit', owner: commitRepo.owner, repo: commitRepo.repo, id: sha.slice(0, 12) };
+            return { kind: 'commit', owner: commitRepo.owner, repo: commitRepo.repo, id: sha.slice(0, 12), sha };
         }
         return null;
     }
@@ -8413,7 +8413,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         _llmCacheEpoch++;
         const kind = identity.kind;
         const prefix = `llm_cache_${kind}_${pr.owner}_${pr.repo}_${pr.pr}_`;
-        const promptPrefixV2 = `llm_prompt_v${LLM_PROMPT_CACHE_SCHEMA}_${kind}_${pr.owner}_${pr.repo}_${pr.pr}_`;
+        const promptPrefixCurrent = `llm_prompt_v${LLM_PROMPT_CACHE_SCHEMA}_${kind}_${pr.owner}_${pr.repo}_${pr.pr}_`;
+        const promptPrefixV2 = `llm_prompt_v2_${kind}_${pr.owner}_${pr.repo}_${pr.pr}_`;
         const promptPrefix = `llm_prompt_${kind}_${pr.owner}_${pr.repo}_${pr.pr}_`;
         // Also clear legacy keys without kind prefix
         const legacyPrefix = `llm_cache_${pr.owner}_${pr.repo}_${pr.pr}_`;
@@ -8430,6 +8431,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         let count = 0;
         keys.forEach((k) => {
             if (k.startsWith(prefix) ||
+                k.startsWith(promptPrefixCurrent) ||
                 k.startsWith(promptPrefixV2) ||
                 k.startsWith(promptPrefix) ||
                 k.startsWith(legacyPrefix) ||
@@ -9634,27 +9636,41 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             '_' +
             str.length.toString(36));
     }
-    const LLM_PROMPT_CACHE_SCHEMA = 2;
+    const LLM_PROMPT_CACHE_SCHEMA = 3;
     const _llmRequests = new Map();
     let _llmCacheEpoch = 0;
-    // Every option that can change a successful response participates in the
-    // key. Timeout and streaming only affect transport, not response semantics.
+    function llmCacheScope(provider) {
+        return {
+            viewer: getCurrentGitHubLogin().toLowerCase(),
+            credentialScope: hashPrompt(String(GM_getValue(providerKeyStorageKey(provider), '') || '')),
+        };
+    }
+    // Use the same provider defaults and API version as the network request.
+    // Streaming, timeouts and logging only affect transport or presentation.
+    function modelRequest(provider, model, system, user, options) {
+        const api = PROVIDER_API[provider];
+        return {
+            provider, model,
+            endpoint: providerRequestUrl(api, model),
+            headers: api.headers(''),
+            body: api.body(model, system, user, options),
+        };
+    }
     function buildPromptCacheKey(provider, model, system, userContent, reasoningEffort = '', maxTokens = LLM_DEFAULT_MAX_TOKENS) {
+        return resolvedPromptCacheKey(modelRequest(provider, model, system, userContent, { reasoningEffort, maxTokens }));
+    }
+    function resolvedPromptCacheKey(resolved) {
         const identity = promptCachePageIdentity();
         if (!identity)
             return null;
-        const limit = Number(maxTokens) || LLM_DEFAULT_MAX_TOKENS;
+        const { provider, model } = resolved;
         const request = JSON.stringify({
             schema: LLM_PROMPT_CACHE_SCHEMA,
-            provider,
-            credentialScope: hashPrompt(String(getLLMConfig()[provider]?.key || '')),
-            model,
-            system,
-            userContent,
-            reasoningEffort: reasoningEffort || '',
-            maxTokens: limit,
+            identity,
+            ...llmCacheScope(provider),
+            resolved,
         });
-        return `llm_prompt_v${LLM_PROMPT_CACHE_SCHEMA}_${identity.kind}_${identity.owner}_${identity.repo}_${identity.id}_${provider}_${model}_${reasoningEffort || 'default'}_${limit}_${hashPrompt(request)}`;
+        return `llm_prompt_v${LLM_PROMPT_CACHE_SCHEMA}_${identity.kind}_${identity.owner}_${identity.repo}_${identity.id}_${provider}_${model}_${hashPrompt(request)}`;
     }
     function formatErrorField(value) {
         if (value === null || value === undefined || value === '')
@@ -9906,8 +9922,9 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         const model = (modelOverride || cfg?.model || '').trim();
         const cacheEnabled = llmCfg.cacheEnabled;
         const effectiveMaxTokens = maxTokens || LLM_DEFAULT_MAX_TOKENS;
+        const resolved = modelRequest(provider, model, system, userContent, { reasoningEffort, maxTokens: effectiveMaxTokens });
         const promptKey = !skipCache && cacheEnabled && cfg
-            ? buildPromptCacheKey(provider, model, system, userContent, reasoningEffort, effectiveMaxTokens)
+            ? resolvedPromptCacheKey(resolved)
             : null;
         if (promptKey) {
             const cached = GM_getValue(promptKey, null);
@@ -9929,7 +9946,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         const streaming = !!(api.streamBody || api.streamUrl) &&
             shouldStreamLLMRequest(provider, { timeoutMs, maxTokens: effectiveMaxTokens });
         const requestUrl = providerRequestUrl(api, model, { streaming });
-        const rawBody = api.body(model, system, userContent, { reasoningEffort, maxTokens: effectiveMaxTokens });
+        const rawBody = resolved.body;
         const requestBody = JSON.stringify(streaming && api.streamBody ? api.streamBody(rawBody) : rawBody);
         const requestMeta = buildLLMRequestMeta({
             provider,
@@ -10024,7 +10041,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                     console.groupEnd();
                 }
                 // An empty reply would otherwise be replayed from cache on every retry.
-                if (promptKey && responseText.trim() && cacheEpoch === _llmCacheEpoch && getLLMConfig().cacheEnabled) {
+                if (promptKey && responseText.trim() && cacheEpoch === _llmCacheEpoch && GM_getValue('llm_cache_enabled', true)) {
                     GM_setValue(promptKey, responseText);
                     recordCacheTimestamp(promptKey);
                 }
@@ -19294,7 +19311,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 thread.title = meta.title;
         }
         function findRobotThreadForRecipe(recipe, recipePromptKey, recipePromptHash) {
-            if (!recipe || (!recipePromptKey && !recipePromptHash))
+            if (!recipe || (!recipePromptKey && !recipePromptHash) || !GM_getValue('llm_cache_enabled', true))
                 return null;
             return (robotThreads.find((thread) => thread.recipe === recipe &&
                 thread.messages.some((m) => m.role === 'assistant') &&
@@ -19305,16 +19322,10 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         function buildRecipePromptMeta(recipe, recipeCfg, provider, system, userContent, reasoningEffort, modelOverride, maxTokens) {
             const model = (modelOverride || getLLMConfig()[provider]?.model || '').trim();
             const recipePromptKey = buildPromptCacheKey(provider, model, system, userContent, reasoningEffort, maxTokens) || '';
-            const recipePromptHash = hashPrompt([
-                recipe,
-                provider,
-                hashPrompt(String(getLLMConfig()[provider]?.key || '')),
-                model,
-                reasoningEffort || 'default',
-                maxTokens,
-                system,
-                userContent,
-            ].join('\0'));
+            const recipePromptHash = recipePromptKey ? '' : hashPrompt(JSON.stringify({
+                recipe, ...llmCacheScope(provider),
+                request: modelRequest(provider, model, system, userContent, { reasoningEffort, maxTokens }),
+            }));
             return {
                 recipe,
                 title: recipeCfg?.label || getRobotRecipeTitle(recipe),
@@ -34748,20 +34759,24 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         });
         return panel;
     }
-    const LLM_AGGREGATE_CACHE_SCHEMA = 2;
+    const LLM_AGGREGATE_CACHE_SCHEMA = 3;
     function llmAggregateCacheKey(prefix, pr, provider, input) {
         if (!pr || !provider || !input)
             return '';
-        const providerConfig = getLLMConfig()[provider];
-        const model = providerConfig?.model || 'default';
         const request = JSON.stringify({
             schema: LLM_AGGREGATE_CACHE_SCHEMA,
+            pr: pullRequestKey(pr),
             provider,
-            credentialScope: hashPrompt(String(providerConfig?.key || '')),
-            model,
+            ...llmCacheScope(provider),
             input,
         });
-        return `${prefix}_${pr.owner}_${pr.repo}_${pr.pr}_${provider}_${model}_v${LLM_AGGREGATE_CACHE_SCHEMA}_${hashPrompt(request)}`;
+        return `${prefix}_${pr.owner}_${pr.repo}_${pr.pr}_${provider}_v${LLM_AGGREGATE_CACHE_SCHEMA}_${hashPrompt(request)}`;
+    }
+    function commitBatchCacheInput(provider, chunks) {
+        return chunks.map(({ commits, request: { system, user, options } }) => ({
+            commits: commits.map(commit => commit.sha),
+            request: modelRequest(provider, options.modelOverride || LLM_MODELS[provider], system, user, options),
+        }));
     }
     // Exact aggregate keys complement callLLM's per-prompt cache. They include
     // every commit and contextual input used to assemble all chunk responses.
@@ -34922,18 +34937,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 }),
             });
         }
-        const cacheInput = {
-            chunks: initialChunks.map(({ request }) => ({
-                system: request.system,
-                user: request.user,
-                modelOverride: request.options.modelOverride,
-                reasoningEffort: request.options.reasoningEffort,
-                maxTokens: request.options.maxTokens || LLM_DEFAULT_MAX_TOKENS,
-            })),
-        };
-        const cacheable = getLLMConfig().cacheEnabled &&
+        const epoch = _llmCacheEpoch;
+        const cacheable = GM_getValue('llm_cache_enabled', true) &&
             commits.every((commit) => isFullSha(String(commit.sha || '')));
-        const ck = cacheable ? commitReviewAidCacheKey(pr, provider, cacheInput) : '';
+        const ck = cacheable ? commitReviewAidCacheKey(pr, provider, commitBatchCacheInput(provider, initialChunks)) : '';
         if (!forceRefresh) {
             const cached = ck ? GM_getValue(ck, null) : null;
             if (cached)
@@ -34968,7 +34975,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             }
             if (Object.keys(parsedAll).length === 0)
                 return null;
-            if (ck && !usedFallback) {
+            if (ck && !usedFallback && epoch === _llmCacheEpoch && GM_getValue('llm_cache_enabled', true)) {
                 GM_setValue(ck, parsedAll);
                 recordCacheTimestamp(ck);
             }
@@ -36000,18 +36007,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 }),
             });
         }
-        const cacheInput = {
-            chunks: initialChunks.map(({ request }) => ({
-                system: request.system,
-                user: request.user,
-                modelOverride: request.options.modelOverride,
-                reasoningEffort: request.options.reasoningEffort,
-                maxTokens: request.options.maxTokens || LLM_DEFAULT_MAX_TOKENS,
-            })),
-        };
-        const cacheable = getLLMConfig().cacheEnabled &&
+        const epoch = _llmCacheEpoch;
+        const cacheable = GM_getValue('llm_cache_enabled', true) &&
             commits.every((commit) => isFullSha(String(commit.sha || '')));
-        const ck = cacheable ? commitExplainCacheKey(pr, provider, cacheInput) : '';
+        const ck = cacheable ? commitExplainCacheKey(pr, provider, commitBatchCacheInput(provider, initialChunks)) : '';
         if (!forceRefresh) {
             const cached = ck ? GM_getValue(ck, null) : null;
             if (cached)
@@ -36046,7 +36045,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             }
             if (Object.keys(parsedAll).length === 0)
                 return null;
-            if (ck && !usedFallback) {
+            if (ck && !usedFallback && epoch === _llmCacheEpoch && GM_getValue('llm_cache_enabled', true)) {
                 GM_setValue(ck, parsedAll);
                 recordCacheTimestamp(ck);
             }
@@ -58128,7 +58127,8 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const callFn = source.slice(source.indexOf('function callLLM'), source.indexOf('// --- Diff Fetching'));
         ackAssert(callFn.includes('PROVIDER_API[provider]'), 'callLLM is config-driven');
         ackAssert(callFn.includes('api.headers('), 'uses api.headers');
-        ackAssert(callFn.includes('api.body('), 'uses api.body');
+        ackAssert(callFn.includes('const resolved = modelRequest(') && callFn.includes('const rawBody = resolved.body') &&
+            sourceSection(_ackSource, 'function modelRequest(', 'function buildPromptCacheKey(').includes('api.body('), 'sends the same provider body used for the cache key');
         ackAssert(callFn.includes('api.parseText('), 'uses api.parseText');
         ackAssert(callFn.includes('api.parseUsage('), 'uses api.parseUsage');
     });
@@ -59827,6 +59827,41 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                 GM_setValue('jev_api_key', oldJevKey);
         }
     });
+    ackTest('Model cache resolves defaults and separates viewers and revisions sharing a prefix', () => {
+        const [parse, repo, sha, login] = [parsePageContext, currentCommitRepoContext, pathCommitSha, getCurrentGitHubLogin];
+        const pr = { owner: 'octo', repo: 'demo', pr: '12' };
+        const one = 'a'.repeat(40), two = one.slice(0, -1) + 'b';
+        const prompt = (effort = '') => buildPromptCacheKey('claude', 'model', 'system', 'user', effort);
+        const batch = (id, effort = '') => commitReviewAidCacheKey(pr, 'claude', commitBatchCacheInput('claude', [{
+                commits: [{ sha: id, msg: 'Same title' }],
+                request: { system: 'system', user: 'user', options: { reasoningEffort: effort } },
+            }]));
+        try {
+            parsePageContext = () => null;
+            currentCommitRepoContext = () => pr;
+            pathCommitSha = () => one;
+            getCurrentGitHubLogin = () => 'alice';
+            const first = prompt(), stack = batch(one);
+            ackAssert(!!first && !!stack, 'both keys exist');
+            ackEq(prompt('low'), first, 'explicit and default low effort send the same Claude request');
+            ackEq(batch(one, 'low'), stack, 'the aggregate resolves the same provider defaults');
+            ackNeq(batch(one, 'high'), stack, 'a different effort changes the aggregate');
+            ackNeq(batch(two), stack, 'full commit IDs disambiguate identical prompt excerpts');
+            getCurrentGitHubLogin = () => 'bob';
+            ackNeq(prompt(), first, 'a different viewer cannot replay a private response');
+            ackNeq(batch(one), stack, 'the same applies to aggregate results');
+            getCurrentGitHubLogin = () => 'Alice';
+            ackEq(prompt(), first, 'GitHub account names are case insensitive');
+            pathCommitSha = () => two;
+            ackNeq(prompt(), first, 'standalone commits use the whole SHA');
+        }
+        finally {
+            parsePageContext = parse;
+            currentCommitRepoContext = repo;
+            pathCommitSha = sha;
+            getCurrentGitHubLogin = login;
+        }
+    });
     ackTest('Jev cache stores large results outside its compact index', () => {
         const oldGet = GM_getValue;
         const oldSet = GM_setValue;
@@ -59907,14 +59942,14 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     ackTest('callLLM checks prompt cache and stores results', () => {
         const source = _ackSource;
         const fn = source.slice(source.indexOf('function callLLM('), source.indexOf('function fetchPatch'));
-        ackAssert(fn.includes('buildPromptCacheKey('), 'uses buildPromptCacheKey helper');
+        ackAssert(fn.includes('resolvedPromptCacheKey(resolved)'), 'uses the resolved request for the prompt key');
         ackAssert(fn.includes('LLM prompt cache hit'), 'logs cache hits');
         ackAssert(fn.includes('skipCache'), 'supports skipCache parameter');
         ackAssert(fn.includes('GM_setValue(promptKey, responseText)'), 'stores result in cache');
         // Verify buildPromptCacheKey hashes the prompt
         const helper = source.slice(source.indexOf('function buildPromptCacheKey'), source.indexOf('function callLLM('));
         ackAssert(helper.includes('hashPrompt(request)'), 'buildPromptCacheKey hashes the full semantic request');
-        ackAssert(helper.includes('maxTokens: limit'), 'prompt cache key includes the output limit');
+        ackAssert(helper.includes('modelRequest(provider, model, system, userContent, { reasoningEffort, maxTokens })'), 'prompt key uses the resolved provider body, including the output limit');
         ackAssert(helper.includes('llm_prompt_'), 'buildPromptCacheKey uses llm_prompt_ cache prefix');
     });
     ackTest('evictStaleCache handles all LLM key prefixes including overview', () => {
