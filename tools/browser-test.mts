@@ -18,15 +18,19 @@ const conversation = `
             <div class="review-comment-header"><a class="author" href="/reviewer">reviewer</a></div>
             <div class="comment-body markdown-body"><p>Check this line.</p></div>
         </div>
-    </div>`;
-const changes = `
-    <section data-testid="pr-files-toolbar">Files changed</section>
-    <div data-testid="diff-file" data-path="lib.cc">
-        <div data-testid="diff-file-header">lib.cc</div>
-        <table><tr><td data-line-number="2">2</td><td class="blob-code blob-code-addition">return 1;</td></tr></table>
     </div>
     <form method="post"><textarea class="js-comment-field" name="comment[body]">Keep this draft.</textarea>
         <button type="submit">Post</button></form>`;
+const changes = `
+    <section data-side-panel-open="false" data-file-tree-expanded="true">Files changed</section>
+    <div data-testid="diff-file" data-path="lib.cc">
+        <div data-testid="diff-file-header">lib.cc</div>
+        <table><tr><td data-line-number="2">2</td><td class="blob-code blob-code-addition">return 1;</td></tr></table>
+        <div data-marker-id="new-comment"><div class="writeWrapper__fixture">
+            <div aria-label="Formatting tools"></div>
+            <textarea aria-label="Markdown value">Keep this draft.</textarea>
+        </div></div>
+    </div>`;
 
 const script = readFileSync('src/ACKtopus.js', 'utf8');
 const libraries = ['openpgp/dist/openpgp.min.js', 'diff/dist/diff.min.js', 'marked/lib/marked.umd.js']
@@ -118,7 +122,10 @@ try {
         assert.equal(result.passed + result.skippedTests.length, result.total);
         assert.equal(await page.locator('iframe.ack-self-test-frame').count(), 0);
         if (!tab) assert.equal(await page.locator('#reaction').getAttribute('aria-pressed'), 'true');
-        else assert.equal(await page.locator('textarea[name="comment[body]"]').inputValue(), 'Keep this draft.');
+        assert.equal(await page.locator(tab ? 'textarea[aria-label="Markdown value"]' : 'textarea[name="comment[body]"]').inputValue(), 'Keep this draft.');
+        for (const name of ['inline comment textareas', 'PR files toolbar']) {
+            assert.equal(result.skippedTests.some(test => test.name.includes(name)), !tab, name + ' requires Files changed');
+        }
         console.log(`${tab || '/conversation'} passed ${result.passed} of ${result.total}, ${result.skippedTests.length} skipped`);
         await context.close();
         return result;

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.454
+// @version      1.455
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -9319,8 +9319,25 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                 testStatus.textContent = counts.filter(Boolean).join(' · ');
                 testStatus.style.color = color;
                 testFill.style.background = color;
-                for (const { name, reason } of skippedTests || [])
-                    addDetail(`Skipped ${name} — ${reason}`, '#d29922');
+                const files = (skippedTests || []).filter(({ reason }) => reason === TEST_NEEDS_FILES || reason === TEST_NEEDS_INLINE);
+                if (files.length) {
+                    const details = document.createElement('details');
+                    const summary = document.createElement('summary');
+                    summary.textContent = `${files.length} skipped · Open Files changed, expand a diff${files.some(t => t.reason === TEST_NEEDS_INLINE) ? ' and open an empty inline comment editor' : ''}. Rerun here in Settings. No need to post.`;
+                    details.style.color = '#d29922';
+                    details.append(summary);
+                    for (const { name } of files) {
+                        const line = document.createElement('div');
+                        line.textContent = name;
+                        details.append(line);
+                    }
+                    testDetails.style.display = '';
+                    testDetails.append(details);
+                }
+                for (const entry of skippedTests || []) {
+                    if (!files.includes(entry))
+                        addDetail(`Skipped ${entry.name} — ${entry.reason}`, '#d29922');
+                }
             })
                 .catch((error) => {
                 testStatus.textContent = '❌ Could not run tests';
@@ -26446,6 +26463,10 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             }
         }, delayMs);
     }
+    const INLINE_REVIEW_EDITOR_SELECTOR = '.js-inline-comment-form-container, .inline-comment-form-container, .inline-comment-form, ' +
+        '.review-thread-reply, [data-testid="review-thread-reply"], ' +
+        '.review-thread-component, [data-testid="review-thread"], .js-line-comments, ' +
+        '[data-inline-markers="true"], [data-marker-id="new-comment"], [data-marker-navigation-new-thread="true"]';
     // Auto-prefills new inline comment textareas with a markdown link to the
     // current commit SHA, e.g. "> [3c4a209](url) _commit msg_:\n\n". Uses short SHA for
     // display, but links to the full SHA to avoid ambiguity.
@@ -26498,11 +26519,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 return;
             // Only prefill code review comment boxes for NEW threads.
             // Never prefill the main commit/PR comment box.
-            const inInlineContainer = !!ta.closest('.js-inline-comment-form-container, .inline-comment-form-container, .inline-comment-form, ' +
-                '.review-thread-reply, [data-testid="review-thread-reply"], ' +
-                '.review-thread-component, [data-testid="review-thread"], .js-line-comments, ' +
-                // New React "inline markers" comment box (no classic form/actions)
-                '[data-inline-markers="true"], [data-marker-id="new-comment"], [data-marker-navigation-new-thread="true"]');
+            const inInlineContainer = !!ta.closest(INLINE_REVIEW_EDITOR_SELECTOR);
             if (!isInlineReviewCommentCreateForm(form) && !inInlineContainer)
                 return;
             try {
@@ -61389,8 +61406,8 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const fn = _ackSource.slice(_ackSource.indexOf('function prefillCommitHash'), _ackSource.indexOf('// --- Quick Comment Actions'));
         ackAssert(/if\s*\(\s*currentValue\.trim\(\)\s*\)\s*return/.test(fn), 'skips non-empty textarea (no prepend)');
         ackAssert(fn.includes('inInlineContainer'), 'uses inline-container guard');
-        ackAssert(fn.includes('.js-line-comments'), 'treats .js-line-comments as inline container');
-        ackAssert(fn.includes('data-inline-markers'), 'supports React inline-markers comment boxes');
+        ackAssert(INLINE_REVIEW_EDITOR_SELECTOR.includes('.js-line-comments'), 'treats .js-line-comments as inline container');
+        ackAssert(INLINE_REVIEW_EDITOR_SELECTOR.includes('data-inline-markers'), 'supports React inline-markers comment boxes');
         ackAssert(fn.includes('isInlineReviewCommentCreateForm(form)'), 'allows inline review create forms');
         ackAssert(!fn.includes('onCommitView'), 'does not use commit-view bypass variable');
     });
@@ -62101,11 +62118,13 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             return 'Requires a pull request page.';
         ackAssert(document.querySelectorAll(`#${DIFF_SELECTION_TOOLBAR_ID}`).length <= 1, 'duplicate diff selection toolbar nodes found');
     });
+    const TEST_NEEDS_FILES = 'Requires the Files changed tab.';
+    const TEST_NEEDS_INLINE = 'Open an inline comment editor on Files changed and rerun the tests. You can leave it empty.';
     ackDomTest('DOM: PR files toolbar contains no comment-editor buttons', () => {
         // Regression guard: our toolbar button injector must not match the PR files toolbar.
         if (!/\/pull\/\d+\/(files|changes)/.test(location.pathname))
-            return 'Requires the Files changed tab.';
-        const toolbars = document.querySelectorAll('section[class*="PullRequestFilesToolbar-module__toolbar"], [data-testid="pr-files-toolbar"]');
+            return TEST_NEEDS_FILES;
+        const toolbars = document.querySelectorAll('section[class*="PullRequestFilesToolbar-module__toolbar"], [data-testid="pr-files-toolbar"], section[data-side-panel-open][data-file-tree-expanded]');
         if (toolbars.length === 0)
             return 'No files toolbar is present in this layout.';
         for (const tb of toolbars) {
@@ -62142,12 +62161,12 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
     });
     ackDomTest('DOM: diff file headers findable on /files or /changes page', () => {
         if (!/\/pull\/\d+\/(?:files|changes)/.test(location.pathname))
-            return 'Requires the Files changed tab.';
+            return TEST_NEEDS_FILES;
         ackAssert(document.querySelector(DIFF_FILE_HEADER_SELECTOR), 'no diff file headers found on /files or /changes page');
     });
     ackDomTest('DOM: diff code cells exist on /files or /changes pages', () => {
         if (!/\/pull\/\d+\/(files|changes)/.test(location.pathname))
-            return 'Requires the Files changed tab.';
+            return TEST_NEEDS_FILES;
         const cell = document.querySelector(`${DIFF_CODE_CELL_SELECTOR}, .blob-code-inner, .diff-text-cell, code.diff-text, ` +
             '[data-testid="diff-line"], [data-testid="diff-line-content"], ' +
             '[class*="DiffLine"], [class*="blobCode"]');
@@ -62254,15 +62273,41 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             host.remove();
         }
     });
-    ackDomTest('DOM: inline comment textareas use expected selectors', () => {
-        const tas = document.querySelectorAll(COMMENT_TA_SELECTOR);
-        // If any textareas are visible, they should match our selector
-        const allTas = document.querySelectorAll('textarea');
-        const commentTas = [...allTas].filter((ta) => ta.classList.contains('js-comment-field') || ta.name === 'comment[body]');
-        if (commentTas.length === 0)
-            return 'Open an inline comment editor on Files changed and rerun the tests. You can leave it empty.';
-        ackAssert(tas.length >= commentTas.length, `COMMENT_TA_SELECTOR found ${tas.length} but manual check found ${commentTas.length} — selector may be incomplete`);
+    function checkInlineEditors(root, path) {
+        let found = false;
+        for (const ta of root.querySelectorAll('textarea')) {
+            if (ta.closest(ACK_OVERLAY_SELECTOR) || isReviewSummaryBodyTextarea(ta) || ta.matches(NATIVE_REVIEW_BODY_SELECTOR))
+                continue;
+            if (!ta.closest(`${INLINE_REVIEW_EDITOR_SELECTOR}, ${DIFF_FILE_SELECTOR}`) && !isInlineReviewCommentCreateForm(ta.form))
+                continue;
+            if (!isVisible(ta))
+                continue;
+            found = true;
+            ackAssert(isProofreadableComposeTextarea(ta, path), 'inline editor not recognized by the proofreader');
+            const toolbar = ta.closest(COMPOSE_EDITOR_ROOT_SELECTOR)?.querySelector(`markdown-toolbar, ${REACT_EDITOR_TOOLBAR_SELECTOR}`);
+            if (toolbar)
+                ackAssert(getToolbarTextarea(toolbar) === ta, 'inline toolbar targets a different textarea');
+        }
+        if (!found)
+            return TEST_NEEDS_INLINE;
+    }
+    ackTest('inline editor checks ignore hidden and summary drafts and recognize classic create forms', () => {
+        const host = document.createElement('div');
+        setMarkup(host, `<form><textarea name="comment[body]" class="js-comment-field"></textarea></form>
+            <div class="js-line-comments"><textarea id="pull_request_review_body"></textarea></div>
+            <form hidden action="/review_comment/create"><textarea></textarea></form>`);
+        document.body.append(host);
+        try {
+            const path = '/octo/demo/pull/1/changes';
+            ackEq(checkInlineEditors(host, path), TEST_NEEDS_INLINE, 'no visible inline editor');
+            host.querySelector('form[hidden]').removeAttribute('hidden');
+            ackEq(checkInlineEditors(host, path), undefined, 'classic editor checked');
+        }
+        finally {
+            host.remove();
+        }
     });
+    ackDomTest('DOM: inline comment textareas use expected selectors', () => checkInlineEditors(document, location.pathname));
     // --- Selector constant validation (cross-referenced against saved GitHub HTML snapshots) ---
     ackTest('selector constants: EXTENDED_COMMENT_CONTAINER_SELECTOR is superset of COMMENT_CONTAINER_SELECTOR', () => {
         const base = COMMENT_CONTAINER_SELECTOR.split(',').map((s) => s.trim());
