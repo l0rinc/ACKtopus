@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.522
+// @version      1.523
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14803,7 +14803,21 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
         return voiceExcerpt(lines.join('\n'), 4800);
     }
+    // Pointing at a tip means the line below it, or the commit row above it
+    function reviewHintSource(tip) {
+        const host = tip.closest('[data-ack-decoration]');
+        if (!host?.matches('tr'))
+            return host?.previousElementSibling || null;
+        const row = siblingRow(host), key = tip.querySelector('strong')?.textContent;
+        return row && ownDiffCells(row, DIFF_CODE_CELL_SELECTOR).find(cell => {
+            const meta = getDiffSelectionLineMeta(cell);
+            return !!meta && meta.side + meta.lineNum === key;
+        }) || null;
+    }
     function voiceTarget(el) {
+        const tip = el?.closest('.ack-review-hint');
+        if (tip)
+            el = reviewHintSource(tip);
         if (!el?.closest || isNodeInsideTextInput(el) ||
             el.closest(`#${BUTTON_CONTAINER_ID}, [data-ack-compare-hidden="1"], [hidden], ${COMMENT_DRAFT_SELECTOR}`))
             return null;
@@ -41325,6 +41339,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const hovered = voiceTarget(source.querySelector('code span'));
             ackEq(hovered.line, 'R42', 'a highlighted token resolves to its own side');
             ackEq(voiceFocusedLine(review, hovered)?.row?.key, 'R42');
+            ackDeepEq(qsa(host, '.ack-review-hint').map(tip => voiceTarget(tip.firstElementChild)?.line), ['L41', 'R42'], 'pointing at a tip means its own line');
             ackEq(source.textContent, 'assert(n == 1);assert(count == 2);');
             source.cells[1].textContent = 'changed';
             await Promise.resolve();
@@ -41369,6 +41384,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const buttons = qsa(host, '.ack-review-hint');
             ackEq(buttons.length, 3);
             ackEq(textWithoutAcktopusDecorations(host), 'TitleTitleTitle');
+            ackEq(voiceTarget(buttons[0])?.sha, review.commits[0].sha, 'pointing at a pitch means its commit');
             buttons[0].click();
             ackAssert(jump?.commit === review.commits[0], 'jumps to the cited commit');
             host.firstElementChild.setAttribute('data-commit-link', '/org/demo/pull/12/changes/' + review.head);
