@@ -365,7 +365,9 @@ try {
         return route.fulfill({
             contentType: 'text/html',
             headers: { 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'" },
-            body: `<!doctype html><meta name="user-login" content="viewer"><main style="margin:150px 20px">
+            // The guide sits among GitHub's own styles, which include these two
+            body: `<!doctype html><meta name="user-login" content="viewer">
+                <style>.map { height: 350px } .focus { box-shadow: inset 0 0 0 1px red }</style><main style="margin:150px 20px">
                 ${req.url() === overview
                     ? '<section id="issue-body"><div class="markdown-body"><p>Number the seats from zero. See #10.</p></div></section>'
                     : '<h2 data-testid="commit-title">Count the last item</h2>'}
@@ -1084,6 +1086,18 @@ try {
     await page.getByRole('button', { name: /Review on page/ }).click();
     await button('Copy review').waitFor();
     assert.equal(await page.locator('#issue-body + #ack-voice-review').count(), 1);
+    assert.deepEqual(await guide.evaluate(el => [getComputedStyle(el.querySelector('.focus')!).boxShadow,
+        ...[...el.querySelectorAll<HTMLElement>('.map')].filter(map => map.offsetHeight === 350)]), ['none'], 'no GitHub styles in the guide');
+    await posted.evaluate((el: HTMLElement) => {
+        el.hidden = true;
+        el.before('Editing the description');
+        document.dispatchEvent(new Event('turbo:render'));
+    });
+    assert.equal(await page.locator('#issue-body + #ack-voice-review').count(), 1, 'the guide stays put while the description is edited');
+    await posted.evaluate((el: HTMLElement) => {
+        el.previousSibling!.remove();
+        el.hidden = false;
+    });
     assert.equal(await guide.locator('.ack-review-audio').count(), 0);
     assert.deepEqual(await speech(), [], 'reading mode must not request narration, even with an enabled key');
     assert.deepEqual(await page.evaluate(() => window.fixture.order), [], 'silent reading opens without the microphone or automatic analysis');

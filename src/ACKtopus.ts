@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.523
+// @version      1.524
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -17738,12 +17738,12 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
 .ack-voice-ui button.quiet { background:transparent; color:var(--fgColor-muted,#b9c9da); border-color:transparent; padding:4px 6px }
 .ack-voice-ui button.quiet[aria-current=true] { background:var(--bgColor-accent-muted,#1d364c); color:var(--fgColor-accent,#c3e5ff); border-color:#5684a6 }
 .ack-voice-ui button.end { border-color:#b8595a; color:#ffada6; background:#3f2429 }
-.ack-voice-ui .focus { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; direction:ltr }
+.ack-voice-ui .focus { box-shadow:none; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; direction:ltr }
 .ack-voice-ui .pill { background:var(--bgColor-success-muted,#102f35); color:var(--fgColor-success,#79dfce); padding:2px 7px; border-radius:6px; font:12px monospace }
 .ack-voice-ui .compare { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin:12px 0 }
 .ack-voice-ui .tile { padding:10px; background:var(--bgColor-muted,#1b242f); border-radius:8px }
 .ack-voice-ui .tile:last-child { background:var(--bgColor-success-muted,#132f2c) }
-.ack-voice-ui .map { margin:14px 0 5px; display:flex; flex-direction:column; align-items:stretch }
+.ack-voice-ui .map { height:auto; margin:14px 0 5px; display:flex; flex-direction:column; align-items:stretch }
 .ack-voice-ui .map button { display:flex; gap:10px; align-items:center; width:100%; padding:9px; text-align:left; background:var(--bgColor-muted,#19232e) }
 .ack-voice-ui .map button + button { margin-top:5px }
 .ack-voice-ui .spoken { display:flow-root }
@@ -18123,6 +18123,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         if (isPRConversationPage()) {
             const body = findPRDescriptionBody();
             if (body && isVisible(body)) return body.closest(PR_DESCRIPTION_ROOT_SELECTOR) || body;
+            // While it is being edited, the post stays but its text is gone
+            return qsa(document, PR_DESCRIPTION_ROOT_SELECTOR).find(isVisible) || null;
         }
         return null;
     }
@@ -18346,9 +18348,12 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 if (anchor.nextElementSibling !== card) anchor.after(card);
                 return;
             }
-            const first = document.querySelector('#progressive-diffs-list, [data-testid="commit-row-item"]')?.closest('#progressive-diffs-list, ul, ol') ||
-                document.querySelector(DIFF_FILE_SELECTOR);
-            const before = reviewInsertionPoint(first);
+            // On the Conversation tab a diff belongs to somebody's comment
+            const before = isPRConversationPage() ? null : [
+                document.querySelector('[data-testid="progressive-diffs-list"]'),
+                document.querySelector('[data-testid="commit-row-item"]')?.closest('ul, ol') || null,
+                document.querySelector(DIFF_FILE_SELECTOR),
+            ].map(reviewInsertionPoint).find(el => el !== null);
             if (before) {
                 if (before.previousElementSibling !== card) before.before(card);
                 return;
