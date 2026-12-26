@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.459
+// @version      1.460
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -199,7 +199,7 @@
         '.ack-commit-heading-actions{display:inline-flex;align-items:center;gap:2px;flex:none;white-space:nowrap}',
         'button.ack-read-aloud{display:inline-flex;align-items:center;justify-content:center;flex:none;vertical-align:middle;cursor:pointer;background:none;border:0;color:var(--fgColor-muted,#9198a1);width:24px;height:24px;padding:3px;border-radius:5px}',
         'button.ack-read-aloud:hover,button.ack-read-aloud[aria-pressed=true]{background:var(--bgColor-accent-muted,#4184c433);color:var(--fgColor-accent,#58a6ff)}',
-        'button.ack-read-aloud[aria-pressed=true] .play,button.ack-read-aloud:not([aria-pressed=true]) .stop{display:none}',
+        'button.ack-read-aloud[aria-pressed=true] svg g,button.ack-read-aloud:not([aria-pressed=true]) svg rect{display:none}',
         '.ack-speech-status{position:fixed;left:50%;transform:translateX(-50%);bottom:24px;z-index:2147483500;color:#fff;background:#212830;border:1px solid #596572;padding:10px 16px;border-radius:8px}',
         'h2.ack-commit-heading>.ack-jev-badges{margin-left:1px;flex:none;white-space:nowrap}',
         '.ack-jev-line-anchor{padding-inline-end:34px!important}',
@@ -13889,8 +13889,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         button.setAttribute('aria-label', button.title);
         button.setAttribute('aria-pressed', 'false');
         setMarkup(button, `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="currentColor">
-            <g class="play"><path d="M1 5h3L8 2v12l-4-3H1z"/><path d="M10 5q3 3 0 6m2-8q5 5 0 10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></g>
-            <rect class="stop" x="3" y="3" width="10" height="10" rx="1"/></svg>`);
+            <g><path d="M1 5h3L8 2v12l-4-3H1z"/><path d="M10 5q3 3 0 6m2-8q5 5 0 10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></g>
+            <rect x="3" y="3" width="10" height="10" rx="1"/></svg>`);
         readingText.set(button, getText);
         return button;
     }
@@ -13898,7 +13898,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     function readableGitHubText(element: Element | null | undefined) {
         if (!element) return '';
         const copy = element.cloneNode(true) as Element;
-        copy.querySelectorAll('.ack-jev-description-segment').forEach(segment => segment.replaceWith(...segment.childNodes));
+        copy.querySelectorAll('.ack-jev-description-segment, .ack-tip, .ack-sym-link').forEach(segment => segment.replaceWith(...segment.childNodes));
         copy.querySelectorAll(`${ACK_MUTATION_OWNED_SELECTOR}, button, input, textarea, [hidden], [aria-hidden=true], .sr-only, .anchor`).forEach(node => node.remove());
         for (const details of copy.querySelectorAll('details:not([open])')) details.replaceWith(details.querySelector('summary')?.textContent || '');
         for (const block of copy.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6, pre, tr, br')) block.after('\n');
@@ -17315,6 +17315,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         let onRobotHistoryCleared: EventListener | null = null;
         closeBtn.addEventListener('click', () => {
             if (onRobotHistoryCleared) window.removeEventListener(ROBOT_CHAT_HISTORY_CLEARED_EVENT, onRobotHistoryCleared!);
+            if (reading && panel.contains(reading.button)) reading.stop();
             panel.remove();
         });
         panel.addEventListener('keydown', (e) => {
@@ -17583,13 +17584,14 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                     await copyTextWithFeedback(copyBtn, text);
                 });
                 const body = document.createElement('div');
-                body.style.paddingRight = '20px';
+                body.style.paddingRight = '48px';
                 setMarkup(body, html);
+                const read = readAloudButton('Chat reply', () => readableGitHubText(body));
+                Object.assign(read.style, { position: 'absolute', top: '0', right: '21px', color: '#9dccff' });
                 msg._ackCopyBtn = copyBtn;
                 msg._ackBody = body;
                 msg.dataset.ackRawContent = '';
-                msg.appendChild(copyBtn);
-                msg.appendChild(body);
+                msg.append(copyBtn, read, body);
             }
             messages.appendChild(msg);
             messages.scrollTop = messages.scrollHeight;
@@ -27088,7 +27090,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         { name: 'githubLayout', when: (ctx) => ctx.onToolbar, fn: reportGitHubLayout },
         { name: 'hideNativeCommitNav', when: (ctx) => ctx.onPR, fn: hideNativeCommitNav },
         { name: 'normalizePRHeaderHeadBranch', when: (ctx) => ctx.onPR, fn: normalizePRHeaderHeadBranch },
-        { name: 'commitExplainButtons', when: (ctx) => ctx.onPR, fn: addCommitExplainButtons },
+        { name: 'commitExplainButtons', when: (ctx) => ctx.onPR || isCommitPage(), fn: addCommitExplainButtons },
         // Run on every PR so the console explains why Jev is disabled or
         // blocked instead of making a missing badge look like a dead trigger.
         { name: 'jevAnnotations', when: (ctx) => ctx.onPR || ctx.onCompare, fn: queueJevPageAnnotations },
@@ -31632,6 +31634,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         if (result?.feedback) parts.push(`**Feedback:** ${result.feedback}`);
         if (result?.reply) parts.push(`**Potential reply:** ${result.reply}`);
         setMarkup(body, expandTooltipMarkers(renderMarkdown(parts.join('\n\n').trim())));
+        if (parts.length) header.append(readAloudButton('Potential reply', () => readableGitHubText(body)));
         panel.appendChild(header);
         panel.appendChild(body);
         return panel;
@@ -33868,6 +33871,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
 
     function hideDiffSelectionToolbar() {
         dismissJevReadingHover();
+        if (reading && _diffSelectionToolbar?.contains(reading.button)) reading.stop();
         if (_diffSelectionToolbar) _diffSelectionToolbar.style.display = 'none';
         _diffSelectionCtx = null;
         _diffSelectionCtxKey = '';
@@ -34253,8 +34257,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             openChatWithDiffSelection();
         });
 
-        outRow.appendChild(one);
-        outRow.appendChild(chatBtn);
+        const read = readAloudButton('Selection explanation', () => readableGitHubText(one));
+        read.addEventListener('mousedown', event => event.preventDefault());
+        read.style.color = '#9dccff';
+        outRow.append(one, read, chatBtn);
         bar.appendChild(outRow);
 
         document.body.appendChild(bar);
@@ -34651,15 +34657,70 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         }
     }
 
+    function readCommitMessage(sha: string, subject: string, body: string, rows = embeddedPRCommitRows()) {
+        // A collapsed React row can omit its message body entirely. The
+        // existing guide and GitHub data can supply it without any requests.
+        if (isFullSha(sha)) {
+            const prepared = voiceReview?.review?.commits.find(c => c.sha === sha);
+            if (prepared?.message) return prepared.message;
+            const pr = parsePR();
+            if (pr) {
+                const scope = `${pr.owner}/${pr.repo}/${pr.pr}:`;
+                for (const [key, entries] of commitListCache) {
+                    if (!key.startsWith(scope)) continue;
+                    const message = entries.find(c => c.sha === sha)?.commit?.message;
+                    if (message) return message;
+                }
+            }
+            const data = rows.find(c => (c.oid || c.sha) === sha);
+            if (data?.commit?.message) return data.commit.message;
+            if (!body && data?.bodyMessageHtml) {
+                const fragment = htmlFragment(data.bodyMessageHtml);
+                fragment.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
+                body = fragment.textContent?.trim() || '';
+            }
+        }
+        return [subject, body].filter(Boolean).join('\n\n');
+    }
+
+    function commitRowReader(el: Element, link: Element | null, fallback = '') {
+        return readAloudButton('Commit message', () => {
+            const href = link?.getAttribute('href') || el.getAttribute('data-commit-link') || '';
+            return readCommitMessage(pathCommitSha(href), readableGitHubText(link) || fallback,
+                readableGitHubText(el.querySelector('.commit-desc pre, [data-testid="commit-description"], .commit-desc, .commit-message pre')));
+        });
+    }
+
+    function commitTitleReader(header: Element, container: Element) {
+        return readAloudButton('Commit message', () => {
+            const blocks = jevCommitMessageView(header)?.blocks || [header];
+            const body = blocks[1] || container.querySelector('pre, [data-testid="commit-message"]');
+            return readCommitMessage(pathCommitSha(), readableGitHubText(header), readableGitHubText(body));
+        });
+    }
+
+    function addTimelineCommitReaders(root: ParentNode = document) {
+        for (const row of root.querySelectorAll('[data-testid="timeline-commit-row"], .js-commits-list-item, .TimelineItem--condensed .commit')) {
+            if (row.querySelector('.ack-read-aloud')) continue;
+            const link = row.querySelector('a[aria-label^="Commit:"], a.markdown-title, a.commit-title, .commit-title a');
+            if (link && pathCommitSha(link.getAttribute('href') || '')) link.before(commitRowReader(row, link));
+        }
+    }
+
     function addCommitExplainButtons() {
         const mode = getAnalysisMode();
-        if (mode === ANALYSIS_MODES.commits) {
+        if (isCommitPage()) {
+            const header = document.querySelector<HTMLElement>(COMMIT_TITLE_SELECTOR);
+            if (header?.parentElement && !header.querySelector('.ack-read-aloud')) {
+                (commitHeadingActions(header) || header).prepend(commitTitleReader(header, header.parentElement));
+            }
+        } else if (mode === ANALYSIS_MODES.commits) {
             addCommitListExplainButtons();
             addCoAuthorAvatars();
         } else if (mode === ANALYSIS_MODES.commit) {
             addSingleCommitExplainButton();
             addCoAuthorAvatars();
-        }
+        } else if (isPRConversationPage()) addTimelineCommitReaders();
     }
 
     function addCommitListExplainButtons() {
@@ -34779,10 +34840,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const msgLink = c.el.querySelector(
                 'a[href*="/changes/"], a[href*="/commits/"], a.markdown-title, a[href*="/commit/"]',
             );
-            const read = readAloudButton('Commit message', () => [
-                readableGitHubText(msgLink) || c.msg,
-                readableGitHubText(c.el.querySelector('.commit-desc pre, [data-testid="commit-description"], .commit-desc, .commit-message pre')),
-            ].filter(Boolean).join('\n\n'));
+            const read = commitRowReader(c.el, msgLink, c.msg);
             if (msgLink) msgLink.before(btn, read);
             else c.el.prepend(btn, read);
         }
@@ -34974,11 +35032,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             }
         });
 
-        const read = readAloudButton('Commit message', () => {
-            const view = jevCommitMessageView(commitHeader);
-            const blocks = view?.blocks || [commitHeader, container.querySelector('pre, [data-testid="commit-message"]')];
-            return blocks.map(readableGitHubText).filter(Boolean).join('\n\n');
-        });
+        const read = commitTitleReader(commitHeader, container);
         actionTarget.prepend(btn, proofreadBtn, read);
 
     }
@@ -38798,6 +38852,33 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const html = body.innerHTML;
         ackEq(readableGitHubText(body).replace(/\s+/g, ' '), 'Read this. Next. Title');
         ackEq(body.innerHTML, html, 'reads a copy');
+    });
+
+    ackTest('Reading commit rows uses the matching collapsed body and survives repeated timeline scans', () => {
+        const sha = '7'.repeat(40);
+        const rows = [{ oid: '8'.repeat(40), bodyMessageHtml: 'Unrelated' },
+            { oid: sha, bodyMessageHtml: 'Guard <code>x</code> &amp; y.<br>Keep the last item.' }];
+        ackEq(readCommitMessage(sha, 'Count', '', rows), 'Count\n\nGuard x & y.\nKeep the last item.');
+        ackEq(readCommitMessage(sha.slice(0, 7), 'Count', '', rows), 'Count');
+        const root = document.createElement('div');
+        setMarkup(root, `<div data-testid="timeline-commit-row"><a aria-label="Commit: Test" href="/org/demo/pull/42/changes/${sha}">Test</a>
+            <div class="commit-desc"><pre>Keep this body.</pre></div></div>`);
+        addTimelineCommitReaders(root);
+        addTimelineCommitReaders(root);
+        const readers = root.querySelectorAll<HTMLButtonElement>('.ack-read-aloud');
+        ackEq(readers.length, 1);
+        ackEq(readingText.get(readers[0])!(), 'Test\n\nKeep this body.');
+        ackAssert(!readers[0].closest('a'));
+    });
+
+    ackTest('Reading assistant replies retains linked terms without action labels or tooltip markup', () => {
+        const panel = buildExpectedReplyPanel({ verdict: 'accurate', feedback: 'Check {{count||item total}}.', reply: 'Looks right.' }, 'openai');
+        const reader = panel.querySelector<HTMLButtonElement>('.ack-read-aloud')!;
+        const text = readingText.get(reader)!().replace(/\s+/g, ' ');
+        ackAssert(text.includes('Check count.') && text.includes('Looks right.'));
+        ackAssert(!text.includes('item total') && !text.includes('Looks accurate'));
+        setMarkup(panel, '<p>Use <a class="ack-sym-link"><code>GetCount</code></a>.</p>');
+        ackEq(readableGitHubText(panel), 'Use GetCount.');
     });
 
     ackTest('Voice review follows a checked citation to a later assertion and remembers unseen lines', () => {
@@ -59411,12 +59492,16 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         try {
             gatherPageIndex = () => [];
             GM_setValue(key, [
-                { id: 'old-thread', title: 'Old', updatedAt: 1, messages: [{ role: 'user', content: 'Old question' }] },
+                { id: 'old-thread', title: 'Old', updatedAt: 1, messages: [
+                    { role: 'user', content: 'Old question' }, { role: 'assistant', content: 'Read this **answer**.' },
+                ] },
             ]);
             panel = buildChatPanel();
             document.body.appendChild(panel);
             const messages = panel.querySelector('.ack-chat-messages');
             ackAssert(messages!.textContent.includes('Old question'), 'loads the stored discussion');
+            const speaker = messages!.querySelector<HTMLButtonElement>('.ack-read-aloud')!;
+            ackEq(readingText.get(speaker)!(), 'Read this answer.', 'reads the rendered answer without the question and buttons');
             ackEq(clearRobotChatHistoryForPage(), 1, 'reports the cleared history');
             ackAssert(
                 !GM_getValue<ChatThread[]>(key, []).some((thread) => thread.messages?.length),
