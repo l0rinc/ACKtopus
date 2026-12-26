@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.510
+// @version      1.511
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -9311,7 +9311,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             }, extraStyle);
             btn.addEventListener('click', () => {
                 const n = clear();
-                btn.textContent = `✓ Cleared ${n} entries`;
+                btn.textContent = `✓ Cleared recordings and ${n} entries`;
                 setTimeout(() => {
                     btn.textContent = label;
                 }, 2000);
@@ -9321,12 +9321,12 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         addClearButton(
             '🗑️ Clear cache for this PR',
             () => clearCacheForPR(),
-            'Clears LLM results, cached GitHub data, and saved chat discussions for this PR',
+            'Clears LLM results, speech recordings, cached GitHub data, and saved chat discussions for this PR',
         );
         addClearButton(
             '💣 Clear all caches',
             () => clearAllCaches(),
-            'Clears all LLM caches, org member cache, commit lists - forces fresh data on next load',
+            'Clears all LLM caches, speech recordings, org member cache, commit lists - forces fresh data on next load',
             { marginLeft: '6px' },
         );
 
@@ -14715,6 +14715,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         catch (_) { return ''; }
     }
 
+    // Recordings share 128 MiB with everything else read this month. Preparing
+    // more than fits would evict and pay for the same messages on every opening.
+    function preloadableMessages(texts: string[]) {
+        let budget = 20_000;
+        return texts.filter(text => text.trim() && !narrationContainsCredential(text) && (budget -= text.length) >= 0);
+    }
+
     let reviewAudio: { row: HTMLElement; stop(): void; stopQueue(): void } | undefined;
 
     // Only an explicit opening of a guide can incur these costs. The reader
@@ -14776,7 +14783,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
         async function messages(texts: string[]) {
             if (queue.signal.aborted || !active() || !GM_getValue('llm_cache_enabled', true)) return;
-            const safe = texts.filter(text => text.trim() && !narrationContainsCredential(text));
+            const safe = preloadableMessages(texts);
             if (!safe.length) return;
             row.append(progress, cancel);
             try {
@@ -40623,6 +40630,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             'See #5 🚀', 'reads what GitHub shows');
         ackAssert(narrationContainsCredential('Test ' + 'AIza' + 'a'.repeat(35)));
         ackAssert(!narrationContainsCredential('Count the last item.'));
+        const messages = Array.from({ length: 30 }, (_, i) => i + ' '.padEnd(998, 'word '));
+        ackDeepEq(preloadableMessages(['', ...messages]), messages.slice(0, 20), 'a long stack is prepared in order up to a limit');
     });
 
     ackTest('Gemini narration keeps the transcript exact and the speaking style separate', () => {
