@@ -213,7 +213,9 @@ Settings can define repo mirror mappings such as `bitcoin/bitcoin=https://mirror
 
 ### 🤖 Robot recipes / Chat
 
-**Hold the Robot button for half a second** or choose **Review walkthrough** from its dropdown. A short click still runs the selected recipe. On a comparison page, click 🤖. The button animates as you hold it and while the guide is working. The progress bar counts five steps from loading GitHub data and mapping changes through guide preparation, microphone access and connection. The first two steps run locally with GitHub data. The guide waits for your choice before contacting OpenAI.
+**Hold the Robot button for half a second** or choose **Review walkthrough** from its dropdown. A short click still runs the selected recipe. On a comparison page, click 🤖. The button animates as you hold it and while the guide is working. The progress bar counts five steps from loading GitHub data and mapping changes through guide preparation, microphone access and connection. The walkthrough waits for your choice before contacting OpenAI.
+
+Once you enable Iapetus, opening **Review walkthrough** or running **Audio guide** starts reading the posted PR description as soon as GitHub returns it. With caching on, ACKtopus also sends the verified commit messages to Gemini one at a time so you can play them on demand. This can incur charges even for messages you skip. **Stop preloading** cancels the queue. Click the speaker to stop reading or close the guide to stop both. To keep only manual playback, uncheck **Read the PR description and prepare commit audio when I open a guide** in Settings. Copying a prompt in alternate mode leaves audio off.
 
 Use **Map** to see the stack, choose a commit for its message, then step through stops or individual changed lines. **Back** returns to the exact stop after a detour. **Find** searches the loaded diffs and **Callers** looks for possible calls and declarations there. These matches cannot establish that a function has no other callers.
 

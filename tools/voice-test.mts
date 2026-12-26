@@ -19,6 +19,9 @@ declare global {
     interface Window {
         fixture: {
             failLoad: boolean;
+            holdPatch?: boolean;
+            releasePatch?: () => void;
+            revisedDescription?: string;
             planner: { hold: boolean; aborted: number; release?: () => void };
             order: string[];
             errors: string[];
@@ -227,6 +230,11 @@ function installFixture() {
             else reply(packet + complete);
             return { abort() { narration.aborted++; } };
         } else if (method === 'POST' && url === 'https://api.openai.com/v1/chat/completions') {
+            if (data.includes('direct audio-guide prompt')) {
+                order.push('recipe');
+                const delta = { content: 'Discuss the boundary.' };
+                return reply('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+            }
             for (const text of [description, 'After your ACK', 'Original text absent', 'Done', 'return n + 1;', 'T1.2']) {
                 if (!data.includes(text)) errors.push('Missing planner evidence ' + text);
             }
@@ -265,10 +273,14 @@ function installFixture() {
             reply('', 405);
         } else if (url.endsWith('/pulls/12')) {
             if (window.fixture.failLoad) reply('Simulated outage', 500);
-            else reply({ title: 'Count seats', body: description, base: { sha: base }, head: { sha: head }, commits: 2 });
+            else reply({ title: 'Count seats', body: window.fixture.revisedDescription ?? description, base: { sha: base }, head: { sha: head }, commits: 2 });
         } else if (url.includes('/pulls/12/commits?')) reply(commits);
-        else if (url.endsWith('/pull/12.patch')) reply(commits.map(({ sha }, i) =>
-            `From ${sha} Mon Sep 17 00:00:00 2001\nSubject: [PATCH] ok\n\n${patches[i]}`).join(''));
+        else if (url.endsWith('/pull/12.patch')) {
+            const send = () => reply(commits.map(({ sha }, i) =>
+                `From ${sha} Mon Sep 17 00:00:00 2001\nSubject: [PATCH] ok\n\n${patches[i]}`).join(''));
+            if (window.fixture.holdPatch) window.fixture.releasePatch = send;
+            else send();
+        }
         else if (url.includes('/issues/12/comments?')) reply([comment(1, 'ACK ' + first)]);
         else if (url.includes('/pulls/12/reviews?')) reply([{ ...comment(2, ''), submitted_at: '2026-01-01T00:00:00Z' }]);
         else if (url.includes('/pulls/12/comments?')) reply([
@@ -904,6 +916,72 @@ try {
     await finishedReading(8);
     assert.equal((await requests()).length, 5, 'the PR cache control clears both persistent and in-tab recordings');
     assert.deepEqual([...errors, ...await page.evaluate(() => window.fixture.errors)], []);
+    // Metadata can arrive long before the patch. Only the PR body plays
+    // automatically. A trusted speaker press reuses the prepared message.
+    await reload();
+    await page.evaluate(() => { window.fixture.holdPatch = true; });
+    await robot.click({ delay: 620 });
+    await page.waitForFunction(() => !!window.fixture.releasePatch && window.fixture.narration.requests.length >= 3);
+    await finishedReading(1);
+    const speech = async () => (await requests()).map(r => r.input[0].content[0].text).sort();
+    assert.deepEqual(await speech(), ['Number the seats from zero. See #10.', 'Count the last item\n\nKeep the first one.',
+        'Check the inclusive boundary'].sort());
+    assert.equal(await button('Copy review').count(), 0, 'the patch is still outstanding');
+    await page.evaluate(() => window.fixture.releasePatch!());
+    await button('Copy review').waitFor();
+    await guide.locator('summary').filter({ hasText: 'Full commit message' }).click();
+    await click('Read aloud · Commit message');
+    await finishedReading(2);
+    assert.equal((await requests()).length, 3);
+    await click('Close walkthrough and stop voice');
+    await reload();
+    await robot.click({ delay: 620 });
+    await button('Copy review').waitFor();
+    await finishedReading(1);
+    await button('Stop preloading').waitFor({ state: 'detached' });
+    assert.deepEqual(await speech(), [], 'same PR and commit messages replay from disk');
+    assert.deepEqual(await page.evaluate(() => window.fixture.order), [], 'no automatic planner or voice call');
+    await click('Close walkthrough and stop voice');
+    await page.evaluate(() => { window.fixture.revisedDescription = 'Read **only** this. <!-- private template note -->'; });
+    await robot.click({ delay: 620 });
+    await finishedReading(2);
+    await button('Stop preloading').waitFor({ state: 'detached' });
+    assert.deepEqual(await speech(), ['Read only this.'], 'an edit replaces only the description recording');
+    await click('Close walkthrough and stop voice');
+    await page.evaluate(() => {
+        window.fixture.configure('llm_review_audio', false);
+        window.fixture.revisedDescription = 'Disabled.';
+    });
+    await robot.click({ delay: 620 });
+    await button('Copy review').waitFor();
+    assert.equal(await guide.locator('.ack-review-audio').count(), 0);
+    assert.equal((await requests()).length, 1, 'no automatic narration after opting out');
+    await click('Close walkthrough and stop voice');
+    await page.evaluate(() => {
+        window.fixture.configure('llm_review_audio', true);
+        window.fixture.configure('robotRecipeAction', 'audio_walkthrough');
+        window.fixture.configure('activeProvider', 'openai');
+    });
+    await reload();
+    await robot.click();
+    await finishedReading(1);
+    await page.waitForFunction(() => window.fixture.order.includes('recipe'));
+    assert.deepEqual(await speech(), [], 'the Audio guide recipe reuses the walkthrough recordings');
+    await page.getByRole('button', { name: 'Close robot panel' }).click();
+    await page.evaluate(() => {
+        window.fixture.configure('llm_gemini_key', 'new-account');
+        window.fixture.narration.hold = true;
+    });
+    await robot.click({ delay: 620 });
+    await page.waitForFunction(() => window.fixture.narration.requests.length >= 2);
+    await click('Stop preloading');
+    await page.waitForFunction(() => window.fixture.narration.aborted === 1);
+    assert.equal(await button('Read aloud · PR description').getAttribute('aria-pressed'), 'true');
+    await click('Close walkthrough and stop voice');
+    await page.waitForFunction(() => window.fixture.narration.aborted === 2);
+    assert.equal((await requests()).length, 2, 'at most one background message and no queued work after closing');
+    assert.deepEqual([...errors, ...await page.evaluate(() => window.fixture.errors)], []);
+
     console.log('Voice walkthrough passed in isolated Chrome with a local WebRTC peer.');
 } finally {
     await browser.close();

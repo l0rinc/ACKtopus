@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.484
+// @version      1.485
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -9131,6 +9131,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         exactSpeed.addEventListener('input', showSpeed);
         showSpeed();
         panel.append(readerInfo);
+        addCheckbox('Read the PR description and prepare commit audio when I open a guide', GM_getValue('llm_review_audio', true), 'review_audio');
         function addCheckbox(label, checked, key) {
             const row = document.createElement('label');
             Object.assign(row.style, {
@@ -9435,6 +9436,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                 GM_setValue(`llm_${el.dataset.optKey}`, el.checked);
             });
             const keyChanged = config.gemini.key !== GM_getValue(providerKeyStorageKey('gemini'), '');
+            if (keyChanged || !GM_getValue('llm_review_audio', true))
+                reviewAudio?.stop();
             if (keyChanged)
                 reading?.stop();
             if (keyChanged || !GM_getValue('llm_cache_enabled', true))
@@ -13751,7 +13754,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             generation_config: { speech_config: [{ voice: NARRATOR }] },
         });
     }
-    // Keep complete recordings only in this tab. The serialized request is
+    // Keep a small working set of complete recordings in this tab. The serialized request is
     // the key, so changing a word, the voice or the model cannot replay stale audio.
     const NARRATION_HZ = 24000;
     const narrationCache = new Map();
@@ -13883,6 +13886,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
     }
     function purgeNarration(scope) {
+        reviewAudio?.stop();
         clearNarrationCache();
         if (test || _ackTesting)
             return;
@@ -14313,10 +14317,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             readAloud(button, text, true);
         }, 'play');
         actions.append(voiceButton('Cancel', () => dialog.close()), play);
-        dialog.append(voiceNode('strong', '', 'Read aloud with Iapetus?'), voiceNode('div', 'hint', GEMINI_NARRATION_NOTICE + ' Future speaker clicks will use Iapetus immediately.'), actions);
+        dialog.append(voiceNode('strong', '', 'Read aloud with Iapetus?'), voiceNode('div', 'hint', GEMINI_NARRATION_NOTICE + ' Future speaker clicks will use Iapetus immediately.' +
+            (GM_getValue('llm_review_audio', true) ? ' Opening a review or audio guide will also read the PR description and prepare commit messages. You can disable this in Settings.' : '')), actions);
         dialog.onclose = () => dialog.remove();
         document.body.append(dialog);
         dialog.showModal();
+    }
+    function narrationContainsCredential(text) {
+        return JEV_SECRET_RE.test(text) || /AIza[\w-]{35}/.test(text);
     }
     function readAloud(button, text, enable = false) {
         if (!button.isConnected || document.hidden)
@@ -14334,7 +14342,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             return readingNotice('Add a Gemini API key in ACKtopus Settings to read aloud with Iapetus.');
         if (!window.AudioContext)
             return readingNotice('This browser cannot play Gemini audio.');
-        if (JEV_SECRET_RE.test(text) || /AIza[\w-]{35}/.test(text))
+        if (narrationContainsCredential(text))
             return readingNotice('Possible credential in the passage. Nothing was sent to Gemini.');
         if (enable)
             GM_setValue('read_aloud_voice', NARRATOR);
@@ -14369,6 +14377,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         document.addEventListener('turbo:before-cache', stop, { signal });
         window.addEventListener('pagehide', stop, { signal });
         void narrate(button, text, key, signal).catch(error => {
+            if (!signal.aborted && reviewAudio?.row.contains(button))
+                reviewAudio.stopQueue();
             if (!signal.aborted)
                 readingNotice(errorMessage(error) || 'Gemini narration could not play.');
         }).finally(stop);
@@ -14432,6 +14442,104 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
         element.childNodes.forEach(read);
         return parts.join('').replace(/\n{2,}/g, '\n').trim();
+    }
+    function spokenDescription(markdown) {
+        if (!markdown)
+            return '';
+        // Use an inert fragment so images, embedded forms and templates in the
+        // source Markdown never become part of the page or issue requests.
+        // The chat renderer escapes HTML for display, which would read out
+        // hidden template comments and the inside of closed details.
+        try {
+            return readableGitHubText(htmlFragment(marked.parse(markdown, { async: false, renderer: new marked.Renderer() })));
+        }
+        catch (_) {
+            return '';
+        }
+    }
+    let reviewAudio;
+    // Only an explicit opening of a guide can incur these costs. The reader
+    // handles the description while one cancellable worker prepares messages.
+    function startReviewAudio(host, event, parent) {
+        const key = GM_getValue(providerKeyStorageKey('gemini'), '');
+        if (!event?.isTrusted || test || _ackTesting || !key || !narrationEnabled() || !window.AudioContext ||
+            !GM_getValue('llm_review_audio', true) || document.hidden || voiceReview?.call || !host.isConnected)
+            return;
+        reviewAudio?.stop();
+        reading?.stop();
+        const lifetime = new window.AbortController();
+        const { signal } = lifetime;
+        const queue = new window.AbortController();
+        const scope = narrationScope(), { speaking } = narrationPace();
+        const row = voiceNode('div', 'ack-review-audio');
+        const progress = voiceNode('span');
+        const cancel = voiceButton('Stop preloading', stopQueue, 'quiet');
+        const active = () => !signal.aborted && !document.hidden && row.isConnected && scope === narrationScope() &&
+            GM_getValue('llm_review_audio', true) && narrationEnabled() && narrationPace().speaking === speaking &&
+            GM_getValue(providerKeyStorageKey('gemini'), '') === key;
+        function stopQueue() {
+            queue.abort();
+            progress.remove();
+            cancel.remove();
+            if (!row.childElementCount)
+                row.remove();
+        }
+        function stop() {
+            lifetime.abort();
+            stopQueue();
+            if (reading && row.contains(reading.button))
+                reading.stop();
+            row.remove();
+            if (reviewAudio?.row === row)
+                reviewAudio = undefined;
+        }
+        reviewAudio = { row, stop, stopQueue };
+        parent?.addEventListener('abort', stop, { once: true, signal });
+        document.addEventListener('visibilitychange', () => { if (document.hidden)
+            stop(); }, { signal });
+        window.addEventListener('pagehide', stop, { signal });
+        Object.assign(row.style, { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', fontSize: '12px', color: '#a9b7c7' });
+        host.append(row);
+        function description(markdown) {
+            if (!active() || reading || voiceReview?.call || voiceReview?.cancelPreparation)
+                return;
+            const text = spokenDescription(markdown);
+            if (!text || narrationContainsCredential(text))
+                return;
+            const button = readAloudButton('PR description', text);
+            button.classList.add('read-panel');
+            button.append('PR description');
+            row.prepend(button);
+            readAloud(button, text);
+        }
+        async function messages(texts) {
+            if (queue.signal.aborted || !active() || !GM_getValue('llm_cache_enabled', true))
+                return;
+            const safe = texts.filter(text => text.trim() && !narrationContainsCredential(text));
+            if (!safe.length)
+                return;
+            row.append(progress, cancel);
+            try {
+                for (const [index, text] of safe.entries()) {
+                    progress.textContent = `Commit audio ${index + 1}/${safe.length}`;
+                    for (const part of narrationPassages(text)) {
+                        if (queue.signal.aborted || !active() || !GM_getValue('llm_cache_enabled', true))
+                            return;
+                        if (part.trim())
+                            await requestPassage(narrationPayload(part, speaking), key, queue.signal);
+                    }
+                }
+            }
+            catch (error) {
+                if (!queue.signal.aborted && active())
+                    readingNotice('Commit audio paused. ' + errorMessage(error));
+            }
+            finally {
+                progress.remove();
+                cancel.remove();
+            }
+        }
+        return { description, messages, stop };
     }
     // --- Voice review ---
     // A call belongs to one PR across GitHub's in-page navigation, or one standalone
@@ -14638,9 +14746,28 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     function voiceCommitTitle(commit) {
         return commit.message.split('\n', 1)[0] || commit.sha.slice(0, 10);
     }
+    // Both entry points use the same fresh, posted text. Start narration as
+    // soon as the body arrives, even if a large patch is still downloading.
+    async function loadVoiceStack(api, audio) {
+        const fresh = { freshForMs: 0 };
+        const [details, list] = await Promise.all([
+            gmFetch(api, fresh).then(details => {
+                audio?.description(details.body || '');
+                return details;
+            }),
+            fetchPagedGithubRows(n => `${api}/commits?per_page=100&page=${n}`, 3, url => gmFetch(url, fresh)),
+        ]);
+        if (!isFullSha(details.head?.sha) || !isFullSha(details.base?.sha) || list.at(-1)?.sha !== details.head.sha ||
+            list.some(c => !isFullSha(c.sha)) || new Set(list.map(c => c.sha)).size !== list.length ||
+            (details.commits && list.length !== details.commits)) {
+            throw new Error('The PR and commit list disagree or the list is incomplete. Refresh before starting.');
+        }
+        void audio?.messages(list.map(commitMessageText));
+        return { details, list };
+    }
     // Acquire mutable metadata once per explicit review. Never blend a new PR
     // head with an old stack, or silently substitute HEAD for a historical view.
-    async function loadVoiceReview(signal, stage) {
+    async function loadVoiceReview(signal, stage, audio) {
         const scope = voiceReviewScope();
         const page = jevReviewPageContext();
         const repo = page || parseGitHubRepoPath();
@@ -14671,20 +14798,14 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
         if (page) {
             const api = `${root}/pulls/${page.pr}`;
-            const [details, list, mbox] = await Promise.all([
-                gmFetch(api, fresh),
-                fetchPagedGithubRows((n) => `${api}/commits?per_page=100&page=${n}`, 3, (url) => gmFetch(url, fresh)),
+            const [{ details, list }, mbox] = await Promise.all([
+                loadVoiceStack(api, audio),
                 fetchGithubDiffOrPatchText(`https://github.com/${owner}/${name}/pull/${page.pr}.patch`, api, 'patch', fresh)
                     .catch(() => ''),
             ]);
             check();
             Object.assign(review, { title: details.title, description: details.body || '', updatedAt: details.updated_at,
                 head: details.head?.sha, base: details.base?.sha, author: details.user?.login, state: details.state });
-            if (!isFullSha(review.head) || !isFullSha(review.base) || list.at(-1)?.sha !== review.head ||
-                list.some((c) => !isFullSha(c.sha)) || new Set(list.map((c) => c.sha)).size !== list.length ||
-                (details.commits && list.length !== details.commits)) {
-                throw new Error('The PR and commit list disagree or the list is incomplete. Refresh before starting.');
-            }
             stage(2, `Checking the revisions and indexing changes in ${list.length} commits…`);
             const sections = voicePatchSections(mbox, list);
             let retries = 0;
@@ -14703,6 +14824,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             check();
             if (!viewed || !isFullSha(item.sha) || !item.sha.startsWith(viewed))
                 throw new Error('Cannot verify this commit.');
+            if (!page)
+                void audio?.messages([commitMessageText(item)]);
             stage(2, 'Loading both sides of the selected commit…');
             const patch = voicePatchSections(await fetchFullCommitPatch(repo, item.sha), [item]).get(item.sha);
             check();
@@ -17514,7 +17637,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const { review } = deck;
         if (!review)
             return;
-        body.append(voiceNode('div', 'tag', 'Overview · ' + review.head.slice(0, 10)), voicePassage('Title', review.title, 'headline'), voicePassage('Overview', review.opening || review.description));
+        body.append(voiceNode('div', 'tag', 'Overview · ' + review.head.slice(0, 10)), voicePassage('Title', review.title, 'headline'), voicePassage('Overview', review.opening || spokenDescription(review.description)));
         if (review.history?.vote || review.history?.decision) {
             body.append(voicePassage('Previous review', voiceHistoryBrief(review, 'panel'), 'hint'));
         }
@@ -18024,7 +18147,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
     function voiceVisit(deck, body, nav, position, note, { remember = true, speak = false } = {}) {
         if (!position || !deck.review || !deck.current())
             return;
-        if (reading && (deck.panel.contains(reading.button) || reading.button.closest('.ack-voice-card')))
+        if (reading && !reading.button.closest('.ack-review-audio') &&
+            (deck.panel.contains(reading.button) || reading.button.closest('.ack-voice-card')))
             reading.stop();
         const previous = deck.position;
         if ((position.outline || position.followUp) && !position.route) {
@@ -18091,7 +18215,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         };
         return { setup, stage };
     }
-    function openVoiceReview(button) {
+    function openVoiceReview(button, event) {
         const scope = voiceReviewScope();
         if (test || !scope || document.hidden)
             return;
@@ -18306,7 +18430,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         async function prepare(event, talk) {
             if (!event.isTrusted || !current() || !deck.review || deck.cancelPreparation || deck.call)
                 return;
-            reading?.stop();
+            if (!reading?.button.closest('.ack-review-audio'))
+                reading?.stop();
             if (talk && (!window.RTCPeerConnection || !window.navigator.mediaDevices?.getUserMedia)) {
                 return deck.status('This browser does not support a WebRTC microphone. Guide only is available.');
             }
@@ -18337,6 +18462,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                     deck.stage(4, (deck.review.sampled ? 'Guide prepared from excerpts.' : 'Guide ready.') + ' Choose Start voice to use your microphone.', true);
                 }
                 if (talk && current() && !document.hidden) {
+                    reading?.stop();
                     lastFocus = '';
                     deck.call = createVoiceCall(deck);
                     void deck.call.connect();
@@ -18471,7 +18597,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         window.addEventListener('pagehide', close, { signal });
         updateFocus();
         deck.stage(1, parsePR() ? 'Loading the PR description, commit messages and patches…' : 'Loading the selected revision from GitHub…');
-        loadVoiceReview(signal, deck.stage).then(async (review) => {
+        const audio = startReviewAudio(top, event, signal);
+        loadVoiceReview(signal, deck.stage, audio).then(async (review) => {
             if (!current())
                 return;
             if (hasConcretePullRequest(review.repo)) {
@@ -18502,8 +18629,9 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             if (!current())
                 return;
             deck.failed = true;
+            audio?.stop();
             deck.stage(0, 'Cannot load the review. ' + voiceExcerpt(errorMessage(e), 230));
-            controls.append(voiceButton('Retry', () => openVoiceReview(button), 'main'));
+            controls.append(voiceButton('Retry', event => openVoiceReview(button, event), 'main'));
         });
     }
     function buildChatPanel(opts = {}) {
@@ -20105,7 +20233,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         }
     }
     // --- Chat Dispatcher (replaces old Analyze button) ---
-    async function runAnalysis(wrapper, recipe = 'chat', opts = {}) {
+    async function runAnalysis(wrapper, recipe = 'chat', opts = {}, event) {
         if (recipe === 'infographic') {
             await runPRInfographic(wrapper, opts);
             return;
@@ -20118,6 +20246,15 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             old.remove();
         const panel = buildChatPanel({ initialRecipe: recipe, promptOnly });
         wrapper.appendChild(panel);
+        if (recipe === 'audio_walkthrough' && !promptOnly) {
+            const pr = jevReviewPageContext();
+            if (!pr || !hasConcretePullRequest(pr))
+                return;
+            const audio = startReviewAudio(panel.firstElementChild, event);
+            if (audio)
+                void loadVoiceStack(`https://api.github.com/repos/${pr.owner}/${pr.repo}/pulls/${pr.pr}`, audio)
+                    .catch(() => audio.stop());
+        }
     }
     // --- Proofread ---
     function diffPart(part) {
@@ -28609,6 +28746,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         new MutationObserver((mutations) => {
             if (reading && !reading.button.isConnected)
                 reading.stop();
+            if (reviewAudio && !reviewAudio.row.isConnected)
+                reviewAudio.stop();
             if (_ackTesting || !shouldRunEditorInjectors())
                 return;
             mutations = mutations.filter(mutationChangesGitHubContent);
@@ -36976,7 +37115,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 if (!button.isConnected)
                     return;
                 held = true;
-                open(button);
+                open(button, event);
             }, 500);
         });
         for (const name of ['pointerup', 'pointerleave', 'pointercancel', 'blur'])
@@ -37004,9 +37143,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const robotActionLabel = (action) => ackAlternateMode && action.alternateLabel ? action.alternateLabel : action.label;
         const robotAlternateSuffix = (action) => ackAlternateMode && isAlternateCopyAction(action.key) ? ` ${ALTERNATE_COPY_HINT}` : '';
         const robotAlternateTitle = (action) => `${action.tip}${isAlternateCopyAction(action.key) ? `\nAlternate mode: copy the request or visual prompt instead of running it.\n${ALTERNATE_MODE_TOGGLE_HINT}` : ''}`;
-        const runRobotAction = async (action) => {
+        const runRobotAction = async (action, event) => {
             const promptOnly = usesAlternateToolbarMode() && isAlternateCopyAction(action.key);
-            await runAnalysis(wrapper, action.key, { promptOnly });
+            await runAnalysis(wrapper, action.key, { promptOnly }, event);
         };
         const mainBtn = document.createElement('button');
         const hasVoice = !!voiceReviewScope();
@@ -37023,7 +37162,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         Object.assign(mainBtn.style, SPLIT_MAIN_BUTTON_STYLE);
         mainBtn.addEventListener('mouseenter', () => (mainBtn.style.background = '#30363d'));
         mainBtn.addEventListener('mouseleave', () => (mainBtn.style.background = '#21262d'));
-        mainBtn.addEventListener('click', async function () {
+        mainBtn.addEventListener('click', async function (event) {
             const action = getAction();
             const promptOnly = usesAlternateToolbarMode() && isAlternateCopyAction(action.key);
             const existing = document.getElementById('acktopus-analysis');
@@ -37031,7 +37170,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 existing.remove();
                 return;
             }
-            await runRobotAction(action);
+            await runRobotAction(action, event);
         });
         const dropBtn = document.createElement('button');
         dropBtn.textContent = '▾';
@@ -37043,9 +37182,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         menu.dataset.ackToolbarDropdownId = 'robot-recipe';
         Object.assign(menu.style, TOOLBAR_MENU_STYLE);
         if (hasVoice) {
-            const guide = createBtn('🎙 Review walkthrough', () => {
+            const guide = createBtn('🎙 Review walkthrough', event => {
                 menu.style.display = 'none';
-                openVoiceReview(mainBtn);
+                openVoiceReview(mainBtn, event);
             }, 'Open the guide without turning on the microphone');
             Object.assign(guide.style, TOOLBAR_MENU_ITEM_STYLE, { width: '100%', textAlign: 'left' });
             menu.appendChild(guide);
@@ -37064,7 +37203,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 item.textContent = `${action.emoji} ${robotActionLabel(action)}${robotAlternateSuffix(action)}`;
             };
             registerAlternateRenderer(item, renderItem);
-            item.addEventListener('click', async () => {
+            item.addEventListener('click', async (event) => {
                 selectedAction = action.key;
                 GM_setValue('robotRecipeAction', action.key);
                 updateMainLabel();
@@ -37073,7 +37212,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                         child.style.background = 'transparent';
                 item.style.background = '#30363d';
                 menu.style.display = 'none';
-                await runRobotAction(action);
+                await runRobotAction(action, event);
             });
             menu.appendChild(item);
         }
@@ -37452,7 +37591,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         if (!onCompare)
             toolbar.appendChild(buildRobotRecipeGroup(wrapper));
         else if (voiceReviewScope()) {
-            const guide = createBtn('🤖', () => openVoiceReview(guide), 'Review walkthrough with optional voice');
+            const guide = createBtn('🤖', event => openVoiceReview(guide, event), 'Review walkthrough with optional voice');
             attachReviewHold(guide);
             guide.style.padding = '4px 8px';
             toolbar.appendChild(guide);
@@ -40257,6 +40396,14 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         body.querySelector('details').open = true;
         ackAssert(voicePanelText(body).includes('A counting term.'));
         ackAssert(button.title.includes('Gemini AI · Iapetus'));
+    });
+    ackTest('Review audio reads posted Markdown without narrating hidden templates or link destinations', () => {
+        ackEq(spokenDescription('**Title** [link](https://example.org) <!-- note -->'), 'Title link');
+        ackEq(spokenDescription('<details><summary>More</summary>Hidden</details>'), 'More');
+        ackEq(spokenDescription('`<!-- code -->`'), '<!-- code -->');
+        ackEq(spokenDescription('<!-- template -->'), '');
+        ackAssert(narrationContainsCredential('Test ' + 'AIza' + 'a'.repeat(35)));
+        ackAssert(!narrationContainsCredential('Count the last item.'));
     });
     ackTest('Gemini narration keeps the transcript exact and the speaking style separate', () => {
         const text = 'a'.repeat(179) + '😀\nCould we use std::optional<int>?\n\n' +
@@ -61929,7 +62076,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         ackAssert(actions.includes("alternateLabel: 'Audio briefing'"), 'alternate audio action is labeled as a briefing');
         ackAssert(actions.includes("alternateLabel: 'Infographic prompt'"), 'alternate image action is labeled as a prompt');
         ackAssert(fn.includes("GM_setValue('robotRecipeAction'"), 'persists selected robot recipe');
-        ackAssert(fn.includes('runRobotAction(action)'), 'dispatches selected recipe through the shared runner');
+        ackAssert(fn.includes('runRobotAction(action, event)'), 'dispatches the selected recipe with its activation event');
         ackAssert(fn.includes('usesAlternateToolbarMode()'), 'robot recipe group checks the shared toolbar mode');
         ackAssert(fn.includes('isAlternateCopyAction(action.key)'), 'alternate copy applies to prompt and visual actions');
         ackAssert(fn.includes('robotActionLabel(action)'), 'renders the current recipe label');
