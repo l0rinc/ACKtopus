@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.503
+// @version      1.504
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -20492,12 +20492,13 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const initialTarget = buildInfographicTarget(pr, {}, location.pathname, displayProvider);
         const card = addInfographicCard(panel, initialTarget.label, PROVIDER_META[displayProvider]?.color || PROVIDER_META.openai.color);
         const context = () => JSON.stringify([
-            location.pathname, _llmCacheEpoch, llmCacheScope(promptProvider),
+            location.pathname, llmCacheScope(promptProvider),
             imageProvider && imageProvider !== promptProvider ? llmCacheScope(imageProvider) : null,
         ]);
-        const initialContext = context();
-        function current() {
-            if (panel.isConnected && initialContext === context())
+        const initialContext = context(), epoch = _llmCacheEpoch;
+        // Clearing the cache stops further requests, but keep an image already paid for
+        function current(paid = false) {
+            if (panel.isConnected && initialContext === context() && (paid || epoch === _llmCacheEpoch))
                 return true;
             card.close();
             return false;
@@ -20526,11 +20527,11 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             }
             card.setStatus(`Generating image with ${imageModel}...`);
             const { image, cached } = await infographicForPrompt(pr, target, prompt, imageProvider);
-            if (current())
+            if (current(true))
                 card.resolve({ ...image, prompt, scope: target.scope }, { cached });
         }
         catch (e) {
-            if (current())
+            if (current(true))
                 card.reject(e, { prompt, model: imageModel });
         }
     }
@@ -25492,6 +25493,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         jevPageScheduled++;
         const routePath = location.pathname;
         const routeHref = location.href;
+        const cacheEpoch = _llmCacheEpoch;
         const stillCurrent = () => epoch === jevEpoch && location.pathname === routePath &&
             (kind !== 'pr_list' || location.href === routeHref) && readingEnabled();
         const canSend = () => stillCurrent() && jevEnabled() && pr.targetsCurrent?.() !== false;
@@ -25525,10 +25527,12 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                         waiting: jevJobs.length,
                     }, { key: kind, intervalMs: 2000 });
                     const result = await jevPost(kind, state, questions, 0, pageKey, canSend);
-                    if (!result || epoch !== jevEpoch || !jevEnabled())
+                    if (!result || epoch !== jevEpoch)
                         return resolve(null);
-                    jevWriteCache([{ id, result, prKey: pullRequestKey(pr) }]);
-                    if (!stillCurrent())
+                    // Another request can start a pause while this paid reply is on its way
+                    if (cacheEpoch === _llmCacheEpoch)
+                        jevWriteCache([{ id, result, prKey: pullRequestKey(pr) }]);
+                    if (!jevEnabled() || !stillCurrent())
                         return resolve(null);
                     const completed = jevDiagnosticCount('completed', kind);
                     jevDiagnostic('request completed', {
@@ -43033,6 +43037,23 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(await request, null, 'the old page does not receive an annotation');
             ackDeepEq(jevReadCache(id), result, 'revisiting can reuse the already paid result');
             ackEq(jevPending.get(id), replacement, 'an older completion cannot remove a replacement request');
+            jevPending.delete(id);
+            jevDeleteCacheForPR('audit/jev#1');
+            history.replaceState(null, '', oldUrl);
+            const paused = jevEvaluate(pr, 'hunk', state);
+            await Promise.resolve();
+            jevEnabled = () => false;
+            finish(result);
+            ackEq(await paused, null, 'nothing is annotated during a pause');
+            ackDeepEq(jevReadCache(id), result, 'a pause started by another request keeps the paid result');
+            jevDeleteCacheForPR('audit/jev#1');
+            jevEnabled = () => true;
+            const cleared = jevEvaluate(pr, 'hunk', state);
+            await Promise.resolve();
+            _llmCacheEpoch++;
+            finish(result);
+            ackDeepEq(await cleared, result, 'shown on the page');
+            ackEq(jevReadCache(id), null, 'a late result cannot undo a clear');
         }
         finally {
             jevPending.delete(id);
