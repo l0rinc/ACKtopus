@@ -8,6 +8,8 @@ interface MockRequest {
     method: string;
     url: string;
     data?: string;
+    headers?: Record<string, string>;
+    anonymous?: boolean;
     onload?(response: { status: number; responseText: string; responseHeaders: string }): void;
 }
 
@@ -18,10 +20,19 @@ declare global {
             order: string[];
             errors: string[];
             tracks: MediaStreamTrack[];
+            allowMicrophone(): void;
             messages: string[];
             start: string;
             spoken: string[];
             finishSpeech(): void;
+            configure(key: string, value: unknown): void;
+            narration: {
+                requests: string[];
+                played: number;
+                aborted: number;
+                hold: boolean;
+                release(): void;
+            };
             clipboard: string;
             saved(): string;
             pending(): void;
@@ -66,21 +77,52 @@ function installFixture() {
         ] }],
     };
     const spoken: string[] = [];
+    // Decode and play 100ms of silence with the browser's own Web Audio
+    // implementation under the same restrictive page policy as the guide.
+    const silent = new Uint8Array(44 + 4800);
+    const wav = new DataView(silent.buffer);
+    const stamp = (offset: number, text: string) => silent.set(new TextEncoder().encode(text), offset);
+    stamp(0, 'RIFF');
+    wav.setUint32(4, silent.length - 8, true);
+    stamp(8, 'WAVEfmt ');
+    wav.setUint32(16, 16, true);
+    wav.setUint16(20, 1, true);
+    wav.setUint16(22, 1, true);
+    wav.setUint32(24, 24000, true);
+    wav.setUint32(28, 48000, true);
+    wav.setUint16(32, 2, true);
+    wav.setUint16(34, 16, true);
+    stamp(36, 'data');
+    wav.setUint32(40, silent.length - 44, true);
+    const audio = btoa(String.fromCharCode(...silent));
+    const narration = { requests: [] as string[], played: 0, aborted: 0, hold: false, release() {} };
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (...args) {
+        if (Math.abs((this.buffer?.duration ?? 0) - .1) > .001) errors.push('Unexpected WAV duration');
+        narration.played++;
+        start.apply(this, args);
+    };
     let speaking: SpeechSynthesisUtterance | undefined;
     const localVoice = window.speechSynthesis?.getVoices().find(v => v.localService && /^en\b/i.test(v.lang));
     if (!localVoice) Object.defineProperty(window, 'SpeechSynthesisUtterance', { value: class extends EventTarget {
         text: string;
         constructor(text: string) { super(); this.text = text; }
     } });
-    Object.defineProperty(window, 'speechSynthesis', { value: Object.assign(new EventTarget(), {
-        getVoices: () => [{ lang: 'en-US', default: true, localService: false }, localVoice || { lang: 'en-GB', localService: true }],
+    const synth = Object.assign(new EventTarget(), {
+        speaking: false,
+        getVoices: () => [{ lang: 'en-US', default: true, localService: false }, localVoice || { lang: 'en_GB', localService: true }],
         speak(utterance: SpeechSynthesisUtterance) {
             if (speaking || !utterance.voice?.localService) errors.push('Overlapping or remote speech');
             spoken.push(utterance.text);
             speaking = utterance;
         },
-        cancel() { speaking = undefined; },
-    }) });
+        cancel() {
+            speaking = undefined;
+            synth.speaking = true;
+            queueMicrotask(() => { synth.speaking = false; });
+        },
+    });
+    Object.defineProperty(window, 'speechSynthesis', { value: synth });
     let lane: RTCDataChannel;
     function tool(name: string, args: object) {
         const id = crypto.randomUUID();
@@ -91,6 +133,8 @@ function installFixture() {
     }
     window.fixture = {
         failLoad: false, order, errors, messages, tracks, start: '', spoken, clipboard: '',
+        allowMicrophone() { throw new Error('Microphone permission not requested yet'); },
+        configure: (key, value) => values.set(key, value), narration,
         saved: () => JSON.stringify([...values]),
         pending() {
             values.set('github_pat', 'fixture-read-only');
@@ -150,6 +194,7 @@ function installFixture() {
     navigator.mediaDevices.getUserMedia = async (options) => {
         if (options?.video !== false) throw new Error('Unexpected camera request');
         order.push('mic');
+        await new Promise<void>(resolve => { window.fixture.allowMicrophone = resolve; });
         const stream = await microphone(options);
         tracks.push(...stream.getTracks());
         return stream;
@@ -178,11 +223,21 @@ function installFixture() {
         });
         return peer.localDescription!.sdp;
     }
-    function request({ method, url, data = '', onload }: MockRequest) {
+    function request({ method, url, data = '', onload, anonymous, headers }: MockRequest) {
         const reply = (value: unknown, status = 200) => queueMicrotask(() => onload?.({
             status, responseText: typeof value === 'string' ? value : JSON.stringify(value), responseHeaders: '',
         }));
-        if (method === 'POST' && url === 'https://api.openai.com/v1/chat/completions') {
+        if (method === 'POST' && url === 'https://generativelanguage.googleapis.com/v1beta/interactions') {
+            if (!anonymous || headers?.['x-goog-api-key'] !== values.get('llm_gemini_key')) errors.push('Wrong narration credentials');
+            narration.requests.push(data);
+            const send = () => reply({
+                status: 'completed', usage: { total_input_tokens: 12, total_output_tokens: 3 },
+                steps: [{ type: 'model_output', content: [{ type: 'audio', mime_type: 'audio/wav', data: audio }] }],
+            });
+            if (narration.hold) narration.release = send;
+            else send();
+            return { abort() { narration.aborted++; } };
+        } else if (method === 'POST' && url === 'https://api.openai.com/v1/chat/completions') {
             order.push('plan');
             for (const text of [description, 'After your ACK', 'Original text absent', 'Done', 'return n + 1;', 'T1.2']) {
                 if (!data.includes(text)) errors.push('Missing planner evidence ' + text);
@@ -206,8 +261,12 @@ function installFixture() {
                 path: 'test.cc', line: 4, url: 'https://github.com/org/demo/pull/12#discussion_r' + databaseId,
             }));
             reply({ data: { repository: { pullRequest: { viewerLatestReview: { state: 'PENDING', comments: { nodes } } } } } });
+        } else if (method === 'POST' && url === 'https://api.github.com/graphql' &&
+            data.includes('HEAD_REF_FORCE_PUSHED_EVENT') && !data.includes('mutation')) {
+            reply({ data: { repository: { pullRequest: { timelineItems: { nodes: [] } } } } });
         } else if (!['GET', 'HEAD'].includes(method)) {
-            errors.push(`Unexpected ${method} ${url}`);
+            const operation = url.endsWith('/graphql') ? JSON.parse(data).query.slice(0, 180) : '';
+            errors.push(`Unexpected ${method} ${url} ${operation}`);
             reply('', 405);
         } else if (url.endsWith('/pulls/12')) {
             if (window.fixture.failLoad) reply('Simulated outage', 500);
@@ -296,6 +355,49 @@ try {
     await page.evaluate(() => window.fixture.finishSpeech());
     assert.match(await page.evaluate(() => window.fixture.spoken.join(' ')), /Before\. .*last seat\. After\. Count the last seat too\./);
     assert.deepEqual(await page.evaluate(() => window.fixture.order), ['plan']);
+    const picker = page.getByRole('dialog', { name: 'Choose a reading voice' });
+    const once = picker.getByRole('button', { name: 'Read once' });
+    const choose = (label: string) => button('Read aloud · ' + label).click({ modifiers: ['Shift'] });
+    const finishedReading = (played: number) => page.waitForFunction(n =>
+        window.fixture.narration.played >= n && !document.querySelector('.ack-read-aloud[aria-pressed=true]'), played);
+    const requests = () => page.evaluate(() => window.fixture.narration.requests.map(s => JSON.parse(s)));
+    await choose('Before');
+    assert.equal(await once.isDisabled(), true, 'a Gemini key is required');
+    await page.keyboard.press('Escape');
+    await picker.waitFor({ state: 'hidden' });
+    await page.evaluate(() => window.fixture.configure('llm_gemini_key', 'speech-fixture'));
+    await choose('Before');
+    await once.evaluate(el => (el as HTMLButtonElement).click());
+    assert.deepEqual(await requests(), [], 'only a trusted click can start AI narration');
+    await once.click();
+    await finishedReading(2);
+    const firstReading = await requests();
+    assert.equal(firstReading.length, 2);
+    assert.equal(firstReading.map(r => r.input[0].content[0].text).join(''),
+        'We numbered the seats starting at zero. '.repeat(10) + 'The old count missed the last seat.');
+    for (const body of firstReading) {
+        assert.equal(body.model, 'gemini-3.8-flash-tts');
+        assert.equal(body.store, false);
+        assert.deepEqual(body.generation_config.speech_config, [{ voice: 'Sulafat' }]);
+        assert.doesNotMatch(JSON.stringify(body), /Count the last seat too|speech-fixture|return n|unpublished draft/);
+    }
+    await choose('Before');
+    await once.click();
+    await finishedReading(4);
+    assert.equal((await requests()).length, 2, 'replay uses the two cached WAVs');
+    await choose('Before');
+    await picker.locator('select').selectOption('Charon');
+    await once.click();
+    await finishedReading(6);
+    assert.equal((await requests()).length, 4, 'different voices never share audio');
+    const settings = Object.fromEntries(JSON.parse(await page.evaluate(() => window.fixture.saved())));
+    assert.equal(settings.llm_usage_gemini.calls, 4, 'bill only fresh audio');
+    assert.doesNotMatch(JSON.stringify(settings), /UklGR|speech_metadata|Charon/);
+    await click('Read aloud · Before');
+    await click('Read aloud · After');
+    await page.evaluate(() => window.fixture.finishSpeech());
+    assert.equal(await page.evaluate(() => window.fixture.spoken.at(-1)), 'Count the last seat too.');
+    assert.equal((await requests()).length, 4, 'one-off reading leaves the on-device default in place');
     await click('Follow-up');
     await guide.locator('[data-branch="F1"]').click();
     await guide.getByText('Original text absent', { exact: false }).waitFor();
@@ -305,12 +407,31 @@ try {
     for (const step of ['T1', 'T1.check', 'T1.2']) await guide.locator(`[data-branch="${step}"]`).click();
     await guide.locator('.test-card .line').click();
     await click('Start voice');
+    await page.waitForFunction(() => window.fixture.order.includes('mic'));
+    await click('Read aloud · Current view');
+    await page.getByRole('status').filter({ hasText: 'voice call to connect' }).waitFor();
+    assert.equal(await button('Read aloud · Current view').getAttribute('aria-pressed'), 'false');
+    await page.evaluate(() => window.fixture.allowMicrophone());
     await click('Mute');
     await click('Read aloud · Current view');
     await click('Stop reading');
     assert.equal(await page.evaluate(() => window.fixture.tracks[0].enabled), false);
     assert.match(await page.evaluate(() => window.fixture.start), /Resume at review stop 2\.1 R4/);
     await click('Unmute');
+    await page.evaluate(() => { window.fixture.narration.hold = true; });
+    await choose('Current view');
+    await once.click();
+    await page.waitForFunction(() => window.fixture.narration.requests.length === 5);
+    assert.equal(await page.evaluate(() => window.fixture.tracks[0].enabled), false, 'paused while preparing narration');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => window.fixture.narration.aborted), 1);
+    assert.equal(await page.evaluate(() => window.fixture.tracks[0].enabled), true);
+    await page.evaluate(() => { window.fixture.narration.hold = false; window.fixture.narration.release(); });
+    await choose('Current view');
+    await once.click();
+    await finishedReading(7);
+    assert.equal(await page.evaluate(() => window.fixture.tracks[0].enabled), true, 'mic restored after playback');
+    assert.equal(await page.evaluate(() => window.fixture.narration.played), (await requests()).length + 1, 'the late response never played');
     await click('Read aloud · Current view');
     assert.equal(await page.evaluate(() => window.fixture.tracks[0].enabled), false);
     await page.evaluate(() => window.fixture.finishSpeech());
@@ -586,6 +707,46 @@ try {
     assert.deepEqual(await page.evaluate(() => window.fixture.order), ['plan', 'mic', 'live']);
     await click('Close walkthrough and stop voice');
     assert.equal(await page.locator('.ack-voice-row, .ack-voice-card, [data-ack-voice-line]').count(), 0);
+    const passage = 'Use std::optional<int>. Keep both branches.';
+    const previous = (await requests()).length;
+    await page.evaluate(text => {
+        const row = document.createElement('div');
+        row.id = 'issuecomment-54321';
+        row.className = 'timeline-comment';
+        row.innerHTML = '<div class="timeline-comment-header"><a class="author" href="/reviewer">reviewer</a>' +
+            '<button aria-label="Comment actions">More</button></div><div class="comment-body markdown-body"><p></p>' +
+            '<details><summary>Example</summary>Collapsed detail</details><textarea>Unpublished draft</textarea>' +
+            '<span style="display:none">Hidden preview</span></div>';
+        row.querySelector('p')!.textContent = text;
+        document.querySelector('main')!.append(row);
+    }, passage);
+    const reader = page.locator('#issuecomment-54321 .ack-read-aloud');
+    await reader.click({ modifiers: ['Shift'] });
+    await picker.locator('select').selectOption('Iapetus');
+    await picker.getByRole('checkbox', { name: 'Use by default' }).check();
+    await picker.getByRole('button', { name: 'Save and read' }).click();
+    await page.waitForFunction(n => window.fixture.narration.requests.length === n + 1, previous);
+    await page.locator('#issuecomment-54321 .ack-read-aloud[aria-pressed="false"]').waitFor();
+    assert.match((await reader.getAttribute('title'))!, /Gemini AI · Iapetus/);
+    const commentReading = (await requests()).at(-1);
+    assert.equal(commentReading.input[0].content[0].text, passage + '\nExample');
+    assert.equal(commentReading.generation_config.speech_config[0].voice, 'Iapetus');
+    await page.evaluate(() => window.fixture.configure('read_aloud_voice', ''));
+    await reader.click();
+    await page.evaluate(() => window.fixture.finishSpeech());
+    assert.equal((await requests()).length, previous + 1, 'an older tab respects a switch back to local');
+    assert.equal(await page.evaluate(() => window.fixture.spoken.at(-1)), 'Example');
+    await page.evaluate(() => {
+        window.fixture.configure('read_aloud_voice', 'Iapetus');
+        window.dispatchEvent(new Event('focus'));
+        document.querySelector('#issuecomment-54321 p')!.textContent = 'After an edit.';
+        window.fixture.narration.hold = true;
+    });
+    await reader.click();
+    await page.waitForFunction(n => window.fixture.narration.requests.length === n + 2, previous);
+    await page.locator('#issuecomment-54321').evaluate(el => el.remove());
+    await page.waitForFunction(() => window.fixture.narration.aborted === 2);
+    assert.deepEqual([...errors, ...await page.evaluate(() => window.fixture.errors)], []);
     console.log('Voice walkthrough passed in isolated Chrome with a local WebRTC peer.');
 } finally {
     await browser.close();
