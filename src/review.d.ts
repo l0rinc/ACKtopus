@@ -284,7 +284,7 @@ interface VoiceDeck {
     notebook?: VoiceNotebook;
     page?: {
         card: HTMLElement;
-        render(scroll?: boolean): Element | null;
+        render(scroll?: boolean, note?: string): Element | null;
         open(): Promise<string>;
         detach(): void;
         close(): void;

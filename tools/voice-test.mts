@@ -486,6 +486,18 @@ try {
     assert.equal(await taskInput.evaluate(el => el === document.activeElement), true);
     assert.equal(await page.locator('tr:has([data-ack-voice-line]) + .ack-voice-row').count(), 1);
     await click('Cancel');
+    await page.locator('.blob-code').hover();
+    await guide.locator('.focus').filter({ hasText: 'R2' }).waitFor({ state: 'attached' });
+    await page.evaluate(() => window.fixture.send('focus', '', '', 'Inspect the selected line.'));
+    const callout = page.locator('.ack-voice-note');
+    await callout.filter({ hasText: 'Inspect the selected line.' }).waitFor();
+    assert.ok(await callout.evaluate(el => {
+        const code = document.querySelector('.blob-code')!;
+        const range = document.createRange();
+        range.selectNodeContents(code);
+        const note = el.getBoundingClientRect();
+        return note.left > range.getBoundingClientRect().right && note.right <= code.getBoundingClientRect().right;
+    }), 'a compact bar above the code leaves space for a note beside the line');
     // No router, no hard navigation. A model request must not cost us a call.
     await page.evaluate(() => window.fixture.send('open', '2.1', 'R4'));
     await guide.locator('a.page-link.manual').waitFor();
@@ -600,8 +612,21 @@ try {
     assert.ok(layout.card.width >= 500 && layout.card.top > layout.controls.bottom, 'the annotation fits below the controls');
     await click('Panel');
     assert.equal(await page.locator('.ack-voice-card').count(), 0);
+    await page.evaluate(() => window.fixture.send('open', '2', ''));
+    await guide.getByText(/Waiting for GitHub to render/).waitFor();
+    await page.evaluate(() => {
+        const heading = document.createElement('h2');
+        heading.dataset.testid = 'commit-title';
+        heading.textContent = 'Check the last seat';
+        document.querySelector('main')!.prepend(heading);
+    });
+    await guide.getByText('GitHub · Commit 2', { exact: true }).waitFor();
+    await page.evaluate(() => window.fixture.send('open', '2.1', 'R4', 'Expect five seats.'));
+    await guide.getByText('GitHub · test.cc · R4', { exact: true }).waitFor();
+    await callout.filter({ hasText: 'Expect five seats.' }).waitFor();
     await click('In page');
     assert.equal(await page.locator('.ack-voice-card').count(), 1);
+    assert.equal(await callout.count(), 0, 'the inline card replaces the floating note');
     await page.evaluate(() => {
         const comment = document.createElement('div');
         comment.className = 'timeline-comment';

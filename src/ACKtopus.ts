@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.478
+// @version      1.479
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -16957,7 +16957,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
 .ack-voice-card .nav .bar:nth-child(3) { flex-basis:100% }
 @media(max-width:760px) { .ack-voice-card .compare { grid-template-columns:1fr } }
 [data-ack-voice-line] { outline:2px solid #d59d34 !important; outline-offset:-2px }
-.ack-voice-note { position:fixed; pointer-events:none; z-index:2147482999; padding:6px 10px; max-width:min(380px,90vw);
+.ack-voice-note { position:fixed; pointer-events:none; z-index:2147482999; padding:6px 10px; box-sizing:border-box; width:max-content; max-width:min(380px,90vw);
     color:#ffdfab; background:#30291f; border:1px solid #926e37; border-radius:7px; box-shadow:0 4px 20px #0004;
     white-space:normal; font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; overflow-wrap:anywhere }
 @media (max-height:620px) { #ack-voice-review { top:8px; max-height:calc(100dvh - 72px); overflow:auto } #ack-voice-review .body { flex:none } }
@@ -17299,6 +17299,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             card.scrollIntoView({ block: 'start', inline: 'nearest' }), 'quiet return-guide'));
         let inline = true, following = false, atThread = false;
         let destination: VoicePosition | undefined;
+        let detail = '';
         let href: Promise<string> = Promise.resolve('');
         let retry: number | undefined;
         let sequence = 0;
@@ -17322,9 +17323,10 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             render();
             deck.panel.classList.remove('mini');
         }
-        function render(scroll = false) {
+        function render(scroll = false, note?: string) {
             const { review, position } = deck;
             if (!review || !deck.current()) return null;
+            if (note !== undefined) detail = note;
             const field = document.activeElement;
             const editing = (isHtmlTag(field, 'input') || isHtmlTag(field, 'textarea')) && (card.contains(field) || deck.panel.contains(field));
             const changed = destination !== position;
@@ -17384,6 +17386,15 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 }
             }
             if (editing && field.isConnected && field !== document.activeElement) field.focus({ preventScroll: true });
+            // The row may first appear on a retry after GitHub changes pages.
+            // Use the same callout when it does, including in floating mode.
+            if (scroll || note !== undefined) {
+                if (native && !card.isConnected && (!isInViewport(native) || native.getBoundingClientRect().top < 96)) {
+                    native.scrollIntoView({ block: 'center', inline: 'nearest' });
+                }
+                const line = code.row && code.stop && `${code.stop.path} · ${code.row.key}`;
+                deck.annotate(native, card.isConnected ? '' : detail || code.stop?.why || line);
+            }
             // A follow-up may cite a different commit. Keep the discussion on
             // screen until the reviewer explicitly asks to inspect the citation.
             atThread = !!comment && card.isConnected;
@@ -17427,8 +17438,6 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 if (matches()) {
                     const native = render(true);
                     if (native) {
-                        if (!inline) native.scrollIntoView({ block: 'center', inline: 'nearest' });
-                        deck.annotate(native);
                         deck.updateFocus();
                         deck.status(`GitHub · ${code.stop!.path} · ${code.row!.key}`);
                         return 'Matching GitHub line highlighted.';
@@ -17444,6 +17453,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                         const title = code.commit ? document.querySelector(COMMIT_TITLE_SELECTOR) : findPRDescriptionBody();
                         if (title || card.isConnected) {
                             if (title && !inline) title.scrollIntoView({ block: 'center' });
+                            deck.updateFocus();
+                            deck.status(code.commit ? `GitHub · Commit ${code.commit.number}` : 'GitHub · PR overview');
                             return 'GitHub page open.';
                         }
                     }
@@ -17494,10 +17505,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         }
         voiceNavigation(deck, nav);
         const { commit, stop, row } = position;
-        const cell = deck.page ? deck.page.render(previous !== position) : voiceNativeCell(deck.review, voiceCodePosition(deck.review, position));
-        const onPage = deck.panel.classList.contains('on-page');
-        if (!onPage && cell && !isInViewport(cell)) cell.scrollIntoView({ block: 'center', inline: 'nearest' });
-        deck.annotate(cell, onPage ? '' : note || stop?.why || (row && stop && `${stop.path} · ${row.key}`));
+        const cell = deck.page?.render(previous !== position, note || '');
         if (speak && deck.call?.ready) {
             const at = voiceStopId(position) || 'overview';
             const text = position.followUp ? 'Read this follow-up and its evidence.' : position.outline ? 'Test outline. Read this branch before explaining.' : row ? voiceRowLabel(row) : stop?.why || commit?.pitch || commit?.message || deck.review.opening;
@@ -17628,16 +17636,35 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         }
         function placeLabel() {
             labelFrame = null;
-            if (!label || !highlight?.isConnected) return;
+            if (!label) return;
+            if (!highlight?.isConnected) return annotate();
             const rect = highlight.getBoundingClientRect();
             label.hidden = rect.bottom < 0 || rect.top > window.innerHeight;
-            const end = panel.classList.contains('left') ? window.innerWidth - 8 : panel.getBoundingClientRect().left - 8;
+            if (label.hidden) return;
+            const dock = panel.getBoundingClientRect();
+            const width = label.offsetWidth, height = label.offsetHeight;
+            const right = window.innerWidth - 8;
+            const overlaps = (x: number, y: number) => x < dock.right + 8 && x + width > dock.left - 8 &&
+                y < dock.bottom + 4 && y + height > dock.top - 4;
             const text = document.createRange();
             text.selectNodeContents(highlight);
             const side = text.getBoundingClientRect().right + 16;
-            const fits = side > rect.left && side + label.offsetWidth < Math.min(rect.right, end);
-            label.style.top = Math.max(4, fits ? rect.top : rect.top - label.offsetHeight - 4) + 'px';
-            label.style.left = Math.max(6, Math.min(end - label.offsetWidth, fits ? side : rect.left + 12)) + 'px';
+            const fits = side > rect.left && side + width < Math.min(rect.right, right) && !overlaps(side, rect.top);
+            let x = fits ? side : Math.min(right - width, rect.left + 12);
+            let y = fits ? rect.top : rect.top - height - 4;
+            if (y < 4) y = rect.bottom + 4;
+            // The compact controls can dock on either side above the code.
+            // Only reserve horizontal space if the label would hit them.
+            if (overlaps(x, y)) {
+                if (dock.left >= width + 16) x = dock.left - width - 8;
+                else if (dock.right + 8 + width <= right) x = dock.right + 8;
+                else y = Math.max(dock.bottom, rect.bottom) + 4;
+            }
+            label.style.top = Math.max(4, Math.min(window.innerHeight - height - 4, y)) + 'px';
+            label.style.left = Math.max(8, x) + 'px';
+        }
+        function scheduleLabel() {
+            if (label && !labelFrame) labelFrame = requestAnimationFrame(placeLabel);
         }
         function annotate(target?: Element | null, text?: string) {
             clearTimeout(highlightTimer);
@@ -17761,7 +17788,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             return true;
         }
         title.append(voiceNode('strong', 'grow', 'Review walkthrough'), clock,
-            voiceButton('⇆', () => panel.classList.toggle('left'), 'quiet', 'Switch sides'),
+            voiceButton('⇆', () => { panel.classList.toggle('left'); scheduleLabel(); }, 'quiet', 'Switch sides'),
             voiceButton('−', () => panel.classList.toggle('mini'), 'quiet', 'Collapse or expand'),
             voiceButton('×', () => {
                 deck.call?.end();
@@ -17835,9 +17862,10 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         window.addEventListener('scroll', (event) => {
             if (inGuide(event.target)) return;
             point = null;
-            if (label && !labelFrame) labelFrame = requestAnimationFrame(placeLabel);
+            scheduleLabel();
             scheduleFocus();
         }, { passive: true, capture: true, signal });
+        window.addEventListener('resize', scheduleLabel, { passive: true, signal });
         document.addEventListener('visibilitychange', () => {
             if (document.hidden) deck.call?.end('Voice ended when you left the tab. The guide is still here.');
             else deck.resume();
