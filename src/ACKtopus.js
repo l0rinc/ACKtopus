@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.502
+// @version      1.503
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -34983,6 +34983,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             modelOverride: extraContext ? getHighContextModelOverride(provider) : '',
             reasoningEffort: extraContext ? getHighContextReasoningEffort(provider) : '',
             maxTokens: extraContext ? getHighContextMaxTokens(provider) : 0,
+            timeoutMs: extraContext ? getHighContextTimeoutMs(provider) : LLM_REQUEST_TIMEOUT_MS,
             requestLabel: 'lightbulb-review-aid',
         };
         return { system, user, options };
@@ -35000,10 +35001,14 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             modelOverride: (extraContext || fullPatch) ? getHighContextModelOverride(provider) : '',
             reasoningEffort: (extraContext || fullPatch) ? getHighContextReasoningEffort(provider) : '',
             maxTokens: (extraContext || fullPatch) ? getHighContextMaxTokens(provider) : 0,
+            timeoutMs: (extraContext || fullPatch) ? getHighContextTimeoutMs(provider) : LLM_REQUEST_TIMEOUT_MS,
             requestLabel: 'commit-explain',
         };
         return { system, user, options };
     }
+    // Answers from incomplete batches stay in this tab. The next click then pays
+    // only for the commits that the model left out.
+    const partialCommitReplies = new Map();
     async function fetchCommitBatches(pr, commits, opts, kind) {
         const provider = opts.providerOverride || getActiveProvider();
         if (!commits.length || !isProviderAvailable(provider))
@@ -35046,8 +35051,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             if (cached && unique.every(({ sha }) => cached[sha]))
                 return cached;
         }
-        const parsedAll = {};
-        let usedFallback = false;
+        const partialKey = ck && `${epoch}:${ck}`;
+        const parsedAll = opts.forceRefresh ? {} : { ...partialCommitReplies.get(partialKey) };
         async function fetchChunk(chunk, request) {
             if (!current())
                 return;
@@ -35055,7 +35060,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             if (!current())
                 return;
             // Only use unambiguous replies to this chunk. Keep partial answers
-            // visible, but let the next click retry an incomplete model reply.
+            // visible, but let the next click retry the missing commits.
             let decoded;
             function decode(raw) {
                 if (decoded?.raw === raw)
@@ -35081,11 +35086,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     parsedAll[sha] = value;
             }
             catch (error) {
-                // Splitting helps a malformed or truncated reply. Never multiply
+                // Splitting helps a malformed, truncated or refused reply. Never multiply
                 // a network, authorization or rate-limit failure into more calls.
-                if (raw === undefined && error?.ackLLMKind !== 'response truncated')
+                const failure = error?.ackLLMKind || '';
+                if (raw === undefined && !['response truncated', 'response refused'].includes(failure))
                     throw error;
-                usedFallback = true;
                 if (chunk.length === 1) {
                     ackLogEvent('Incomplete commit reply', { kind, sha: chunk[0].sha.slice(0, 8) });
                     return;
@@ -35096,8 +35101,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             }
         }
         try {
-            for (const chunk of initialChunks)
-                await fetchChunk(chunk.commits, chunk.request);
+            for (const chunk of initialChunks) {
+                const missing = chunk.commits.filter(({ sha }) => !parsedAll[sha]);
+                if (missing.length)
+                    await fetchChunk(missing, missing.length === chunk.commits.length ? chunk.request : undefined);
+            }
         }
         catch (error) {
             if (!_ackTesting)
@@ -35105,9 +35113,14 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         }
         if (!current() || !Object.keys(parsedAll).length)
             return null;
-        if (ck && !usedFallback && GM_getValue('llm_cache_enabled', true) && unique.every(({ sha }) => parsedAll[sha])) {
-            GM_setValue(ck, parsedAll);
-            recordCacheTimestamp(ck);
+        if (ck && GM_getValue('llm_cache_enabled', true)) {
+            if (unique.every(({ sha }) => parsedAll[sha])) {
+                partialCommitReplies.delete(partialKey);
+                GM_setValue(ck, parsedAll);
+                recordCacheTimestamp(ck);
+            }
+            else
+                partialCommitReplies.set(partialKey, parsedAll);
         }
         return parsedAll;
     }
@@ -64046,6 +64059,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             const second = { bbbbbbbb: value('Second') };
             const full = { ...first, ...second };
             const replies = [JSON.stringify({ ...first, cccccccc: 'unrelated' }), JSON.stringify(full)];
+            let sent = '';
             const key = GM_getValue('llm_claude_key', undefined);
             const enabled = GM_getValue('llm_cache_enabled', undefined);
             let calls = 0;
@@ -64055,10 +64069,12 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                 fetchCommitPatch = async () => 'patch';
                 GM_setValue('llm_claude_key', label + '-fixture');
                 GM_setValue('llm_cache_enabled', true);
-                GM_xmlhttpRequest = ({ onload }) => {
+                GM_xmlhttpRequest = ({ onload, data }) => {
                     calls++;
-                    const next = replies.shift() ?? 500;
-                    const delta = { type: 'content_block_delta', delta: { type: 'text_delta', text: next } };
+                    sent = String(data);
+                    const next = replies.length ? replies.shift() : 500;
+                    const delta = next === null ? { type: 'message_delta', delta: { stop_reason: 'refusal' } }
+                        : { type: 'content_block_delta', delta: { type: 'text_delta', text: next } };
                     onload?.(typeof next === 'number' ? { status: next, responseText: 'Unavailable' }
                         : { status: 200, responseText: 'data: ' + JSON.stringify(delta) + '\n\ndata: {"type":"message_stop"}\n\n' });
                 };
@@ -64067,6 +64083,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                 ackEq(calls, 1, 'a partial answer does not start more paid requests');
                 const expected = { [commits[0].sha]: value('First'), [commits[1].sha]: value('Second') };
                 ackDeepEq(await run(), expected, 'next click gets the missing answer');
+                ackAssert(sent.includes(commits[1].sha) && !sent.includes(commits[0].sha), 'only the missing commit is paid for again');
                 ackDeepEq(await run(), expected, 'reuses a complete response');
                 ackEq(calls, 2, 'the partial response was absent in both prompt and aggregate caches');
                 replies.push(JSON.stringify({ ...first, bbbbbbbb: value('Updated') }));
@@ -64083,6 +64100,9 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                 replies.push(JSON.stringify(full));
                 ackDeepEq(await run('split'), expected, 'one failed leaf cannot poison a complete batch');
                 ackEq(calls, 8);
+                replies.push(null, JSON.stringify(first), null);
+                ackDeepEq(await run('refused'), partial, 'one refused commit does not hide the others');
+                ackEq(calls, 11);
             }
             finally {
                 parsePageContext = parse;
