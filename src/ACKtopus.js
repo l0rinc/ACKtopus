@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.511
+// @version      1.512
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -16368,7 +16368,8 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             if (!current || target || line)
                 return { error: 'Choose one existing draft by ID.' };
             draft = { ...current };
-            if (draft.remote?.conflict) {
+            // Undo only changes the local text, so the warning about GitHub stays
+            if (draft.remote?.conflict && action !== 'undo_draft') {
                 if (!manual)
                     return { error: 'The reviewer must resolve the pending comment change on this page.' };
                 if (action === 'restore_draft' && draft.remote.conflict === 'unconfirmed') {
@@ -16379,8 +16380,10 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 if (draft.remote.conflict !== 'changed' || !['restore_draft', 'revise_draft'].includes(action)) {
                     return { error: 'Refresh or discard this proposal first.' };
                 }
-                if (action === 'restore_draft')
+                if (action === 'restore_draft') {
                     draft.text = draft.remote.original;
+                    delete draft.previous;
+                }
                 draft.remote = { ...draft.remote, conflict: undefined };
             }
             if (action === 'restore_draft') {
@@ -16455,14 +16458,16 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
     // update confirms a proposed edit. A missing ID cannot confirm deletion.
     function mergeVoicePending(previous, pending) {
         for (const old of previous) {
-            if (!old.remote || (!old.removed && old.text === old.remote.original && !old.remote.conflict))
+            if (!old.remote || (!old.removed && old.text === old.remote.original && !old.remote.conflict && !old.previous))
                 continue;
             const next = pending.get(old.id);
             if (!next?.remote) {
                 pending.set(old.id, { ...old, remote: { ...old.remote, conflict: 'unconfirmed' } });
                 continue;
             }
-            if (!old.removed && old.text === next.text && !next.remote.rendered)
+            // The guide can rewrite a proposal back to the original. Keep the reviewer's wording for Undo.
+            const undoable = old.previous && old.text === old.remote.original;
+            if (!old.removed && old.text === next.text && !next.remote.rendered && !undoable)
                 continue;
             const changed = old.remote.original !== next.text || old.remote.conflict === 'changed';
             pending.set(old.id, { ...next, text: old.text, previous: old.previous, removed: old.removed,
@@ -16632,7 +16637,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 parts.push('### ' + step.label + summary);
                 for (const op of step.operations) {
                     const lines = [...new Set([op.rows[0]?.key, op.rows.at(-1)?.key])].filter(Boolean).join('–');
-                    parts.push('- ' + [op.id, op.stop.id + ' ' + lines, op.summary || (op.rows[0] && inlineCode(op.rows[0].text.trim())), op.why].filter(Boolean).join(' · '));
+                    parts.push('- ' + [op.id, op.stop.id + ' ' + lines, op.summary || (op.rows[0]?.text.trim() && inlineCode(op.rows[0].text.trim())), op.why].filter(Boolean).join(' · '));
                 }
             }
         }
@@ -40566,6 +40571,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             await loadVoicePending(deck, notebook);
             ackEq(run('revise_draft', 'P2', 'Same\nquestion').state, 'Original', 'a textarea normalizes CRLF');
             run('revise_draft', 'P2', 'First\nproposal');
+            voiceNoteAction(deck, { action: 'revise_draft', id: 'P1', text: 'My note' }, true);
+            run('revise_draft', 'P1', 'Guide note');
             run('delete_draft', 'P1');
             nodes[1].body = 'First\r\nproposal';
             nodes[0].body = 'Changed remotely';
@@ -40578,6 +40585,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackAssert(run('list_drafts', 'P3268872561').drafts?.length, 'IDs beyond signed 32 bits');
             ackAssert(!voiceNoteAction(deck, { action: 'restore_draft', id: 'P1' }, true).error);
             ackEq(run('list_drafts', 'P1').drafts?.[0].text, 'Changed remotely');
+            ackEq(notebook.imported?.find(d => d.id === 'P1')?.previous, undefined, 'nothing to undo after discarding the proposal');
             voiceNoteAction(deck, { action: 'revise_draft', id: 'P2', text: 'My wording' }, true);
             run('revise_draft', 'P2', 'First rewrite');
             run('revise_draft', 'P2', 'Second rewrite');
@@ -40585,6 +40593,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(voiceNoteAction(deck, { action: 'undo_draft', id: 'P2' }, true).error, undefined);
             ackEq(run('list_drafts', 'P2').drafts?.[0].text, 'My wording', 'the guide never replaces the reviewer’s own proposal for good');
             run('revise_draft', 'P2', 'First\nproposal');
+            await loadVoicePending(deck, notebook);
             run('revise_draft', 'P2', 'Keep my proposal');
             ackEq(notebook.imported?.find(d => d.id === 'P2')?.previous, 'My wording');
             await loadVoicePending(deck, notebook);
@@ -40594,6 +40603,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(run('list_drafts', 'P2').drafts?.[0].conflict, 'unconfirmed');
             ackAssert(run('revise_draft', 'P2', 'Stale').error);
             ackAssert((await voiceMarkdown(review, notebook)).includes('Keep my proposal'));
+            ackAssert(run('undo_draft', 'P2').error);
+            ackAssert(!voiceNoteAction(deck, { action: 'undo_draft', id: 'P2' }, true).error);
+            ackDeepEq(run('list_drafts', 'P2').drafts?.map(d => [d.text, d.conflict]), [['My wording', 'unconfirmed']], 'undo works after the review was submitted');
             ackAssert(!voiceNoteAction(deck, { action: 'restore_draft', id: 'P2' }, true).error);
             ackDeepEq(run('list_drafts').drafts, [], 'a submitted review cannot be edited');
             const host = document.createElement('div');
