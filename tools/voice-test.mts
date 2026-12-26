@@ -731,10 +731,24 @@ try {
     const commentReading = (await requests()).at(-1);
     assert.equal(commentReading.input[0].content[0].text, passage + '\nExample');
     assert.equal(commentReading.generation_config.speech_config[0].voice, 'Iapetus');
+    const idleReader = page.locator('#issuecomment-54321 .ack-read-aloud[aria-pressed="false"]');
+    for (const [key, enabled, additional] of [
+        ['speech-fixture', true, 1], ['different-account', true, 2],
+        ['different-account', false, 3], ['different-account', false, 4],
+    ] as const) {
+        await page.evaluate(([key, enabled]) => {
+            window.fixture.configure('llm_gemini_key', key);
+            window.fixture.configure('llm_cache_enabled', enabled);
+        }, [key, enabled] as const);
+        await reader.click();
+        await idleReader.waitFor();
+        assert.equal((await requests()).length, previous + additional, 'respect cache setting and account');
+    }
+    const afterReplay = (await requests()).length;
     await page.evaluate(() => window.fixture.configure('read_aloud_voice', ''));
     await reader.click();
     await page.evaluate(() => window.fixture.finishSpeech());
-    assert.equal((await requests()).length, previous + 1, 'an older tab respects a switch back to local');
+    assert.equal((await requests()).length, afterReplay, 'an older tab respects a switch back to local');
     assert.equal(await page.evaluate(() => window.fixture.spoken.at(-1)), 'Example');
     await page.evaluate(() => {
         window.fixture.configure('read_aloud_voice', 'Iapetus');
@@ -743,7 +757,7 @@ try {
         window.fixture.narration.hold = true;
     });
     await reader.click();
-    await page.waitForFunction(n => window.fixture.narration.requests.length === n + 2, previous);
+    await page.waitForFunction(n => window.fixture.narration.requests.length === n + 1, afterReplay);
     await page.locator('#issuecomment-54321').evaluate(el => el.remove());
     await page.waitForFunction(() => window.fixture.narration.aborted === 2);
     assert.deepEqual([...errors, ...await page.evaluate(() => window.fixture.errors)], []);

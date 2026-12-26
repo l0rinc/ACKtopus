@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.473
+// @version      1.474
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -13851,8 +13851,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     function refreshReaderButtons() {
         const current = savedNarrator();
+        if (narrationAccount && (!GM_getValue('llm_cache_enabled', true) ||
+            GM_getValue(providerKeyStorageKey('gemini'), '') !== narrationAccount)) clearNarrationCache();
         if (current === narrator) return false;
         reading?.stop();
+        if (!current) clearNarrationCache();
         narrator = current;
         document.querySelectorAll<HTMLButtonElement>('button.ack-read-aloud').forEach(readerTitle);
         return true;
@@ -13886,6 +13889,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             const prefix = text.slice(0, limit);
             let end = 0;
             for (const match of prefix.matchAll(/[.!?](?=\s)|\n/g)) end = match.index + 1;
+            if (/[.!?]$/.test(prefix) && /\s/.test(text[limit])) end = limit;
             if (end < limit / 3) end = prefix.lastIndexOf(' ') + 1;
             if (!end) end = /[\uD800-\uDBFF]$/.test(prefix) ? limit - 1 : limit;
             yield text.slice(0, end);
@@ -39657,6 +39661,28 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackEq(content[0].annotations[0].type, 'speech_metadata');
         ackAssert(narrationPayload(text, 'Charon') !== narrationPayload(text, 'Iapetus'));
         ackAssert(narrationPayload(text, 'Charon') !== narrationPayload(text.trim(), 'Charon'));
+    });
+
+    ackTest('Narration keeps sentence breaks beside filenames, versions and the exact passage limit', () => {
+        for (const count of [360, 399]) {
+            const sentence = 'a'.repeat(count) + '.';
+            const text = sentence + ' See src/node/miner.cpp in v1.472 for the rest of the logic.';
+            ackDeepEq([...narrationPassages(text)], [sentence, text.slice(sentence.length)]);
+        }
+    });
+
+    ackTest('Replay promotes a passage once and clearing the caches drops audio and account identity', () => {
+        const wav = testDouble<ArrayBuffer>({ byteLength: 10 * 1024 * 1024 });
+        try {
+            narrationAccount = 'fixture';
+            for (const key of ['first', 'second', 'first', 'third']) rememberNarration(key, wav);
+            ackDeepEq([...narrationCache.keys()], ['first', 'third']);
+            ackEq(narrationBytes, wav.byteLength * 2);
+            resetInMemoryCaches();
+            ackEq(narrationCache.size, 0);
+            ackEq(narrationBytes, 0);
+            ackEq(narrationAccount, '');
+        } finally { clearNarrationCache(); }
     });
 
     ackTest('Gemini narration discards incomplete audio and keeps API error bodies off the page', async () => {
