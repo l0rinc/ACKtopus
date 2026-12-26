@@ -239,7 +239,7 @@ Ask the guide to keep track of work to investigate or use **+ TODO** to add a ta
 
 With a signed-in GitHub account, tasks and drafts are saved in local userscript storage for this account, review, base and head. After a push, open **TODOs → Earlier notes** to read or copy work from previous revisions. Those locations stay pinned to their original commits. Without a login or fixed head, keep a copy before closing the guide.
 
-**Copy TODOs** puts a Markdown checklist with code locations on the clipboard. **Copy review** includes that list, the full conversation received so far, line annotations, the prepared explanations, alternatives, test outlines and prior review evidence. It can include private code. The transcript stays in memory across calls in this walkthrough. You can copy after **End**. Closing the walkthrough or reloading discards the transcript.
+**Copy TODOs** puts a Markdown checklist with code locations on the clipboard. **Copy review** includes that list, the full conversation received so far, line annotations, the prepared explanations, alternatives, test outlines and prior review evidence. It can include private code. The transcript stays in memory across calls in this walkthrough. **End** stops the microphone immediately and lets the last captions arrive. With focus in the walkthrough, **Esc** stops reading or voice, keeps an open edit, or collapses the guide. Copy the conversation before closing the walkthrough or reloading.
 
 **Pending** keeps draft comments next to the review. Select a line and ask “Draft a comment here about the missing zero case.” You can ask the guide to revise or delete a draft by ID, or do it yourself. **Undo** restores a removed draft. New drafts use the same local storage as TODOs.
 

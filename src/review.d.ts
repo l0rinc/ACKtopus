@@ -253,6 +253,7 @@ interface VoiceNotebook {
     work: VoiceWork;
     key: string;
     turns: VoiceTurn[];
+    finishing?: Promise<void>;
     annotations: VoiceTurn[];
     imported?: VoiceDraft[];
     editing?: string;

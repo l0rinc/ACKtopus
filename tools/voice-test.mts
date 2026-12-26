@@ -119,7 +119,11 @@ function installFixture() {
             lane.onmessage = ({ data }) => {
                 messages.push(data);
                 if (JSON.parse(data).type === 'session.close') {
-                    lane.send(JSON.stringify({ type: 'session.closed' }));
+                    window.fixture.note('todo', 'Late task must be ignored.');
+                    setTimeout(() => {
+                        window.fixture.say('output', 'Final words before disconnect.');
+                        lane.send(JSON.stringify({ type: 'session.closed' }));
+                    }, 170);
                 }
             };
             lane.onclose = () => peer.close();
@@ -276,6 +280,15 @@ try {
     await page.locator('tr:has([data-ack-voice-line]) + .ack-voice-row .ack-voice-card').waitFor();
     assert.equal(await page.locator('.ack-voice-card').count(), 1);
     await page.waitForFunction(() => window.fixture.messages.some((m) => m.includes('response.create')));
+    await click('+ TODO');
+    const taskInput = guide.getByRole('textbox', { name: 'Review task' });
+    await taskInput.fill('A half-written question.');
+    await page.evaluate(() => window.fixture.send('show', '2.1', 'R4'));
+    await page.waitForFunction(() => window.fixture.messages.some(m => m.includes('reviewer is typing')));
+    assert.equal(await taskInput.inputValue(), 'A half-written question.');
+    assert.equal(await taskInput.evaluate(el => el === document.activeElement), true);
+    assert.equal(await page.locator('tr:has([data-ack-voice-line]) + .ack-voice-row').count(), 1);
+    await click('Cancel');
     // No router, no hard navigation. A model request must not cost us a call.
     await page.evaluate(() => window.fixture.send('open', '2.1', 'R4'));
     await guide.locator('a.page-link.manual').waitFor();
@@ -393,8 +406,15 @@ try {
     assert.equal(await nativeEditor.inputValue(), 'My newer draft');
     await click('End');
     await page.waitForFunction(() => window.fixture.messages.some((m) => m.includes('session.close')));
+    assert.equal(await page.evaluate(() => window.fixture.tracks[0].readyState), 'ended');
+    await click('Copy review');
+    await page.waitForFunction(() => window.fixture.clipboard.includes('Final words before disconnect.'));
+    assert.doesNotMatch(await page.evaluate(() => window.fixture.clipboard), /Late task|half-written/);
     await click('+ TODO');
-    await guide.getByRole('textbox', { name: 'Review task' }).fill('Check the final assertion.');
+    await taskInput.fill('Check the final assertion.');
+    await button('Save task').press('Escape');
+    assert.equal(await taskInput.inputValue(), 'Check the final assertion.');
+    assert.equal(await taskInput.evaluate(el => el === document.activeElement), true);
     await click('Save task');
     await click('TODOs (2)');
     await guide.getByText('Verify zero in the single-seat case.', { exact: true }).waitFor();
@@ -418,6 +438,10 @@ try {
     assert.deepEqual([...errors, ...result.errors], []);
     assert.deepEqual(result.order, ['plan', 'mic', 'live']);
     assert.deepEqual(result.tracks, ['ended']);
+    await button('Copy review').press('Escape');
+    await page.locator('#ack-voice-review.mini').waitFor();
+    await click('Collapse or expand');
+    await button('Copy review').waitFor();
     await click('Close walkthrough and stop voice');
     assert.equal(await page.locator('.ack-voice-row, .ack-voice-card, [data-ack-voice-line]').count(), 0);
     console.log('Voice walkthrough passed in isolated Chrome with a local WebRTC peer.');

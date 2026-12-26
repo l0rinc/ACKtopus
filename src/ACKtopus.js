@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.463
+// @version      1.464
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -15589,7 +15589,8 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             }
             lastEnd = end_ms || 0;
             turn.text += delta;
-            deck.caption(speaker, delta);
+            if (deck.call?.ready)
+                deck.caption(speaker, delta);
         };
     }
     // Only inspect the chosen side of a verified row or its adjoining editor.
@@ -15763,10 +15764,16 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             const button = event.currentTarget;
             button.disabled = true;
             try {
+                if (!tasks && book.finishing) {
+                    deck.status('Collecting the last captions…');
+                    await Promise.race([book.finishing, new Promise(resolve => setTimeout(resolve, 1200))]);
+                }
                 const text = await voiceMarkdown(review, book, tasks ? 'tasks' : 'review');
                 if (deck.current() && book.key === voiceWorkKey(review)) {
                     GM_setClipboard(text);
-                    deck.status(tasks ? 'Copied tasks with locations.' : 'Copied the review, conversation and tasks as Markdown.');
+                    deck.status(tasks ? 'Copied tasks with locations.' : book.finishing ?
+                        'Copied what has arrived so far. The last captions may still be in transit.' :
+                        'Copied the review, conversation and tasks as Markdown.');
                 }
             }
             catch (_) {
@@ -15834,7 +15841,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 return deck.status('Choose a changed line before drafting a comment.');
             pending = note ? { action: draft ? 'revise_draft' : 'revise', id: note.id } :
                 { action: draft ? 'draft' : 'todo', target: at?.stop?.id || String(at?.commit?.number || 'overview'), line: at?.row?.key || '' };
-            book.editing = note?.id;
+            book.editing = note?.id || 'new';
             context.textContent = at ? voiceLocationLabel(at) : [note?.id, note?.path, note?.line].filter(Boolean).join(' · ');
             input.setAttribute('aria-label', draft ? 'Comment Markdown' : 'Review task');
             input.rows = draft ? 5 : 3;
@@ -15850,13 +15857,10 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         input.onkeydown = e => {
             if (e.isComposing)
                 return;
-            if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                 e.stopPropagation();
                 e.preventDefault();
-                if (e.key === 'Escape')
-                    cancel();
-                else
-                    save();
+                save();
             }
         };
         const saveButton = voiceButton('Save task', save, 'main');
@@ -16043,6 +16047,9 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             if (note)
                 deck.annotate(anchor, note);
             return { page: location.pathname, focus, walkthrough: voicePositionData(review, position) };
+        }
+        if (deck.notebook?.editing && !['read', 'source', 'coverage'].includes(action)) {
+            return { error: 'The reviewer is typing. Wait until the open note is saved or cancelled before moving the guide.' };
         }
         if (action === 'search' || action === 'callers') {
             return { matches: deck.search(detail, action === 'callers'),
@@ -16339,6 +16346,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         };
         const results = voiceDelegations((item) => voiceTool(deck, item), send, active);
         const transcript = voiceTranscript(deck);
+        let finishCaptions;
+        let finishing;
         function append(kind, content) {
             if (!content)
                 return;
@@ -16350,10 +16359,12 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         function closePeer() {
             clearTimeout(closing);
             clearTimeout(disconnect);
+            finishCaptions?.();
+            finishCaptions = undefined;
             if (pc.connectionState !== 'closed')
                 pc.close();
         }
-        function end(reason = 'Voice ended.', closed = false) {
+        function end(reason = 'Voice ended. Copy review before closing the walkthrough.', closed = false) {
             if (signal.aborted) {
                 if (closed)
                     closePeer();
@@ -16368,6 +16379,13 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             speaker.pause();
             speaker.srcObject = null;
             if (!closed && call.ready && channel.readyState === 'open') {
+                const book = deck.notebook;
+                if (book && deck.current()) {
+                    const done = new Promise(resolve => { finishCaptions = resolve; });
+                    book.finishing = finishing = done;
+                    void done.then(() => { if (book.finishing === done)
+                        delete book.finishing; });
+                }
                 closing = setTimeout(closePeer, 15000);
                 try {
                     channel.send(JSON.stringify({ type: 'session.close' }));
@@ -16459,6 +16477,14 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             }
             if (event.type === 'session.closed')
                 return end('Voice ended.', true);
+            // The peer can deliver the last words between close and closed.
+            // Nothing else, including a late tool call, can run after End.
+            if (event.type === 'session.input_transcript.delta' || event.type === 'session.output_transcript.delta') {
+                if (active() || (finishing && finishing === deck.notebook?.finishing && !deck.call && deck.current())) {
+                    transcript(event.type.includes('input_') ? 'You' : 'Guide', event);
+                }
+                return;
+            }
             if (!active())
                 return;
             if (event.type === 'session.started') {
@@ -16477,9 +16503,6 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                     end(reason);
                 else
                     deck.status(reason);
-            }
-            else if (event.type === 'session.input_transcript.delta' || event.type === 'session.output_transcript.delta') {
-                transcript(event.type.includes('input_') ? 'You' : 'Guide', event);
             }
             else if (event.type === 'response.event') {
                 results(event).catch(() => { if (active())
@@ -17056,6 +17079,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             const { review, position } = deck;
             if (!review || !deck.current())
                 return null;
+            const field = document.activeElement;
+            const editing = (isHtmlTag(field, 'input') || isHtmlTag(field, 'textarea')) && (card.contains(field) || deck.panel.contains(field));
             const changed = destination !== position;
             if (changed) {
                 destination = position;
@@ -17121,6 +17146,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                     target.scrollIntoView({ block: tr === anchor ? 'center' : 'start', inline: 'nearest' });
                 }
             }
+            if (editing && field.isConnected && field !== document.activeElement)
+                field.focus({ preventScroll: true });
             if (changed && following && commit && !native && (!viewed || !commit.sha.startsWith(viewed))) {
                 const serial = sequence;
                 // An explicit open on this same turn takes precedence over Follow.
@@ -17481,7 +17508,19 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             body.scrollTop = results.offsetTop - content.offsetTop;
             return hits;
         }
-        title.append(voiceNode('strong', 'grow', 'Review walkthrough'), clock, voiceButton('⇆', () => panel.classList.toggle('left'), 'quiet', 'Switch sides'), voiceButton('−', () => panel.classList.toggle('mini'), 'quiet', 'Collapse or expand'), voiceButton('×', close, 'quiet', 'Close walkthrough and stop voice'));
+        function keepOpenEdit() {
+            const input = (deck.page?.card.isConnected ? deck.page.card : panel).querySelector('.work-edit:not([hidden]) textarea');
+            if (!input)
+                return false;
+            input.focus();
+            deck.status('Save or cancel the open note before closing.');
+            return true;
+        }
+        title.append(voiceNode('strong', 'grow', 'Review walkthrough'), clock, voiceButton('⇆', () => panel.classList.toggle('left'), 'quiet', 'Switch sides'), voiceButton('−', () => panel.classList.toggle('mini'), 'quiet', 'Collapse or expand'), voiceButton('×', () => {
+            deck.call?.end();
+            if (!keepOpenEdit())
+                close();
+        }, 'quiet', 'Close walkthrough and stop voice'));
         const view = voiceNode('div', 'bar note');
         const tests = voiceButton('Tests', () => deck.jump({ outline: 'tests' }), 'quiet', 'Explore test cases in plain language');
         tests.hidden = true;
@@ -17515,9 +17554,18 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         document.body.append(panel);
         const inGuide = (node) => node instanceof window.Node && (panel.contains(node) || deck.page?.card.contains(node));
         function onGuideKey(event) {
-            if (event.key === 'Escape' && !event.isComposing)
-                close();
             event.stopPropagation();
+            if (event.key !== 'Escape' || event.isComposing)
+                return;
+            event.preventDefault();
+            if (deck.call)
+                return deck.call.end();
+            if (keepOpenEdit())
+                return;
+            if (!deck.review || deck.busy)
+                return close();
+            deck.page?.showPanel();
+            panel.classList.add('mini');
         }
         // Capture a new page selection before pressing Discuss moves focus to the panel.
         function enterPanel() {
