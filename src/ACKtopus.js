@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.498
+// @version      1.499
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -16345,16 +16345,18 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             }
             if (action === 'restore_draft') {
                 draft.removed = false;
-                if (draft.remote && !current.removed)
+                if (draft.remote && !current.removed) {
                     draft.text = draft.remote.original;
+                    delete draft.previous;
+                }
             }
             else if (action === 'delete_draft')
                 draft.removed = true;
             else if (action === 'revise_draft' && !current.removed) {
-                if (draft.remote)
-                    draft.text = text;
-                else
-                    reviseVoiceEntry(draft, text, manual);
+                reviseVoiceEntry(draft, text, manual);
+                // Undo already returns to the text on GitHub
+                if (draft.previous === draft.remote?.original)
+                    delete draft.previous;
             }
             else if (manual && action === 'undo_draft' && draft.previous && !draft.removed) {
                 reviseVoiceEntry(draft, draft.previous, true);
@@ -16423,7 +16425,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             if (!old.removed && old.text === next.text && !next.remote.rendered)
                 continue;
             const changed = old.remote.original !== next.text || old.remote.conflict === 'changed';
-            pending.set(old.id, { ...next, text: old.text, removed: old.removed,
+            pending.set(old.id, { ...next, text: old.text, previous: old.previous, removed: old.removed,
                 remote: { ...next.remote, conflict: changed ? 'changed' : undefined } });
         }
         return [...pending.values()];
@@ -40470,7 +40472,15 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackAssert(run('list_drafts', 'P3268872561').drafts?.length, 'IDs beyond signed 32 bits');
             ackAssert(!voiceNoteAction(deck, { action: 'restore_draft', id: 'P1' }, true).error);
             ackEq(run('list_drafts', 'P1').drafts?.[0].text, 'Changed remotely');
+            voiceNoteAction(deck, { action: 'revise_draft', id: 'P2', text: 'My wording' }, true);
+            run('revise_draft', 'P2', 'First rewrite');
+            run('revise_draft', 'P2', 'Second rewrite');
+            await loadVoicePending(deck, notebook);
+            ackEq(voiceNoteAction(deck, { action: 'undo_draft', id: 'P2' }, true).error, undefined);
+            ackEq(run('list_drafts', 'P2').drafts?.[0].text, 'My wording', 'the guide never replaces the reviewer’s own proposal for good');
+            run('revise_draft', 'P2', 'First\nproposal');
             run('revise_draft', 'P2', 'Keep my proposal');
+            ackEq(notebook.imported?.find(d => d.id === 'P2')?.previous, 'My wording');
             await loadVoicePending(deck, notebook);
             ackEq(run('list_drafts', 'P2').drafts?.[0].text, 'Keep my proposal', 'refresh retains unsaved changes');
             state = 'COMMENTED';
