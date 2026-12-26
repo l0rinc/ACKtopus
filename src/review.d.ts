@@ -232,7 +232,7 @@ interface VoiceNote extends VoiceEntry {
 
 interface VoiceDraft extends VoiceEntry {
     removed?: boolean;
-    remote?: { original: string; url: string; rendered: boolean };
+    remote?: { original: string; url: string; rendered: boolean; conflict?: 'changed' | 'unconfirmed' };
 }
 
 interface VoiceWork {
@@ -268,7 +268,7 @@ interface VoiceNoteResult {
     localOnly?: boolean;
     state?: string;
     imported?: boolean;
-    drafts?: (VoiceEntry & { removed: boolean; fromGitHub: boolean })[];
+    drafts?: (VoiceEntry & { removed: boolean; fromGitHub: boolean; conflict?: string })[];
 }
 
 interface VoiceDeck {

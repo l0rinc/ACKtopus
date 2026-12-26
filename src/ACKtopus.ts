@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.461
+// @version      1.462
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -11568,12 +11568,12 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
           comments(first: 100) {
             nodes {
               id
-              databaseId
+              databaseId: fullDatabaseId
               body
               author { login }
               createdAt
               url
-              replyTo { id databaseId }
+              replyTo { id databaseId: fullDatabaseId }
             }
           }
         }
@@ -12676,7 +12676,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     // need the exact identity, author and original Markdown for each comment.
     function viewerPendingComment(raw: GithubJson, source: string, viewer: string) {
         if (!viewer) return normalizePendingReviewComment(raw, source);
-        const id = String(raw?.databaseId || raw?.id || '');
+        const id = String(raw?.databaseId ?? raw?.id ?? '');
         if (!/^[1-9]\d*$/.test(id) || (raw.author?.login || raw.user?.login || '').toLowerCase() !== viewer ||
             typeof raw.body !== 'string' || !raw.body.trim() || (raw.state && raw.state !== 'PENDING')) return null;
         const note = normalizePendingReviewComment(raw, source);
@@ -12695,7 +12695,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
           pageInfo { hasNextPage endCursor }
           nodes {
             id
-            databaseId
+            databaseId: fullDatabaseId
+            state
             body
             author { login }
             createdAt
@@ -12705,7 +12706,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             originalLine
             diffHunk
             commit { oid }
-            replyTo { id databaseId url }
+            replyTo { id databaseId: fullDatabaseId url }
           }
         }
       }
@@ -12713,7 +12714,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
   }
 }`;
         const comments: ReviewNote[] = [];
-        let cursor = null;
+        let cursor = null, reviewId = '';
         for (let page = 1; page <= 20; page++) {
             onProgress(`Fetching pending review comments, page ${page}...`);
             const data = await patGraphQL(query, {
@@ -12723,10 +12724,12 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                 cursor,
             });
             const review = data?.data?.repository?.pullRequest?.viewerLatestReview;
-            if (!review || review.state !== 'PENDING') break;
+            if (!review || review.state !== 'PENDING' || (page > 1 && review.id !== reviewId)) return [];
+            reviewId = review.id;
             const connection = review?.comments;
             const nodes = connection?.nodes || [];
             nodes.forEach((node: GithubJson) => {
+                if (viewer && node?.state !== 'PENDING') return;
                 const normalized = viewerPendingComment(node, 'GraphQL viewerLatestReview', viewer);
                 if (normalized) comments.push(normalized);
             });
@@ -15258,7 +15261,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             const found = all.filter(d => !id || id === d.id);
             return { imported: !!book.imported, localOnly: true, drafts: found.map(d => ({
                 id: d.id, target: d.target, path: d.path, line: d.line, sha: d.sha,
-                fromGitHub: !!d.remote, removed: !!d.removed, text: d.removed ? '' : d.text,
+                fromGitHub: !!d.remote, removed: !!d.removed, text: d.removed ? '' : d.text, conflict: d.remote?.conflict,
             })) };
         }
         if (!hasConcretePullRequest(deck.review?.repo)) return { error: 'A pull request is required for review drafts.' };
@@ -15280,6 +15283,19 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         } else {
             if (!current || target || line) return { error: 'Choose one existing draft by ID.' };
             draft = { ...current };
+            if (draft.remote?.conflict) {
+                if (!manual) return { error: 'The reviewer must resolve the pending comment change on this page.' };
+                if (action === 'restore_draft' && draft.remote.conflict === 'unconfirmed') {
+                    book.imported = book.imported!.filter(d => d !== current);
+                    book.render();
+                    return { id, localOnly: true };
+                }
+                if (draft.remote.conflict !== 'changed' || !['restore_draft', 'revise_draft'].includes(action)) {
+                    return { error: 'Refresh or discard this proposal first.' };
+                }
+                if (action === 'restore_draft') draft.text = draft.remote.original;
+                draft.remote = { ...draft.remote, conflict: undefined };
+            }
             if (action === 'restore_draft') {
                 draft.removed = false;
                 if (draft.remote && !current.removed) draft.text = draft.remote.original;
@@ -15324,17 +15340,43 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         return found;
     }
 
+    // Keep unresolved work when the server copy changes. Only a matching
+    // update confirms a proposed edit. A missing ID cannot confirm deletion.
+    function mergeVoicePending(previous: VoiceDraft[], pending: Map<string, VoiceDraft>) {
+        for (const old of previous) {
+            if (!old.remote || (!old.removed && old.text === old.remote.original && !old.remote.conflict)) continue;
+            const next = pending.get(old.id);
+            if (!next?.remote) {
+                pending.set(old.id, { ...old, remote: { ...old.remote, conflict: 'unconfirmed' } });
+                continue;
+            }
+            if (!old.removed && old.text === next.text && !next.remote.rendered) continue;
+            const changed = old.remote.original !== next.text || old.remote.conflict === 'changed';
+            pending.set(old.id, { ...next, text: old.text, removed: old.removed,
+                remote: { ...next.remote, conflict: changed ? 'changed' : undefined } });
+        }
+        return [...pending.values()];
+    }
+
+    function voiceDraftWarning(draft: VoiceDraft) {
+        if (draft.remote?.conflict === 'unconfirmed') return 'No longer confirmed as pending. Kept the proposal for reference.';
+        if (draft.remote?.conflict === 'changed') return 'The GitHub text changed. Check it against your proposal.';
+        return '';
+    }
+
     async function loadVoicePending(deck: VoiceDeck, book: VoiceNotebook) {
         const ctx = deck.review!.repo;
         const viewer = getCurrentGitHubLogin().toLowerCase();
         if (!viewer || !ctx.pr || !hasConcretePullRequest(ctx)) return;
         const pr = { ...ctx, pr: ctx.pr };
         const active = () => deck.current() && viewer === getCurrentGitHubLogin().toLowerCase() && book.key === voiceWorkKey(deck.review!);
+        const editing = () => book.editing?.startsWith('P');
+        if (editing()) return deck.status('Finish the pending comment edit before refreshing.');
         const pending = new Map<string, VoiceDraft>();
         const add = (id: string, text: string, path: string, line: string, sha: string, rendered: boolean) => {
-            if (!/^\d+$/.test(id) || !text.trim() || JEV_SECRET_RE.test(text) || pending.has(id)) return;
+            if (!/^[1-9]\d*$/.test(id) || !text.trim() || JEV_SECRET_RE.test(text) || pending.has('P' + id)) return;
             const url = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.pr}#discussion_r${id}`;
-            pending.set(id, { id: 'P' + id, target: '', path, line, sha, text, remote: { url, original: text, rendered } });
+            pending.set('P' + id, { id: 'P' + id, target: '', path, line, sha, text, remote: { url, original: text, rendered } });
         };
         // A token can belong to a different account. Match both the pending
         // review and author before making any text available to the guide.
@@ -15348,18 +15390,22 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             }
         }
         if (!active()) return;
+        if (editing()) return deck.status('Finish the pending comment edit before refreshing.');
         for (const c of comments || []) {
             if (c.isPending && c.author.toLowerCase() === viewer) add(c.id || '', c.markdown, c.file || '', String(c.line || ''), c.commitSha || '', false);
         }
-        if (!comments) {
+        const fromPage = !comments?.length;
+        if (fromPage) {
             for (const [id, container] of voicePendingContainers(viewer)) {
+                if (!isVisible(container)) continue;
                 const location = getCommentLocationInfo(container, getCommentThreadRoot(container));
                 add(id, renderBodyMarkdown(ownCommentBody(container)!), location.file, location.line, location.commitSha, true);
             }
         }
-        book.imported = [...pending.values()];
+        const total = pending.size;
+        book.imported = mergeVoicePending(book.imported || [], pending);
         book.render();
-        deck.status(`${pending.size} pending comments included${comments ? '' : ' from this page'}. GitHub unchanged.`);
+        deck.status(`${total} pending comments included${fromPage ? ' from this page' : ''}. GitHub unchanged.`);
     }
 
     function voiceNoteAction(deck: VoiceDeck, args: Record<string, unknown>, manual = false): VoiceNoteResult {
@@ -15487,7 +15533,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 const label = d.removed ? 'Proposed deletion' : !d.remote ? 'New draft' :
                     d.text !== d.remote.original ? 'Proposed edit' : 'GitHub pending';
                 output.push('### ' + [d.id, label, d.path, d.line, d.sha].filter(Boolean).join(' · '),
-                    d.remote?.url || (at && await link(at)) || '');
+                    d.remote?.url || (at && await link(at)) || '', voiceDraftWarning(d));
                 if (d.remote && (d.removed || d.text !== d.remote.original)) output.push('Original', fencedBlock(d.remote.original, 'markdown'));
                 if (!d.removed) output.push(fencedBlock(d.text, 'markdown'));
             }
@@ -15553,7 +15599,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
     }
 
     async function voicePutDraft(deck: VoiceDeck, draft: VoiceDraft, event: MouseEvent) {
-        if (!event.isTrusted || test || _ackTesting || draft.removed) return;
+        if (!event.isTrusted || test || _ackTesting || draft.removed || draft.remote?.conflict) return;
         const { review, notebook: book } = deck;
         if (!review || !book || !book.key) return;
         const active = () => deck.current() && voiceWorkKey(review) === book.key &&
@@ -15728,7 +15774,10 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             showDrafts.textContent = count ? `Pending (${count})` : 'Pending';
             const actions = voiceNode('div', 'bar');
             actions.append(voiceButton('+ Draft here', () => edit(undefined, true)));
-            if (!book.imported?.length && book.key) actions.append(include);
+            if (book.key) {
+                include.textContent = book.imported ? 'Refresh pending' : 'Include my pending';
+                actions.append(include);
+            }
             drafts.replaceChildren(actions, voiceNode('div', 'sub', 'Only you can save or submit on GitHub.' +
                 (!book.key ? ' Copy drafts before closing.' : book.imported?.length ?
                     ' Included comments and proposed edits stay in this walkthrough until you close it.' :
@@ -15741,7 +15790,8 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 const state = remote ? (removed ? 'Proposed deletion' : changed ? 'Proposed edit' : 'GitHub pending') :
                     (removed ? 'Removed locally' : 'Local draft');
                 item.append(voiceNode('div', 'tag', [id, state, draft.path, draft.line].filter(Boolean).join(' · ')));
-                if (remote && (removed || changed)) item.append(voicePassage('Original', remote.original, 'pre finished'));
+                if (remote?.conflict) item.append(voiceNode('div', 'hint', voiceDraftWarning(draft)));
+                if (remote && (removed || changed)) item.append(voicePassage('Original', remote.original, remote.conflict ? 'pre' : 'pre finished'));
                 if (!removed) item.append(voicePassage(id, text, 'pre'));
                 const line = voiceNode('div', 'bar');
                 if (remote) {
@@ -15761,19 +15811,21 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                     else deck.status('This location is unavailable in the loaded patches.');
                 }, 'quiet'));
                 if (!removed) {
-                    line.append(voiceButton('Edit', () => edit(draft, true), 'quiet'),
-                        voiceButton(remote ? 'Propose deletion' : 'Delete draft', () => {
-                            if (id !== book.editing) act({ action: 'delete_draft', id });
-                        }, 'quiet'),
-                        voiceButton('Copy draft', e => {
-                            if (e.isTrusted && !test && !_ackTesting) copyTextWithFeedback(e.currentTarget as HTMLButtonElement, text);
-                        }, 'quiet'));
-                    if (book.key && (!remote || (changed && !remote.rendered))) {
+                    if (remote?.conflict !== 'unconfirmed') line.append(voiceButton('Edit', () => edit(draft, true), 'quiet'));
+                    if (!remote?.conflict) line.append(voiceButton(remote ? 'Propose deletion' : 'Delete draft', () => {
+                        if (id !== book.editing) act({ action: 'delete_draft', id });
+                    }, 'quiet'));
+                    line.append(voiceButton('Copy draft', e => {
+                        if (e.isTrusted && !test && !_ackTesting) copyTextWithFeedback(e.currentTarget as HTMLButtonElement, text);
+                    }, 'quiet'));
+                    if (book.key && (!remote || (changed && !remote.rendered && !remote.conflict))) {
                         line.append(voiceButton('Put in editor', event => void voicePutDraft(deck, draft, event), 'main',
                             'Fill only a matching GitHub editor. Check the text and choose how to save it yourself.'));
                     }
                 }
-                if (removed || changed) line.append(voiceButton('Undo', () => act({ action: 'restore_draft', id }), 'quiet'));
+                if (removed || changed || remote?.conflict) line.append(voiceButton(remote?.conflict ? 'Discard proposal' : 'Undo', () => {
+                    if (id !== book.editing) act({ action: 'restore_draft', id });
+                }, 'quiet'));
                 if (removed && !remote) line.append(voiceButton('Forget', () => act({ action: 'discard_draft', id }), 'quiet', 'Permanently remove this local draft'));
                 item.append(line);
                 drafts.append(item);
@@ -38673,7 +38725,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         let reads = 0, writes = 0;
         let state = 'PENDING';
         const pending = (databaseId: number, login = 'Viewer') => ({
-            databaseId, body: 'Same question', author: { login }, path: 'test.cc', line: 42,
+            databaseId, body: 'Same question', author: { login }, path: 'test.cc', line: 42, state: 'PENDING',
             url: 'https://github.com/org/demo/pull/12#discussion_r' + databaseId,
         });
         const nodes = [pending(1), pending(2), pending(3, 'other'), pending(4, ''), { ...pending(5), state: 'SUBMITTED' }];
@@ -38683,6 +38735,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         GM_setValue = () => { writes++; };
         patGraphQL = async query => {
             ackAssert(!query.includes('mutation') && query.includes('viewerLatestReview'));
+            ackAssert(query.includes('databaseId: fullDatabaseId') && /fullDatabaseId\s+state/.test(query));
             reads++;
             return { data: { repository: { pullRequest: { viewerLatestReview: { state, comments: { nodes } } } } } };
         };
@@ -38708,9 +38761,40 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(voiceNotebook(review).imported, undefined);
             ackEq(reads, 1, 'agent actions never trigger GitHub reads or writes');
             ackEq(writes, 0, 'pending originals and changes are not saved to disk');
+            run('revise_draft', 'P2', 'First proposal');
+            run('delete_draft', 'P1');
+            nodes[1].body = 'First proposal';
+            nodes[0].body = 'Changed remotely';
+            nodes.push(pending(3268872561));
+            await loadVoicePending(deck, notebook);
+            ackEq(notebook.imported?.find(d => d.id === 'P2')?.remote?.original, 'First proposal', 'a saved edit becomes the new original');
+            ackEq(run('list_drafts', 'P1').drafts?.[0].conflict, 'changed');
+            ackAssert(run('restore_draft', 'P1').error, 'the agent cannot erase a conflicting proposal');
+            ackAssert(run('list_drafts', 'P3268872561').drafts?.length, 'IDs beyond signed 32 bits');
+            ackAssert(!voiceNoteAction(deck, { action: 'restore_draft', id: 'P1' }, true).error);
+            ackEq(run('list_drafts', 'P1').drafts?.[0].text, 'Changed remotely');
+            run('revise_draft', 'P2', 'Keep my proposal');
+            await loadVoicePending(deck, notebook);
+            ackEq(run('list_drafts', 'P2').drafts?.[0].text, 'Keep my proposal', 'refresh retains unsaved changes');
             state = 'COMMENTED';
             await loadVoicePending(deck, notebook);
+            ackEq(run('list_drafts', 'P2').drafts?.[0].conflict, 'unconfirmed');
+            ackAssert(run('revise_draft', 'P2', 'Stale').error);
+            ackAssert((await voiceMarkdown(review, notebook)).includes('Keep my proposal'));
+            ackAssert(!voiceNoteAction(deck, { action: 'restore_draft', id: 'P2' }, true).error);
             ackDeepEq(run('list_drafts').drafts, [], 'a submitted review cannot be edited');
+            const host = document.createElement('div');
+            setMarkup(host, '<div class="timeline-comment js-pending-review-comment" id="discussion_r8">' +
+                '<div class="timeline-comment-header"><a class="author">viewer</a></div>' +
+                '<div class="markdown-body">Visible pending question</div></div>');
+            host.querySelector('div')!.getBoundingClientRect = () => new DOMRect(1, 1, 100, 50);
+            document.body.append(host);
+            try {
+                await loadVoicePending(deck, notebook);
+                ackEq(run('list_drafts', 'P8').drafts?.[0]?.text, 'Visible pending question', 'an empty API response still checks this viewer on the page');
+                ackAssert(notebook.imported?.[0]?.remote?.rendered, 'rendered text cannot be put into the native editor');
+            } finally { host.remove(); }
+            ackEq(writes, 0);
         } finally {
             GM_getValue = get;
             GM_setValue = put;
