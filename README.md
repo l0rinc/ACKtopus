@@ -226,7 +226,7 @@ Use **Map** to see the stack, choose a commit for its message, then step through
 
 The walkthrough stays beside the description, commit, discussion or line you are reviewing. Use **More** for the full explanation beside a line. **↳ Review** in the toolbar takes you back after scrolling. **×** beside it closes review mode and clears the page annotations. **End** stops a call and keeps the guide available for reading.
 
-Once the guide is ready, look under commit titles for the purpose of each change and above cited diff lines for short explanations and test steps. Click a tip to inspect its source in the guide. ACKtopus checks the commit, path, side, line number and code first. A combined diff with several commits can number lines differently, so open the individual commit to see its tips.
+Once the guide is ready, look under commit titles for the purpose of each change and above cited diff lines for short explanations and test steps. Click a tip to inspect its source in the guide. During a call, point at a changed line and ask about it. When the guide adds an explanation, it updates the tip after checking the commit, path, side, line number and code. A combined diff with several commits can number lines differently, so open the individual commit to see its tips.
 
 Ask “Open the assertion on GitHub” or turn on **Follow** to switch commits as you step through the guide. The highlight checks the revision, file, side, line number and text. When a draft is open or GitHub cannot switch pages in place, the guide keeps its own diff in the page and offers **Open on GitHub**. A full page load ends the call.
 

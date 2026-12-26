@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.519
+// @version      1.520
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14816,7 +14816,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     .slice(-6).map(voicePostedComment).filter((item) => item !== null) : [],
             };
         }
-        const meta = getDiffSelectionLineMeta(el);
+        // The numbered sibling belongs to the table cell. A highlighted
+        // token inside it can otherwise pick the left number in split view.
+        const meta = getDiffSelectionLineMeta(el.closest(DIFF_CODE_CELL_SELECTOR) || el);
         if (meta) {
             const pos = `${meta.side}${meta.lineNum}`;
             return { label: [meta.fileName, pos].filter(Boolean).join(':') || 'Diff line',
@@ -16219,6 +16221,26 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         }
         return null;
     }
+    // A focus request can point anywhere on the page. Only a changed line
+    // that still matches both the focus and the patch can retain a tip.
+    function voiceFocusedLine(review, focus) {
+        const { anchor, file, line } = focus;
+        if (!anchor || !file || !line || focus.text !== voiceExcerpt(readCleanCodeCellText(anchor)))
+            return;
+        const commit = voicePageCommit(review);
+        if (!commit)
+            return;
+        for (const stop of commit.stops) {
+            if (stop.path !== file)
+                continue;
+            const row = stop.changes.find(r => r.key === line);
+            if (!row)
+                continue;
+            const position = { commit, stop, row };
+            if (voiceNativeCell(review, position, anchor) === anchor)
+                return position;
+        }
+    }
     // Only the checklist and explicitly staged work go in the notebook on disk.
     const VOICE_WORK_PREFIX = 'ack_review_work:v1:';
     function voiceWorkKey(review, prefix = VOICE_WORK_PREFIX) {
@@ -17332,10 +17354,17 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 deck.notebook?.annotations.push({ speaker: 'Guide', at: at || 'Overview', text: detail, pinned });
         };
         if (action === 'focus') {
-            const { anchor, ...focus } = deck.readFocus();
-            record(focus.label);
-            if (note)
-                deck.annotate(anchor, note);
+            const current = deck.readFocus();
+            const { anchor, ...focus } = current;
+            if (note) {
+                const pinned = voiceFocusedLine(review, current);
+                record(pinned ? voiceStopId(pinned) : focus.label, !!pinned);
+                // Update the existing line tip in place. For a comment or
+                // an unverified row, show only a transient annotation.
+                deck.annotate(anchor, pinned ? undefined : note);
+                if (pinned)
+                    deck.page?.syncHints(review, anchor);
+            }
             return { page: location.pathname, focus, walkthrough: voicePositionData(review, position) };
         }
         if (deck.notebook?.editing && !['read', 'source', 'coverage'].includes(action)) {
@@ -18768,7 +18797,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             };
             return locate(0);
         }
-        return { render, restoreLine, open, detach, close, expand: () => setCompact(false),
+        return { render, restoreLine, syncHints: hints.sync, open, detach, close, expand: () => setCompact(false),
             lostSource: () => !!attachedCode && (!attachedCode.isConnected || attachedCode.closest('tr') !== row.previousElementSibling) };
     }
     function voiceVisit(deck, body, nav, position, note, options = {}) {
@@ -18881,7 +18910,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const current = () => !signal.aborted && voiceReview === deck && scope === voiceReviewScope() && viewer === getCurrentGitHubLogin().toLowerCase();
         const deck = {
             panel, current, close: requestClose, interrupt, prepare, results, search, annotate, updateFocus, history: [], position: {},
-            readFocus: () => settledFocus?.anchor?.isConnected ? settledFocus : voiceFocus(point),
+            readFocus: () => settledFocus?.anchor && isInViewport(settledFocus.anchor) ? settledFocus : voiceFocus(point),
             show: (...args) => {
                 const native = voiceVisit(deck, content, nav, ...args);
                 if (args[0] && current()) {
@@ -41268,7 +41297,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const hints = voicePageHints(deck);
         setMarkup(host, '<div data-testid="diff-file" data-path="test.cc"><table><tr>' +
             '<td id="diff-1aL41" data-line-number="41"></td><td class="blob-code">assert(n == 1);</td>' +
-            '<td id="diff-1aR42" data-line-number="42"></td><td class="blob-code">assert(count == 2);</td></tr></table></div>');
+            '<td id="diff-1aR42" data-line-number="42"></td><td class="blob-code"><code class="diff-text"><span>assert(count == 2);</span></code></td></tr></table></div>');
         const source = host.querySelector('tr');
         const layout = (tr) => {
             for (const cell of tr.querySelectorAll('td'))
@@ -41290,6 +41319,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 hints.scan(source);
             ackAssert(tip && tip === host.querySelector('.ack-review-hint-row'), 'no repeated writes');
             ackDeepEq(tips(), ['L41 Before', 'R42 After']);
+            const hovered = voiceTarget(source.querySelector('code span'));
+            ackEq(hovered.line, 'R42', 'a highlighted token resolves to its own side');
+            ackEq(voiceFocusedLine(review, hovered)?.row?.key, 'R42');
             ackEq(source.textContent, 'assert(n == 1);assert(count == 2);');
             source.cells[1].textContent = 'changed';
             await Promise.resolve();
@@ -41339,6 +41371,15 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             host.firstElementChild.setAttribute('data-commit-link', '/org/demo/pull/12/changes/' + review.head);
             await Promise.resolve();
             ackEq(host.querySelectorAll('.ack-review-hint').length, 2);
+            const late = document.createElement('li');
+            late.dataset.testid = 'commit-row-item';
+            const title = document.createElement('a');
+            title.href = link;
+            late.append(title);
+            host.append(late);
+            hints.scan(late);
+            hints.scan(title);
+            ackEq(late.querySelectorAll('.ack-review-hint').length, 1, 'a streamed row or a child is enough');
             hints.clear();
             ackEq(host.querySelectorAll('.ack-review-hint').length, 0);
         }
@@ -41366,6 +41407,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(cell('2.1', 'L41'), 'assert(n == 1);');
             ackEq(cell('2.1', 'R41'), undefined, 'the other side has different code on that line');
             const added = host.querySelector('.blob-code-addition');
+            const focus = voiceTarget(added);
+            ackEq(voiceFocusedLine(review, focus)?.row?.key, 'R42', 'the native line can retain its spoken tip');
+            ackEq(voiceFocusedLine(review, { ...focus, text: 'earlier text' }), undefined, 'stale focus text');
             const arrived = () => voiceNativeCell(review, voicePosition(review, '2.1', 'R42'), added);
             ackAssert(arrived() === added, 'a streamed cell finds its sibling number');
             added.textContent = 'assert(count == 3);';
@@ -41379,6 +41423,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             host.hidden = false;
             history.replaceState(null, '', '/org/demo/pull/12/commits/' + review.commits[0].sha);
             ackEq(cell('2.1', 'R42'), undefined, 'another commit is on screen');
+            ackEq(voiceFocusedLine(review, focus), undefined, 'another commit cannot inherit a focus note');
             history.replaceState(null, '', '/org/demo/pull/12/files');
             ackEq(cell('2.1', 'R42'), undefined, 'the combined diff numbers lines differently');
         }

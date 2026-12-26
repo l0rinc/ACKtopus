@@ -304,6 +304,7 @@ interface VoiceDeck {
         render(scroll?: boolean): Element | null;
         collapse(hidden: boolean): void;
         restoreLine(root: Document | Element): void;
+        syncHints(review: VoiceReview, native?: Element): void;
         lostSource(): boolean;
         open(): Promise<string>;
         detach(): void;

@@ -606,10 +606,11 @@ try {
     await guide.locator('.focus').filter({ hasText: 'R2' }).waitFor({ state: 'attached' });
     await page.evaluate(() => window.fixture.send('focus', '', '', 'Inspect the selected line.'));
     const callout = page.locator('.ack-voice-note');
-    await callout.filter({ hasText: 'Inspect the selected line.' }).waitFor();
-    assert.ok(await callout.evaluate(el => el.closest('.ack-voice-row') &&
-        getComputedStyle(el).position === 'static' && !document.querySelector('.blob-code')!.contains(el)),
-    'a focus note stays under the native line, outside the code text');
+    await lineTip.filter({ hasText: 'Inspect the selected line.' }).waitFor();
+    assert.equal(await callout.count(), 0, 'a verified focus updates the tip instead of adding another callout');
+    assert.equal(await lineTip.count(), 1);
+    assert.ok(await lineTip.evaluate(el => el.closest('tr')?.nextElementSibling === document.querySelector('.blob-code')!.closest('tr')),
+        'the updated tip stays beside the native line, outside the code text');
     // No router, no hard navigation. A model request must not cost us a call.
     await page.evaluate(() => window.fixture.send('open', '2.1', 'R4'));
     await guide.locator('a.page-link.manual').waitFor();
@@ -1192,6 +1193,32 @@ try {
     await guide.locator('.line.selected').filter({ hasText: 'assert(count(n) == 5)' }).waitFor({ state: 'attached' });
     assert.equal(await coverage(), visited);
     assert.deepEqual(await page.evaluate(() => window.fixture.order), [], 'resume loads a verified plan without a planner call or a microphone');
+    // A timeline hover followed by immediate entry into the guide cancels
+    // the debounced focus update. Only a still-visible row can supply a SHA.
+    await click('Map');
+    await page.evaluate(() => {
+        const row = document.createElement('div');
+        row.dataset.testid = 'timeline-commit-row';
+        row.dataset.commitLink = '/org/demo/pull/12/changes/' + 'c'.repeat(40);
+        row.textContent = 'Check the inclusive boundary';
+        row.style.cssText = 'margin:1600px auto 550px; height:40px';
+        document.querySelector('main')!.append(row);
+    });
+    await page.locator('[data-testid="timeline-commit-row"]').hover();
+    await guide.locator('.focus').filter({ hasText: 'Commit cccccc' }).waitFor({ state: 'attached' });
+    await guide.evaluate(node => {
+        window.scrollTo(0, 0);
+        window.dispatchEvent(new Event('scroll'));
+        node.dispatchEvent(new PointerEvent('pointerenter'));
+    });
+    await click('Start voice');
+    await page.waitForFunction(() => window.fixture.order.includes('mic'));
+    await page.evaluate(() => window.fixture.allowMicrophone());
+    await button('Mute').waitFor();
+    assert.match(await page.evaluate(() => window.fixture.start), /Narrate the prepared PR opening/, 'an offscreen hover cannot override the visible description');
+    await click('End');
+    await click('↩ Back');
+    await guide.locator('.line.selected').filter({ hasText: 'assert(count(n) == 5)' }).waitFor({ state: 'attached' });
     await click('Close walkthrough and stop voice');
     await reload(url);
     await robot.click({ delay: 620 });
@@ -1205,7 +1232,9 @@ try {
     await page.evaluate(() => window.fixture.allowMicrophone());
     await button('Mute').waitFor();
     assert.match(await page.evaluate(() => window.fixture.start), /Resume at review stop 1\..*purpose of this commit.*Do not repeat the PR description/);
-    await page.evaluate(() => window.fixture.send('show', '1.1', 'R2', 'Check one more seat.'));
+    await page.locator('.blob-code').hover();
+    await guide.locator('.focus').filter({ hasText: 'R2' }).waitFor({ state: 'attached' });
+    await page.evaluate(() => window.fixture.send('focus', '', '', 'Check one more seat.'));
     await lineTip.filter({ hasText: 'Check one more seat.' }).waitFor();
     await click('End');
     await click('Close walkthrough and stop voice');
