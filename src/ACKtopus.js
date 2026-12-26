@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.466
+// @version      1.467
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -13727,17 +13727,43 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         readingText.set(button, getText);
         return button;
     }
+    // Walk the rendered message without cloning images or custom elements. DOM
+    // textContent alone runs table columns and adjacent paragraphs together.
     function readableGitHubText(element) {
         if (!element)
             return '';
-        const copy = element.cloneNode(true);
-        copy.querySelectorAll('.ack-jev-description-segment, .ack-tip, .ack-sym-link').forEach(segment => segment.replaceWith(...segment.childNodes));
-        copy.querySelectorAll(`${ACK_MUTATION_OWNED_SELECTOR}, button, input, textarea, [hidden], [aria-hidden=true], .sr-only, .anchor`).forEach(node => node.remove());
-        for (const details of copy.querySelectorAll('details:not([open])'))
-            details.replaceWith(details.querySelector('summary')?.textContent || '');
-        for (const block of copy.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6, pre, tr, br'))
-            block.after('\n');
-        return copy.textContent.trim();
+        const parts = [];
+        function read(node) {
+            if (node.nodeType === Node.TEXT_NODE) {
+                parts.push(node.nodeValue || '');
+                return;
+            }
+            if (!isElementNode(node) || node.matches('button, input, textarea, select, [hidden], [aria-hidden=true], .sr-only, .anchor, svg, script, style'))
+                return;
+            if (node.matches(ACK_MUTATION_OWNED_SELECTOR) && !node.matches('.ack-jev-description-segment, .ack-tip, .ack-sym-link'))
+                return;
+            if (node.tagName === 'IMG') {
+                parts.push(node.getAttribute('alt') || '');
+                return;
+            }
+            const block = node.matches('p, div, li, h1, h2, h3, h4, h5, h6, pre, tr, br, blockquote, summary, dt, dd');
+            if (block)
+                parts.push('\n');
+            if (node.matches('details:not([open])')) {
+                const summary = directSummary(node);
+                if (summary)
+                    read(summary);
+            }
+            else {
+                if (node.matches('th, td') && node.previousElementSibling)
+                    parts.push(', ');
+                node.childNodes.forEach(read);
+            }
+            if (block && node.tagName !== 'BR')
+                parts.push('\n');
+        }
+        element.childNodes.forEach(read);
+        return parts.join('').replace(/\n{2,}/g, '\n').trim();
     }
     // --- Voice review ---
     // A call belongs to one PR across GitHub's in-page navigation, or one standalone
@@ -34857,11 +34883,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const data = rows.find(c => (c.oid || c.sha) === sha);
             if (data?.commit?.message)
                 return data.commit.message;
-            if (!body && data?.bodyMessageHtml) {
-                const fragment = htmlFragment(data.bodyMessageHtml);
-                fragment.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
-                body = fragment.textContent?.trim() || '';
-            }
+            if (!body && data?.bodyMessageHtml)
+                body = readableGitHubText(htmlFragment(data.bodyMessageHtml));
         }
         return [subject, body].filter(Boolean).join('\n\n');
     }
@@ -39292,7 +39315,18 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             <details><summary>Title</summary>Folded</details><textarea>Draft</textarea><button>Action</button>`);
         const html = body.innerHTML;
         ackEq(readableGitHubText(body).replace(/\s+/g, ' '), 'Read this. Next. Title');
-        ackEq(body.innerHTML, html, 'reads a copy');
+        ackEq(body.innerHTML, html, 'keeps the original markup intact');
+    });
+    ackTest('Read aloud separates Markdown table cells, lists and visible captions without cloning page elements', () => {
+        const body = document.createElement('div');
+        setMarkup(body, '<p>Results <img alt="diagram"></p><table><tr><th>Before</th><th>After</th></tr>' +
+            '<tr><td><code>2</code></td><td>3</td></tr></table><ol><li>One</li><li>Two</li></ol>' +
+            '<details open><summary>Why<button>Copy</button></summary><p>Extra <b>work</b>.</p></details>' +
+            '<details><summary>More<span hidden> action</span></summary>Closed</details>');
+        body.cloneNode = () => { throw new Error('Should not clone the page to read a message'); };
+        ackEq(readableGitHubText(body), 'Results diagram\nBefore, After\n2, 3\nOne\nTwo\nWhy\nExtra work.\nMore');
+        ackEq(readCommitMessage('a'.repeat(40), 'Subject', '', [{ oid: 'a'.repeat(40),
+                bodyMessageHtml: '<p>First</p><p>Second<button>Copy</button></p>' }]), 'Subject\n\nFirst\nSecond');
     });
     ackTest('Reading commit rows uses the matching collapsed body and survives repeated timeline scans', () => {
         const sha = '7'.repeat(40);
