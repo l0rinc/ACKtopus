@@ -400,19 +400,26 @@ try {
     }
     await page.goto(url);
     await boot();
-    const guide = page.locator('#ack-voice-review, .ack-voice-card');
+    const guide = page.locator('#ack-voice-review');
     const button = (name: string) => guide.getByRole('button', { name, exact: true });
     const click = (name: string) => button(name).click();
     const robot = page.locator('[data-ack-toolbar-dropdown-trigger="robot-recipe"]').locator('xpath=preceding-sibling::*[1]');
+    const exitReview = page.getByRole('button', { name: 'Exit review and remove annotations' });
     await page.evaluate(() => { window.fixture.failLoad = true; });
     await robot.click({ delay: 620 });
     await button('Retry').waitFor();
     assert.deepEqual(await page.evaluate(() => window.fixture.order), []);
     await page.evaluate(() => { window.fixture.failLoad = false; });
     await click('Retry');
+    await page.locator('[data-testid=commit-title] + #ack-voice-review').waitFor();
+    assert.equal(await page.locator('.ack-voice-card').count(), 1, 'single guide beside the commit');
+    assert.equal(await guide.evaluate(el => getComputedStyle(el).position), 'static');
     const taskInput = guide.getByRole('textbox', { name: 'Review task' });
     await click('+ TODO');
     await taskInput.fill('Unfinished during preparation');
+    await exitReview.click();
+    await guide.getByText('Save or cancel the open note before closing.').waitFor();
+    assert.equal(await taskInput.inputValue(), 'Unfinished during preparation');
     for (const attempt of [1, 2]) {
         await page.evaluate(() => { window.fixture.planner.hold = true; delete window.fixture.planner.release; });
         await click('Prepare & talk');
@@ -561,13 +568,9 @@ try {
     await page.evaluate(() => window.fixture.send('focus', '', '', 'Inspect the selected line.'));
     const callout = page.locator('.ack-voice-note');
     await callout.filter({ hasText: 'Inspect the selected line.' }).waitFor();
-    assert.ok(await callout.evaluate(el => {
-        const code = document.querySelector('.blob-code')!;
-        const range = document.createRange();
-        range.selectNodeContents(code);
-        const note = el.getBoundingClientRect();
-        return note.left > range.getBoundingClientRect().right && note.right <= code.getBoundingClientRect().right;
-    }), 'a compact bar above the code leaves space for a note beside the line');
+    assert.ok(await callout.evaluate(el => el.closest('.ack-voice-row') &&
+        getComputedStyle(el).position === 'static' && !document.querySelector('.blob-code')!.contains(el)),
+    'a focus note stays under the native line, outside the code text');
     // No router, no hard navigation. A model request must not cost us a call.
     await page.evaluate(() => window.fixture.send('open', '2.1', 'R4'));
     await guide.locator('a.page-link.manual').waitFor();
@@ -666,9 +669,9 @@ try {
         window.fixture.send('open', '2.1', 'R4');
     });
     await guide.getByText('Finish the open edit or draft before navigating GitHub.').waitFor();
-    assert.equal(await page.locator('main textarea').inputValue(), 'A draft that must survive.');
+    assert.equal(await page.locator('main > textarea').inputValue(), 'A draft that must survive.');
     await page.evaluate(() => {
-        document.querySelector('main textarea')!.remove();
+        document.querySelector('main > textarea')!.remove();
         window.fixture.send('open', '2.1', 'R4');
     });
     await page.locator('main [data-ack-voice-line]').filter({ hasText: 'assert(count(n)' }).waitFor();
@@ -677,14 +680,16 @@ try {
     assert.equal(await page.evaluate(() => window.fixture.tracks[0].readyState), 'live');
     const layout = await page.evaluate(() => ({
         card: document.querySelector('.ack-voice-card')!.getBoundingClientRect().toJSON(),
-        controls: document.querySelector('#ack-voice-review')!.getBoundingClientRect().toJSON(),
+        code: document.querySelector('.diff-text-cell')!.getBoundingClientRect().toJSON(),
+        controls: document.querySelector('#ack-voice-review .heading')!.getBoundingClientRect().toJSON(),
     }));
-    assert.ok(layout.card.width >= 500 && layout.card.top > layout.controls.bottom, 'the annotation fits below the controls');
+    assert.ok(layout.card.width >= 500 && layout.card.top >= layout.code.bottom && layout.controls.top >= layout.card.top &&
+        layout.controls.bottom <= layout.card.bottom, 'the annotation and its controls fit together below the code');
     // Folding the file hides the card without removing it from the page.
     const folded = page.locator('[data-testid="diff-file"]');
     await folded.evaluate((el: HTMLElement) => { el.style.display = 'none'; });
-    await page.waitForFunction(() => !document.querySelector('.ack-voice-card'));
-    assert.equal(await button('Stop ›').isVisible(), true, 'the guide returns to its panel');
+    await page.waitForFunction(() => !!document.querySelector('main > #ack-voice-review'));
+    assert.equal(await button('Stop ›').isVisible(), true, 'the guide stays in the page when folded');
     await folded.evaluate((el: HTMLElement) => { el.style.display = ''; });
     await page.evaluate(() => window.fixture.send('open', '2.1', 'R4'));
     await page.locator('tr.ack-voice-row .ack-voice-card').waitFor();
@@ -703,8 +708,7 @@ try {
     await page.locator('tr:has([data-ack-voice-line]) + .ack-voice-row .ack-voice-card').waitFor();
     await page.locator('.diff-text-cell').evaluate(el => { Reflect.deleteProperty(el, 'scrollIntoView'); });
     assert.equal(await page.locator('.ack-voice-card').count(), 1);
-    await click('Panel');
-    assert.equal(await page.locator('.ack-voice-card').count(), 0);
+    assert.equal(await button('Panel').count(), 0);
     await page.evaluate(() => window.fixture.send('open', '2', ''));
     await guide.getByText(/Waiting for GitHub to render/).waitFor();
     await page.evaluate(() => {
@@ -716,10 +720,9 @@ try {
     await guide.getByText('GitHub · Commit 2', { exact: true }).waitFor();
     await page.evaluate(() => window.fixture.send('open', '2.1', 'R4', 'Expect five seats.'));
     await guide.getByText('GitHub · test.cc · R4', { exact: true }).waitFor();
-    await callout.filter({ hasText: 'Expect five seats.' }).waitFor();
-    await click('In page');
+    await guide.getByText('Expect five seats.', { exact: true }).waitFor();
     assert.equal(await page.locator('.ack-voice-card').count(), 1);
-    assert.equal(await callout.count(), 0, 'the inline card replaces the floating note');
+    assert.equal(await callout.count(), 0, 'an inline explanation needs no second callout');
     await page.evaluate(() => {
         const comment = document.createElement('div');
         comment.className = 'timeline-comment';
@@ -1007,6 +1010,19 @@ try {
     await click('Close walkthrough and stop voice');
     await reload(overview);
     const posted = page.locator('#issue-body .markdown-body');
+    await page.locator('[data-ack-toolbar-dropdown-trigger="robot-recipe"]').click();
+    await page.getByRole('button', { name: /Review on page/ }).click();
+    await button('Copy review').waitFor();
+    assert.equal(await page.locator('#issue-body + #ack-voice-review').count(), 1);
+    assert.equal(await guide.locator('.ack-review-audio').count(), 0);
+    assert.deepEqual(await speech(), [], 'reading mode must not request narration, even with an enabled key');
+    assert.deepEqual(await page.evaluate(() => window.fixture.order), [], 'silent reading opens without the microphone or automatic analysis');
+    await button('Copy review').press('Escape');
+    await page.locator('#ack-review-shortcuts button').first().click();
+    await button('Copy review').waitFor();
+    await exitReview.click();
+    await guide.waitFor({ state: 'detached' });
+    await exitReview.waitFor({ state: 'hidden' });
     await page.evaluate(() => {
         window.fixture.holdDetails = true;
         window.fixture.narration.strict = true;

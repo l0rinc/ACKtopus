@@ -119,7 +119,6 @@ interface VoiceReview {
     repo: Repository & Partial<PullRequest>;
     title: string;
     description: string;
-    spoken?: string;
     author?: string;
     state?: string;
     updatedAt?: string;
@@ -295,13 +294,13 @@ interface VoiceDeck {
     review?: VoiceReview;
     notebook?: VoiceNotebook;
     page?: {
-        card: HTMLElement;
-        render(scroll?: boolean, note?: string): Element | null;
+        render(scroll?: boolean): Element | null;
+        collapse(hidden: boolean): void;
         restoreLine(root: Document | Element): void;
         open(): Promise<string>;
         detach(): void;
         close(): void;
-        showPanel(): void;
+        expand(): void;
     };
     call?: VoiceCall | null;
     trail?: {

@@ -214,7 +214,9 @@ Settings can define repo mirror mappings such as `bitcoin/bitcoin=https://mirror
 
 ### 🤖 Robot recipes / Chat
 
-**Hold the Robot button for half a second** or choose **Review walkthrough** from its dropdown. A short click still runs the selected recipe. On a comparison page, click 🤖. The button animates as you hold it and while the guide is working. The progress bar counts five steps from loading GitHub data and mapping changes through guide preparation, microphone access and connection. The walkthrough waits for your choice before contacting OpenAI.
+Choose **Review on page** in the Robot dropdown or hold **Shift** while holding Robot for half a second to read in silence. To use your audio settings, hold Robot without Shift or choose **Review walkthrough**. On a comparison page use 🤖 or Shift-click it. Both modes start with the microphone off. A short click on Robot elsewhere still runs your selected recipe.
+
+The guide opens in the GitHub page. The Robot button animates while you hold it and while loading. The progress bar tracks GitHub data, the code map and optional guide preparation, microphone access and voice connection. ACKtopus waits for your choice before contacting OpenAI.
 
 Once you enable Iapetus, opening **Review walkthrough** or running **Audio guide** reads the posted PR description only when it’s in view on the Conversation tab. Scrolling away stops automatic playback. On a commit page, voice starts with the open commit or your selected stop. The PR stays available as context for questions.
 
@@ -222,11 +224,13 @@ With caching on, ACKtopus also prepares verified commit messages with Gemini one
 
 Use **Map** to see the stack, choose a commit for its message, then step through stops or individual changed lines. **Back** returns to the exact stop after a detour. **Find** searches the loaded diffs and **Callers** looks for possible calls and declarations there. These matches cannot establish that a function has no other callers.
 
-The walkthrough appears beside the description, commit, discussion or line you are reviewing. Use **More** for the full explanation beside a line, **Panel** to keep the guide floating and **Go to guide** to return after scrolling. Ask “Open the assertion on GitHub” or turn on **Follow** to switch commits as you step through the guide. The highlight checks the revision, file, side, line number and text. When a draft is open or GitHub cannot switch pages in place, the guide keeps its own diff and offers **Open on GitHub**. A full page load ends the call.
+The walkthrough stays beside the description, commit, discussion or line you are reviewing. Use **More** for the full explanation beside a line. **↳ Review** in the toolbar takes you back after scrolling. **×** beside it closes review mode and clears the page annotations. **End** stops a call and keeps the guide available for reading.
+
+Ask “Open the assertion on GitHub” or turn on **Follow** to switch commits as you step through the guide. The highlight checks the revision, file, side, line number and text. When a draft is open or GitHub cannot switch pages in place, the guide keeps its own diff in the page and offers **Open on GitHub**. A full page load ends the call.
 
 When the walkthrough finds a likely move, it links the two blocks and marks edited or reordered lines. If a hunk contains several moves, select a line to see where its block went. The button and the voice guide follow the same selection. **Identical** refers to the text of that block. Its callers or surroundings may still have changed.
 
-**Guide only** uses the saved OpenAI key to prepare a spoken introduction, before and after summary, definitions, commit pitches and a suggested reading order. Where the evidence supports one, a clickable flow chart traces an example through the code. The guide sends PR details, messages, patches and related work to OpenAI, including private code when you start it on a private repository. Large inputs use excerpts. The panel identifies missing patches. It keeps the prepared revision until you close the guide.
+**Guide only** uses the saved OpenAI key to prepare a spoken introduction, before and after summary, definitions, commit pitches and a suggested reading order. Where the evidence supports one, a clickable flow chart traces an example through the code. The guide sends PR details, messages, patches and related work to OpenAI, including private code when you start it on a private repository. Large inputs use excerpts. The guide identifies missing patches and keeps its prepared revision until you close it.
 
 While the guide is being prepared, **Cancel preparation** or **Esc** in the walkthrough stops preparation and keeps your notes, edits and pending proposals open.
 

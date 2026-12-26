@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.515
+// @version      1.516
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14690,12 +14690,15 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         window.addEventListener('pagehide', stop, { signal });
         Object.assign(row.style, { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', fontSize: '12px', color: '#a9b7c7' });
         host.append(row);
-        function description(text) {
+        function description(markdown, html) {
             if (!active() || reading || voiceReview?.call || voiceReview?.cancelPreparation)
                 return releaseOutput();
             // A delayed GitHub response can land after a scroll or a tab change.
             const source = startedOnDescription && visibleReviewDescription();
-            if (!source || !text || narrationContainsCredential(text))
+            if (!source)
+                return releaseOutput();
+            const text = spokenDescription(markdown, html);
+            if (!text || narrationContainsCredential(text))
                 return releaseOutput();
             const button = readAloudButton('PR description', text);
             button.classList.add('read-panel');
@@ -14949,9 +14952,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         // commit list fails first. The caller can keep its speaker on failure.
         const [metadata, commits] = await Promise.allSettled([
             gmFetch(api, { ...fresh, headers: { Accept: 'application/vnd.github.full+json' } }).then(details => {
-                const spoken = spokenDescription(details.body || '', details.body_html);
-                audio?.description(spoken);
-                return { ...details, spoken };
+                audio?.description(details.body || '', details.body_html);
+                return details;
             }),
             fetchPagedGithubRows(n => `${api}/commits?per_page=100&page=${n}`, 3, url => gmFetch(url, fresh)),
         ]);
@@ -15007,7 +15009,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     .catch(() => ''),
             ]);
             check();
-            Object.assign(review, { title: details.title, description: details.body || '', spoken: details.spoken, updatedAt: details.updated_at,
+            Object.assign(review, { title: details.title, description: details.body || '', updatedAt: details.updated_at,
                 head: details.head?.sha, base: details.base?.sha, author: details.user?.login, state: details.state });
             stage(2, `Checking the revisions and indexing changes in ${list.length} commits…`);
             const sections = voicePatchSections(mbox, list);
@@ -17830,119 +17832,103 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         return call;
     }
     const VOICE_REVIEW_STYLE = `
-#ack-voice-review {
-    position:fixed; z-index:2147483000; top:76px; right:16px; width:min(460px,calc(100vw - 32px));
-    max-height:calc(100dvh - 140px); display:flex; flex-direction:column; color-scheme:dark;
-    background:#10161e; color:#e6edf3; border:1px solid #3d4855; border-radius:14px;
-    box-shadow:0 12px 44px #0007; font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
-    overflow-wrap:anywhere; overflow:hidden; text-align:left;
-}
-#ack-voice-review.left { left:16px; right:auto }
 .ack-voice-card {
-    display:block; box-sizing:border-box; max-width:100%; min-width:0; margin:10px 0; padding:14px 18px;
-    background:#10161e; color:#e6edf3; color-scheme:dark; border:1px solid #3d4855; border-inline-start:3px solid #79dfce;
-    border-radius:10px; white-space:normal; overflow-wrap:anywhere; text-align:left;
-    font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; scroll-margin-top:128px;
+    display:block; box-sizing:border-box; width:100%; min-width:0; margin:12px 0; padding:12px 16px;
+    background:var(--bgColor-default,#10161e); color:var(--fgColor-default,#e6edf3);
+    border:1px solid var(--borderColor-default,#3d4855); border-inline-start:3px solid var(--fgColor-accent,#79dfce);
+    border-radius:8px; white-space:normal; overflow-wrap:anywhere; text-align:left; scroll-margin-top:128px;
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
 }
-.ack-voice-card.in-diff { contain:inline-size; min-width:min(var(--ack-line-width,660px),calc(100vw - 72px)); max-width:min(96vw,1050px); margin:6px 12px; padding:10px 14px }
+.ack-voice-row > td { padding:0 !important; white-space:normal }
+.ack-voice-card.in-diff { contain:inline-size; width:min(var(--ack-line-width,660px),calc(100vw - 72px)); margin:6px 12px; padding:10px 14px }
 .ack-voice-card.in-diff .native-copy { display:none }
 .ack-voice-card.in-diff.compact .secondary, .ack-voice-card.in-diff.compact .nav .bar:nth-child(3) { display:none }
 .ack-voice-card.in-diff.compact .headline { font-size:14px; margin:0 }
-.ack-voice-card:not(.in-diff) .expand-guide, #ack-voice-review .expand-guide { display:none }
-#ack-voice-review.on-page { width:max-content; max-width:calc(100vw - 32px); top:8px; right:auto; left:12px }
-#ack-voice-review.on-page.left { left:auto; right:12px; top:65px }
-#ack-voice-review.on-page .top { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:6px 8px; border-bottom:0 }
-#ack-voice-review.on-page .top .note { margin:0 }
-#ack-voice-review.on-page .top strong, #ack-voice-review:not(.on-page) .return-guide { display:none }
-#ack-voice-review.on-page.mini .top .note { display:none }
-@media(max-width:1180px) { #ack-voice-review.on-page { top:62px } }
+.ack-voice-card:not(.in-diff) .expand-guide { display:none }
+.ack-voice-card .heading { display:flex; flex-wrap:wrap; align-items:center; gap:8px }
+.ack-voice-card .heading strong { flex:1 1 auto; font-size:14px }
+.ack-voice-card .heading .bar { margin:0 }
+.ack-voice-card.mini :is(.body,.nav,.extra) { display:none }
+.ack-voice-note { white-space:normal; font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; overflow-wrap:anywhere;
+    margin:6px 0; padding:5px 10px; border-inline-start:3px solid #d59d34; color:var(--fgColor-default,#efd2a3); background:var(--bgColor-attention-muted,#30291f) }
+
 .ack-voice-ui .page-link { font-size:12px; white-space:nowrap }
-.ack-voice-ui .page-link.manual { padding:4px 8px; background:#46391b; color:#ffdfab; border-radius:6px }
+.ack-voice-ui .page-link.manual { padding:4px 8px; background:#46391b; color:var(--fgColor-attention,#ffdfab); border-radius:6px }
 .ack-voice-ui button[aria-pressed=true] { background:#17413e; color:#83e8d8 }
 .ack-voice-ui [hidden] { display:none !important }
 .ack-voice-ui .bar { display:flex; flex-wrap:wrap; align-items:center; gap:6px }
-.ack-voice-ui .top { padding:12px 14px; border-bottom:1px solid #303946; background:#161e28 }
-.ack-voice-ui .body { overflow:auto; overscroll-behavior:contain; padding:14px; min-height:0 }
-.ack-voice-ui .nav { padding:10px 14px; border-top:1px solid #303946 }
 .ack-voice-ui .grow { flex:1; min-width:0 }
-.ack-voice-ui .sub { color:#a9b7c7; font-size:12px }
-.ack-voice-ui .tag { font-size:11px; font-weight:650; color:#91c8ff; letter-spacing:.055em; text-transform:uppercase }
+.ack-voice-ui .sub { color:var(--fgColor-muted,#a9b7c7); font-size:12px }
+.ack-voice-ui .tag { font-size:11px; font-weight:650; color:var(--fgColor-accent,#91c8ff); letter-spacing:.055em; text-transform:uppercase }
 .ack-voice-ui .headline { font-weight:650; font-size:16px; line-height:1.35; margin:4px 0 7px }
 .ack-voice-ui .note, .ack-voice-ui .status { margin-top:7px }
 .ack-voice-ui .status:empty, .ack-voice-ui .note:empty { display:none }
 .ack-voice-ui .setup:not([hidden]) { display:grid; gap:5px; margin-top:8px }
 .ack-voice-ui .meter { display:flex; gap:4px }
-.ack-voice-ui .meter span { flex:1; height:4px; border-radius:2px; background:#30363d }
+.ack-voice-ui .meter span { flex:1; height:4px; border-radius:2px; background:var(--borderColor-default,#30363d) }
 .ack-voice-ui .meter .done { background:#3fb950 }
 .ack-voice-ui .meter .current { background:#58a6ff }
 .ack-voice-ui button, .ack-voice-ui select, .ack-voice-ui input {
-    color:inherit; background:#212b38; padding:5px 9px; border:1px solid #3d4855; border-radius:7px;
+    color:inherit; background:var(--bgColor-muted,#212b38); padding:5px 9px; border:1px solid var(--borderColor-default,#3d4855); border-radius:7px;
     line-height:1.4; font-size:12px; min-height:30px; cursor:pointer; max-width:100%; font-weight:500;
 }
 .ack-voice-ui button:disabled { opacity:.45; cursor:default }
-.ack-voice-ui button:enabled:hover { background:#293b50; border-color:#6798cb }
+.ack-voice-ui button:enabled:hover { background:var(--bgColor-neutral-muted,#293b50); border-color:#6798cb }
 .ack-voice-ui button.main { background:#9ad0ff; color:#0e2234; border-color:#9ad0ff; font-weight:650 }
 .ack-voice-ui button.main:enabled:hover { background:#c1e3ff }
-.ack-voice-ui button.quiet { background:transparent; color:#b9c9da; border-color:transparent; padding:4px 6px }
-.ack-voice-ui button.quiet[aria-current=true] { background:#1d364c; color:#c3e5ff; border-color:#5684a6 }
+.ack-voice-ui button.quiet { background:transparent; color:var(--fgColor-muted,#b9c9da); border-color:transparent; padding:4px 6px }
+.ack-voice-ui button.quiet[aria-current=true] { background:var(--bgColor-accent-muted,#1d364c); color:var(--fgColor-accent,#c3e5ff); border-color:#5684a6 }
 .ack-voice-ui button.end { border-color:#b8595a; color:#ffada6; background:#3f2429 }
 .ack-voice-ui .focus { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; direction:ltr }
-.ack-voice-ui .pill { background:#102f35; color:#79dfce; padding:2px 7px; border-radius:6px; font:12px monospace }
+.ack-voice-ui .pill { background:var(--bgColor-success-muted,#102f35); color:var(--fgColor-success,#79dfce); padding:2px 7px; border-radius:6px; font:12px monospace }
 .ack-voice-ui .compare { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin:12px 0 }
-.ack-voice-ui .tile { padding:10px; background:#1b242f; border-radius:8px }
-.ack-voice-ui .tile:last-child { background:#132f2c }
+.ack-voice-ui .tile { padding:10px; background:var(--bgColor-muted,#1b242f); border-radius:8px }
+.ack-voice-ui .tile:last-child { background:var(--bgColor-success-muted,#132f2c) }
 .ack-voice-ui .map { margin:14px 0 5px; display:flex; flex-direction:column; align-items:stretch }
-.ack-voice-ui .map button { display:flex; gap:10px; align-items:center; width:100%; padding:9px; text-align:left; background:#19232e }
+.ack-voice-ui .map button { display:flex; gap:10px; align-items:center; width:100%; padding:9px; text-align:left; background:var(--bgColor-muted,#19232e) }
 .ack-voice-ui .map button + button { margin-top:5px }
 .ack-voice-ui .spoken { display:flow-root }
 .ack-voice-ui .spoken .ack-read-aloud { float:right; margin:0 0 0 6px }
 .ack-voice-ui .read-row { display:flex; align-items:center; gap:4px }
 .ack-voice-ui .read-row + .read-row { margin-top:5px }
 .ack-voice-ui .work-list { max-height:28dvh; overflow:auto; overscroll-behavior:contain }
-.ack-voice-ui .work-edit textarea { width:100%; display:block; margin:6px 0; padding:7px; background:#090f16; color:inherit; border:1px solid #465566; border-radius:5px; font:inherit; resize:vertical }
-.ack-voice-ui .task { padding:6px 0; border-top:1px solid #303946 }
+.ack-voice-ui .work-edit textarea { width:100%; display:block; margin:6px 0; padding:7px; background:var(--bgColor-inset,#090f16); color:inherit; border:1px solid #465566; border-radius:5px; font:inherit; resize:vertical }
+.ack-voice-ui .task { padding:6px 0; border-top:1px solid var(--borderColor-muted,#303946) }
 .ack-voice-ui .task .finished { color:#9dabbc; text-decoration:line-through }
-.ack-voice-ui button.ack-read-aloud { color:#9dccff; background:transparent; border:0; min-height:24px; width:24px; padding:4px; margin-top:0 }
+.ack-voice-ui button.ack-read-aloud { color:var(--fgColor-accent,#9dccff); background:transparent; border:0; min-height:24px; width:24px; padding:4px; margin-top:0 }
 .ack-voice-ui button.ack-read-aloud[aria-pressed=true] { background:#214e6a; color:#fff }
 .ack-voice-ui button.ack-read-aloud.read-panel { width:auto; gap:5px; padding:4px 8px }
-.ack-voice-ui .map .flow { color:#93caff; font-size:16px; line-height:19px; padding-left:22px }
-.ack-voice-ui .summary { cursor:pointer; color:#9dccff; margin:9px 0 4px }
-.ack-voice-ui .pre { white-space:pre-wrap; overflow-wrap:anywhere; color:#c4d0df }
-.ack-voice-ui .code { margin:10px 0; border-radius:8px; background:#090f16; max-height:36dvh; overflow:auto; overscroll-behavior:contain }
+.ack-voice-ui .map .flow { color:var(--fgColor-accent,#93caff); font-size:16px; line-height:19px; padding-left:22px }
+.ack-voice-ui .summary { cursor:pointer; color:var(--fgColor-accent,#9dccff); margin:9px 0 4px }
+.ack-voice-ui .pre { white-space:pre-wrap; overflow-wrap:anywhere; color:var(--fgColor-muted,#c4d0df) }
+.ack-voice-ui .code { margin:10px 0; border-radius:8px; background:var(--bgColor-inset,#090f16); max-height:36dvh; overflow:auto; overscroll-behavior:contain }
 .ack-voice-ui .code .line { display:flex; text-align:left; width:100%; min-height:0; padding:2px 6px; gap:8px; border:0; border-radius:0;
-    font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace; color:#a4b4c5; background:transparent; white-space:pre-wrap; tab-size:4 }
+    font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace; color:var(--fgColor-muted,#a4b4c5); background:transparent; white-space:pre-wrap; tab-size:4 }
 .ack-voice-ui .code .source { white-space:pre-wrap; font:12px/1.6 ui-monospace,monospace; padding:1px 8px }
-.ack-voice-ui .code .add { color:#b8f5cb; background:#133127 }
-.ack-voice-ui .code .del { color:#ffc4be; background:#391f26 }
+.ack-voice-ui .code .add { color:var(--fgColor-success,#b8f5cb); background:var(--bgColor-success-muted,#133127) }
+.ack-voice-ui .code .del { color:var(--fgColor-danger,#ffc4be); background:var(--bgColor-danger-muted,#391f26) }
 .ack-voice-ui .code .line.edited { box-shadow:inset 3px 0 #b98cff }
-.ack-voice-ui .code .line.selected { box-shadow:inset 3px 0 #f5bd61; color:#ffdfab; background:#3a3022 }
-.ack-voice-ui .code .line:hover { background:#21344a }
-.ack-voice-ui .code .key { min-width:5.5ch; color:#8fa9bd; text-align:right }
-.ack-voice-ui .test-card { margin-top:12px; background:#182331; border-radius:9px; padding:10px; overflow-wrap:anywhere }
+.ack-voice-ui .code .line.selected { box-shadow:inset 3px 0 #f5bd61; color:var(--fgColor-attention,#ffdfab); background:var(--bgColor-attention-muted,#3a3022) }
+.ack-voice-ui .code .line:hover { background:var(--bgColor-accent-muted,#21344a) }
+.ack-voice-ui .code .key { min-width:5.5ch; color:var(--fgColor-muted,#8fa9bd); text-align:right }
+.ack-voice-ui .test-card { margin-top:12px; background:var(--bgColor-muted,#182331); border-radius:9px; padding:10px; overflow-wrap:anywhere }
 .ack-voice-ui .test-parts { margin-left:6px; padding-left:9px; border-left:2px solid #4a657c }
 .ack-voice-ui .branch { width:100%; margin-top:6px; text-align:left; overflow-wrap:anywhere }
-.ack-voice-ui .branch::before { content:"▸ "; color:#8eccff }
-.ack-voice-ui .branch[aria-expanded=true] { background:#1d364c; border-color:#5684a6 }
+.ack-voice-ui .branch::before { content:"▸ "; color:var(--fgColor-accent,#8eccff) }
+.ack-voice-ui .branch[aria-expanded=true] { background:var(--bgColor-accent-muted,#1d364c); border-color:#5684a6 }
 .ack-voice-ui .branch[aria-expanded=true]::before { content:"▾ " }
-.ack-voice-ui .hint { margin:8px 0; padding:8px 10px; border-left:3px solid #f5bd61; background:#30291f; color:#ffe1ad }
-.ack-voice-ui .caption { font-size:13px; max-height:5.9em; overflow:auto; color:#e6edf3 }
-.ack-voice-ui a { color:#9dccff }
-#ack-voice-review.mini .body, #ack-voice-review.mini .nav, #ack-voice-review.mini .extra { display:none }
-.ack-voice-card .extra .setup:not([hidden]) { display:none }
-.ack-voice-card .extra .note, .ack-voice-card .extra .status { margin:0 0 6px }
+.ack-voice-ui .hint { margin:8px 0; padding:8px 10px; border-left:3px solid #f5bd61; background:var(--bgColor-attention-muted,#30291f); color:var(--fgColor-default,#ffe1ad) }
+.ack-voice-ui .caption { font-size:13px; max-height:5.9em; overflow:auto; color:var(--fgColor-default,#e6edf3) }
+.ack-voice-ui a { color:var(--fgColor-accent,#9dccff) }
+.ack-voice-card .extra .note, .ack-voice-card .extra .status { margin:6px 0 }
 .ack-voice-card .extra .focus { min-width:9em }
-.ack-voice-card .extra .status:empty, .ack-voice-card .extra .note:empty { display:none }
-.ack-voice-card .body { overflow:visible; padding:6px 0 10px; max-height:none }
-.ack-voice-card .nav { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; padding:10px 0 0 }
+.ack-voice-card .body { padding:6px 0 10px }
+.ack-voice-card .nav { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; padding:10px 0 0; border-top:1px solid var(--borderColor-muted,#303946) }
 .ack-voice-card .nav .bar:first-child { flex:1 1 240px; min-width:0 }
 .ack-voice-card .nav .bar.note { margin-top:0 }
 .ack-voice-card .nav .bar:nth-child(3) { flex-basis:100% }
 @media(max-width:760px) { .ack-voice-card .compare { grid-template-columns:1fr } }
 [data-ack-voice-line] { outline:2px solid #d59d34 !important; outline-offset:-2px }
-.ack-voice-note { position:fixed; pointer-events:none; z-index:2147482999; padding:6px 10px; box-sizing:border-box; width:max-content; max-width:min(380px,90vw);
-    color:#ffdfab; background:#30291f; border:1px solid #926e37; border-radius:7px; box-shadow:0 4px 20px #0004;
-    white-space:normal; font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; overflow-wrap:anywhere }
-@media (max-height:620px) { #ack-voice-review { top:8px; max-height:calc(100dvh - 72px); overflow:auto } #ack-voice-review .body { flex:none } }
 `;
     function voiceNode(tag, className = '', text = '') {
         const node = document.createElement(tag);
@@ -17965,14 +17951,15 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         return button;
     }
     function shortReviewLabel(text) {
-        return text.trim().length <= 80 && !text.trim().includes('\n');
+        const line = text.trim();
+        return line.length <= 80 && !line.includes('\n');
     }
     // Short headings stay in Read all without a column of speakers in lists.
-    function addPassageReader(entry, title, text, label) {
+    function addPassageReader(entry, title, text) {
         if (!text)
             return;
-        if (label && shortReviewLabel(text)) {
-            entry.dataset.ackReadLabel = '';
+        if (shortReviewLabel(text) && !['Before', 'After', 'Overview'].includes(title)) {
+            entry.dataset.ackReadLabel = title;
             readingText.set(entry, () => text);
         }
         else if (entry.classList.contains('read-row'))
@@ -17982,13 +17969,13 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
     }
     function voicePassage(title, text, className = '') {
         const passage = voiceNode('div', 'spoken ' + className, text);
-        addPassageReader(passage, title, text, className === 'headline');
+        addPassageReader(passage, title, text);
         return passage;
     }
     function voiceReadRow(button, title, text) {
         const row = voiceNode('div', 'read-row');
         row.append(button);
-        addPassageReader(row, title, text, true);
+        addPassageReader(row, title, text);
         return row;
     }
     function voicePanelText(content) {
@@ -17996,7 +17983,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             if (button.closest('details:not([open]), [hidden], .in-diff.compact .secondary'))
                 return [];
             const text = readingText.get(button)?.();
-            const title = button.getAttribute('aria-label')?.split(' · ')[1] || '';
+            const title = button.dataset.ackReadLabel || button.getAttribute('aria-label')?.split(' · ')[1] || '';
             const label = /^(Before|After|Input|Prediction|Try|Alternative)$/.test(title) ? title + '. ' : '';
             return text ? [label + text] : [];
         }).join('\n\n');
@@ -18013,7 +18000,9 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const { review } = deck;
         if (!review)
             return;
-        body.append(voiceNode('div', 'tag', 'Overview · ' + review.head.slice(0, 10)), voicePassage('Title', review.title, 'headline'), voicePassage('Overview', review.opening || review.spoken || ''));
+        body.append(voiceNode('div', 'tag', 'Overview · ' + review.head.slice(0, 10)), voicePassage('Title', review.title, 'headline'));
+        if (review.opening)
+            body.append(voicePassage('Overview', review.opening));
         if (review.history?.vote || review.history?.decision) {
             body.append(voicePassage('Previous review', voiceHistoryBrief(review, 'panel'), 'hint'));
         }
@@ -18066,13 +18055,14 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         if (url)
             label.append(voiceReference(commit.sha.slice(0, 10) + ' ↗', url));
         body.append(label, voicePassage('Commit title', voiceCommitTitle(commit), 'headline'));
+        if (!stop && commit.pitch)
+            body.append(voicePassage('Commit pitch', commit.pitch));
         const message = voiceNode('details', 'secondary');
         message.append(voiceNode('summary', 'summary', 'Full commit message'), voicePassage('Commit message', commit.message, 'pre'));
         body.append(message);
         const check = commit.check;
         if (check) {
-            const card = voiceNode('details', 'tile secondary');
-            card.open = !stop;
+            const card = voiceNode('details', 'secondary');
             card.append(voiceNode('summary', 'summary', 'Trace an example · AI prediction'));
             const jumps = voiceNode('div', 'bar note');
             for (const [ref, text] of [[check.change, 'Key line'], [check.test, 'Show test']]) {
@@ -18091,8 +18081,6 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             body.append(card);
         }
         if (!stop) {
-            if (commit.pitch)
-                body.append(voicePassage('Commit pitch', commit.pitch));
             const route = voiceNode('div', 'map');
             route.append(voiceNode('div', 'tag', commit.stops.length ? 'Reading order' : 'Patch unavailable'));
             for (const target of commit.stops) {
@@ -18228,9 +18216,9 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 bar.append(voiceButton('Set OpenAI key', () => openConfigForProvider('openai')));
             }
             else {
-                bar.append(voiceButton(deck.review.opening ? 'Start voice' : 'Prepare & talk', (event) => deck.prepare(event, true), 'main'));
                 if (!deck.review.opening)
-                    bar.append(voiceButton('Guide only', (event) => deck.prepare(event, false)));
+                    bar.append(voiceButton('Guide only', (event) => deck.prepare(event, false), 'main'));
+                bar.append(voiceButton(deck.review.opening ? 'Start voice' : 'Prepare & talk', (event) => deck.prepare(event, true)));
             }
         }
     }
@@ -18286,19 +18274,40 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         }
         return false;
     }
-    function voicePage(deck, top, extra, body, nav, view) {
-        const card = voiceNode('aside', 'ack-voice-card ack-voice-ui compact');
-        card.setAttribute('aria-label', 'ACKtopus review notes');
-        card.dataset.ackDecoration = 'true';
+    function reviewPageAnchor() {
+        if (pathCommitSha()) {
+            const title = document.querySelector(COMMIT_TITLE_SELECTOR);
+            if (title && isVisible(title)) {
+                // GitHub puts the subject and the body in a single inset box.
+                // An insertion right after h2 would split the message in two.
+                const box = title.closest('.full-commit, .bgColor-inset, .tmp-p-3');
+                return box && !box.querySelector(DIFF_FILE_SELECTOR) ? box : title;
+            }
+        }
+        if (isPRConversationPage()) {
+            const body = findPRDescriptionBody();
+            if (body && isVisible(body))
+                return body.closest(PR_DESCRIPTION_ROOT_SELECTOR) || body;
+        }
+        return null;
+    }
+    function reviewInsertionPoint(host) {
+        if (!host?.parentElement || host.closest('form, [hidden], [contenteditable=true], .ack-voice-ui') || !isVisible(host))
+            return null;
+        // Put a whole-width guide below GitHub's avatar and message row.
+        const parent = host.parentElement;
+        const style = getComputedStyle(parent);
+        if (style.display === 'flex' && style.flexDirection.startsWith('row') && !parent.matches('body, main, [role=main]'))
+            return parent;
+        return host;
+    }
+    function voicePage(deck, view) {
+        const card = deck.panel;
         const row = voiceNode('tr', 'ack-voice-row');
         row.dataset.ackDecoration = 'true';
         const cell = row.insertCell();
-        const toggle = voiceButton('Panel', () => {
-            inline = !inline;
-            render(true);
-        }, 'quiet', 'Switch between GitHub annotations and the floating walkthrough');
         const link = voiceNode('a', 'page-link', 'Open on GitHub');
-        link.hidden = toggle.hidden = true;
+        link.hidden = true;
         const follow = voiceButton('Follow', () => {
             following = !following;
             follow.setAttribute('aria-pressed', String(following));
@@ -18307,39 +18316,50 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         }, 'quiet', 'Follow guide stops on GitHub as you move through commits');
         follow.hidden = true;
         follow.setAttribute('aria-pressed', 'false');
-        const expand = voiceButton('More', () => {
-            const compact = card.classList.toggle('compact');
+        function setCompact(compact) {
+            card.classList.toggle('compact', compact);
             expand.textContent = compact ? 'More' : 'Less';
             expand.setAttribute('aria-expanded', String(!compact));
-        }, 'quiet expand-guide', 'Show the full guide and search tools');
-        expand.setAttribute('aria-expanded', 'false');
-        view.append(expand, toggle, follow, link);
-        top.querySelector('.bar').prepend(voiceButton('Go to guide', () => card.scrollIntoView({ block: 'start', inline: 'nearest' }), 'quiet return-guide'));
-        let inline = true, following = false, atThread = false;
+        }
+        const expand = voiceButton('More', () => setCompact(!card.classList.contains('compact')), 'quiet expand-guide', 'Show the full guide and search tools');
+        setCompact(true);
+        view.append(expand, follow, link);
+        let following = false, atThread = false;
         let destination;
         let waitingForLine;
-        let detail = '';
         let href = Promise.resolve('');
         let retry;
         let sequence = 0;
         function detach() {
-            if (body.parentElement === card) {
-                top.append(extra);
-                deck.panel.append(body, nav);
-            }
             card.remove();
             row.remove();
-            deck.panel.classList.remove('on-page');
         }
         function close() {
             sequence++;
             clearTimeout(retry);
             detach();
         }
-        function showPanel() {
-            inline = false;
-            render();
-            deck.panel.classList.remove('mini');
+        // One guide stays in the document flow, even while GitHub is still
+        // loading the destination, or a file or discussion has been folded.
+        function place(anchor) {
+            row.remove();
+            card.classList.remove('in-diff');
+            if (anchor) {
+                if (anchor.nextElementSibling !== card)
+                    anchor.after(card);
+                return;
+            }
+            const first = document.querySelector('#progressive-diffs-list, [data-testid="commit-row-item"]')?.closest('#progressive-diffs-list, ul, ol') ||
+                document.querySelector(DIFF_FILE_SELECTOR);
+            const before = reviewInsertionPoint(first);
+            if (before) {
+                if (before.previousElementSibling !== card)
+                    before.before(card);
+                return;
+            }
+            const main = document.querySelector('main, [role=main]') || document.body;
+            if (main.firstElementChild !== card)
+                main.prepend(card);
         }
         // A manual Turbo visit can finish before the target row exists.
         // Inspect only the newly rendered subtree and leave scrolling to the reviewer.
@@ -18350,21 +18370,23 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             const native = voiceNativeCell(deck.review, target, root);
             if (!native)
                 return;
-            render(false, undefined, native);
+            render(false, native);
             // An earlier search may have given up on this line
             if (!link.classList.contains('manual'))
                 return;
             link.classList.remove('manual');
             deck.status(`GitHub · ${target.stop.path} · ${target.row.key}`);
         }
-        function render(scroll = false, note, restored) {
+        function render(scroll = false, restored) {
             const { review, position } = deck;
-            if (!review || !deck.current())
+            if (!deck.current())
                 return null;
-            if (note !== undefined)
-                detail = note;
+            if (!review) {
+                place(reviewInsertionPoint(reviewPageAnchor()));
+                return null;
+            }
             const field = document.activeElement;
-            const editing = (isHtmlTag(field, 'input') || isHtmlTag(field, 'textarea')) && (card.contains(field) || deck.panel.contains(field));
+            const editing = (isHtmlTag(field, 'input') || isHtmlTag(field, 'textarea')) && card.contains(field);
             const changed = destination !== position;
             if (changed) {
                 destination = position;
@@ -18390,66 +18412,36 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             const thread = position.followUp && review.history?.threads.find(t => t.id === position.followUp);
             const id = thread && thread.url.match(/#discussion_r(\d+)$/)?.[1];
             const container = id && findReviewCommentHashTarget(id)?.closest(COMMENT_CONTAINER_SELECTOR);
-            const comment = container && isVisible(container) ? container : null;
-            const description = !commit && !comment && findPRDescriptionBody();
-            const heading = !code.row && commit && viewed && commit.sha.startsWith(viewed) && document.querySelector(COMMIT_TITLE_SELECTOR);
-            const firstFile = !code.row && !comment && !description && !heading && (!commit || (viewed && commit.sha.startsWith(viewed)))
-                ? document.querySelector(DIFF_FILE_SELECTOR) : null;
-            const host = comment || tr || heading || (description && (description.closest(PR_DESCRIPTION_ROOT_SELECTOR) || description)) || firstFile;
-            // A folded file, or a description being edited, cannot hold the card
-            const anchor = host?.parentElement && isVisible(host) &&
-                !host.closest('form, [hidden], [contenteditable=true], .ack-voice-card') ? host : null;
-            waitingForLine = inline && !anchor && code.row && commit &&
+            const comment = container ? reviewInsertionPoint(container) : null;
+            const line = !comment && tr && !tr.closest('form, [hidden], [contenteditable=true]') ? tr : null;
+            waitingForLine = !line && !comment && code.row && commit &&
                 (viewed ? commit.sha.startsWith(viewed) : review.commits.length === 1) ? code : undefined;
-            toggle.hidden = !anchor && inline;
-            toggle.textContent = inline ? 'Panel' : 'In page';
-            if (!inline || !anchor) {
-                detach();
+            if (line) {
+                const file = line.closest(DIFF_FILE_SELECTOR);
+                const width = (file?.matches('table') ? file.parentElement : file)?.clientWidth;
+                if (width)
+                    card.style.setProperty('--ack-line-width', Math.max(0, width - 40) + 'px');
+                cell.colSpan = [...line.cells].reduce((total, col) => total + col.colSpan, 0) || 1;
+                card.classList.add('in-diff');
+                if (card.parentElement !== cell)
+                    cell.append(card);
+                if (line.nextElementSibling !== row)
+                    line.after(row);
             }
             else {
-                if (body.parentElement !== card)
-                    card.append(extra, body, nav);
-                card.classList.toggle('in-diff', anchor === tr);
-                if (tr && anchor === tr) {
-                    const file = tr.closest(DIFF_FILE_SELECTOR);
-                    const width = (file?.matches('table') ? file.parentElement : file)?.clientWidth;
-                    if (width)
-                        card.style.setProperty('--ack-line-width', Math.min(700, Math.max(0, width - 40)) + 'px');
-                    cell.colSpan = [...tr.cells].reduce((total, col) => total + col.colSpan, 0) || 1;
-                    if (card.parentElement !== cell)
-                        cell.append(card);
-                    if (tr.nextElementSibling !== row)
-                        tr.after(row);
-                }
-                else {
-                    row.remove();
-                    if (anchor === firstFile) {
-                        if (anchor.previousElementSibling !== card)
-                            anchor.before(card);
-                    }
-                    else if (anchor.nextElementSibling !== card)
-                        anchor.after(card);
-                }
-                deck.panel.classList.add('on-page');
-                const target = tr === anchor ? native : card;
-                if (scroll && (!isInViewport(target) || target.getBoundingClientRect().top < 96)) {
-                    target.scrollIntoView({ block: tr === anchor ? 'center' : 'start', inline: 'nearest' });
-                }
+                place(comment || reviewInsertionPoint(reviewPageAnchor()));
+            }
+            const target = line ? native : card;
+            if (scroll && (!isInViewport(target) || target.getBoundingClientRect().top < 96)) {
+                target.scrollIntoView({ block: line ? 'center' : 'start', inline: 'nearest' });
             }
             if (editing && field.isConnected && field !== document.activeElement)
                 field.focus({ preventScroll: true });
-            // The row may first appear on a retry after GitHub changes pages.
-            // Use the same callout when it does, including in floating mode.
-            if (scroll || note !== undefined || restored) {
-                if (!restored && native && !card.isConnected && (!isInViewport(native) || native.getBoundingClientRect().top < 96)) {
-                    native.scrollIntoView({ block: 'center', inline: 'nearest' });
-                }
-                const line = code.row && code.stop && `${code.stop.path} · ${code.row.key}`;
-                deck.annotate(native, card.isConnected ? '' : detail || code.stop?.why || line);
-            }
+            if (changed || scroll || restored)
+                deck.annotate(line ? native : null);
             // A follow-up may cite a different commit. Keep the discussion on
             // screen until the reviewer explicitly asks to inspect the citation.
-            atThread = !!comment && card.isConnected;
+            atThread = !!comment;
             if (changed && following && !atThread && commit && !native && (code.row || !viewed || !commit.sha.startsWith(viewed))) {
                 const serial = sequence;
                 // An explicit open on this same turn takes precedence over Follow.
@@ -18507,9 +18499,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                     }
                     if (!code.row) {
                         const title = code.commit ? document.querySelector(COMMIT_TITLE_SELECTOR) : findPRDescriptionBody();
-                        if (title || card.isConnected) {
-                            if (title && !inline)
-                                title.scrollIntoView({ block: 'center' });
+                        if (title && isVisible(title)) {
+                            title.scrollIntoView({ block: 'center' });
                             deck.updateFocus();
                             deck.status(code.commit ? `GitHub · Commit ${code.commit.number}` : 'GitHub · PR overview');
                             return 'GitHub page open.';
@@ -18528,13 +18519,12 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             };
             return locate(0);
         }
-        return { card, render, restoreLine, open, detach, close, showPanel };
+        return { render, restoreLine, open, detach, close, expand: () => setCompact(false) };
     }
     function voiceVisit(deck, body, nav, position, note, { remember = true, speak = false } = {}) {
         if (!position || !deck.review || !deck.current())
             return;
-        if (reading && !reading.button.closest('.ack-review-audio') &&
-            (deck.panel.contains(reading.button) || reading.button.closest('.ack-voice-card')))
+        if (reading && !reading.button.closest('.ack-review-audio') && deck.panel.contains(reading.button))
             reading.stop();
         const previous = deck.position;
         if ((position.outline || position.followUp) && !position.route) {
@@ -18550,10 +18540,9 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             deck.trail?.seen.add(position.row);
         body.replaceChildren();
         deck.results.replaceChildren();
-        deck.panel.classList.remove('mini');
+        deck.page?.collapse(false);
         const view = position.followUp ? 'history' : position.outline ? 'tests' : position.commit ? '' : 'map';
-        const controls = deck.page?.card.isConnected ? deck.page.card : deck.panel;
-        for (const control of controls.querySelectorAll('[data-guide-view]')) {
+        for (const control of deck.panel.querySelectorAll('[data-guide-view]')) {
             control.setAttribute('aria-current', String(control.dataset.guideView === view));
         }
         if (position.followUp)
@@ -18564,15 +18553,15 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             voiceShowCommit(deck, body, position, note);
         else
             voiceShowMap(deck, body);
-        if (body.parentElement) {
-            const target = position.followUp || position.outline;
-            const branch = target && body.querySelector('[aria-expanded="true"][data-branch=' + CSS.escape(target) + ']');
-            body.parentElement.scrollTop = branch && branch.offsetTop - body.offsetTop > 200
-                ? branch.offsetTop - body.offsetTop - 65 : 0;
-        }
         voiceNavigation(deck, nav);
         const { commit, stop, row } = position;
-        const cell = deck.page?.render(previous !== position, note || '');
+        const cell = deck.page?.render(previous !== position && (remember || !!position.stop || speak));
+        const target = position.followUp || position.outline;
+        if (target && (remember || speak)) {
+            const branch = body.querySelector('[aria-expanded="true"][data-branch=' + CSS.escape(target) + ']');
+            if (branch && !isInViewport(branch))
+                branch.scrollIntoView({ block: 'center' });
+        }
         if (speak && deck.call?.ready) {
             const at = voiceStopId(position) || 'overview';
             const text = position.followUp ? 'Read this follow-up and its evidence.' : position.outline ? 'Test outline. Read this branch before explaining.' : row ? voiceRowLabel(row) : stop?.why || commit?.pitch || commit?.message || deck.review.opening;
@@ -18591,7 +18580,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         meter.append(...steps);
         setup.append(caption, meter);
         const stage = (step, waiting = false) => {
-            setup.hidden = step === 0;
+            setup.hidden = step === 0 || waiting;
             button?.toggleAttribute('data-ack-review-loading', step > 0 && !waiting);
             if (!step)
                 return;
@@ -18601,24 +18590,24 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         };
         return { setup, stage };
     }
-    function openVoiceReview(button, event) {
+    function openVoiceReview(button, event, silent = false) {
         const scope = voiceReviewScope();
         if (test || !scope || document.hidden)
             return;
         if (voiceReview?.current() && !voiceReview.failed) {
-            voiceReview.panel.classList.remove('mini');
-            if (voiceReview.page?.card.isConnected)
-                voiceReview.page.card.scrollIntoView({ block: 'start', inline: 'nearest' });
+            voiceReview.page?.collapse(false);
+            voiceReview.panel.scrollIntoView({ block: 'start', inline: 'nearest' });
             return;
         }
         voiceReview?.interrupt();
         const lifetime = new window.AbortController();
         const { signal } = lifetime;
-        const panel = voiceNode('section', 'ack-voice-ui');
+        const panel = voiceNode('section', 'ack-voice-ui ack-voice-card');
+        panel.dataset.ackDecoration = 'true';
         panel.id = VOICE_PANEL_ID;
         panel.setAttribute('aria-label', 'Review walkthrough');
         const top = voiceNode('div', 'top');
-        const title = voiceNode('div', 'bar');
+        const title = voiceNode('div', 'heading');
         const clock = voiceNode('span', 'pill', 'Read only');
         const controls = voiceNode('div', 'bar note');
         const extra = voiceNode('div', 'extra');
@@ -18640,7 +18629,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const viewer = getCurrentGitHubLogin().toLowerCase();
         const current = () => !signal.aborted && voiceReview === deck && scope === voiceReviewScope() && viewer === getCurrentGitHubLogin().toLowerCase();
         const deck = {
-            panel, current, close, interrupt, prepare, results, search, annotate, updateFocus, history: [], position: {},
+            panel, current, close: requestClose, interrupt, prepare, results, search, annotate, updateFocus, history: [], position: {},
             readFocus: () => settledFocus?.anchor?.isConnected ? settledFocus : voiceFocus(point),
             show: (...args) => {
                 const native = voiceVisit(deck, content, nav, ...args);
@@ -18681,31 +18670,43 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             resume: () => {
                 if (!current())
                     return interrupt();
-                if (!panel.isConnected)
-                    document.body.append(panel);
-                deck.page?.render();
+                suspended = false;
+                const viewed = pathCommitSha();
+                const next = viewed && viewed !== lastViewed && deck.review?.commits.find(c => c.sha.startsWith(viewed));
+                lastViewed = viewed;
+                if (next && deck.review && !openEdit() && voiceCodePosition(deck.review, deck.position).commit !== next) {
+                    deck.show({ commit: next }, '', { remember: false });
+                }
+                else
+                    deck.page?.render();
                 point = null;
                 settledFocus = null;
                 scheduleFocus();
             },
         };
         voiceReview = deck;
+        // Adding toolbar buttons under a held pointer can move Robot before
+        // release. That release must reach Robot to unlock automatic speech.
+        if (event?.type === 'pointerdown') {
+            for (const type of ['pointerup', 'pointercancel'])
+                window.addEventListener(type, () => {
+                    requestAnimationFrame(() => { if (current())
+                        setReviewShortcut(true); });
+                }, { once: true, signal });
+        }
+        else
+            setReviewShortcut(true);
         let point = null, settledFocus = null, lastFocus = '';
         let highlight, label;
-        let focusTimer, highlightTimer, labelFrame;
-        let detachedAt = 0;
+        let focusTimer, lastViewed = pathCommitSha(), suspended = false;
+        document.addEventListener('turbo:before-cache', () => { suspended = true; }, { signal });
         const timer = setInterval(() => {
             if (!current())
                 return interrupt();
-            if (!panel.isConnected) {
-                detachedAt ||= Date.now();
-                if (Date.now() - detachedAt > 10000)
-                    interrupt();
+            if (suspended || document.hidden)
                 return;
-            }
-            detachedAt = 0;
             // GitHub can remove the inline card or fold its file or thread
-            if (!content.isConnected || (deck.page?.card.isConnected && !isVisible(deck.page.card)))
+            if (!isVisible(panel))
                 deck.page?.render();
             updateClock();
         }, 1000);
@@ -18717,64 +18718,38 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             if (clock.textContent !== text)
                 clock.textContent = text;
         }
-        function placeLabel() {
-            labelFrame = null;
-            if (!label)
-                return;
-            if (!highlight?.isConnected)
-                return annotate();
-            const rect = highlight.getBoundingClientRect();
-            label.hidden = rect.bottom < 0 || rect.top > window.innerHeight;
-            if (label.hidden)
-                return;
-            const dock = panel.getBoundingClientRect();
-            const width = label.offsetWidth, height = label.offsetHeight;
-            const right = window.innerWidth - 8;
-            const overlaps = (x, y) => x < dock.right + 8 && x + width > dock.left - 8 &&
-                y < dock.bottom + 4 && y + height > dock.top - 4;
-            const text = document.createRange();
-            text.selectNodeContents(highlight);
-            const side = text.getBoundingClientRect().right + 16;
-            const fits = side > rect.left && side + width < Math.min(rect.right, right) && !overlaps(side, rect.top);
-            let x = fits ? side : Math.min(right - width, rect.left + 12);
-            let y = fits ? rect.top : rect.top - height - 4;
-            if (y < 4)
-                y = rect.bottom + 4;
-            // The compact controls can dock on either side above the code.
-            // Only reserve horizontal space if the label would hit them.
-            if (overlaps(x, y)) {
-                if (dock.left >= width + 16)
-                    x = dock.left - width - 8;
-                else if (dock.right + 8 + width <= right)
-                    x = dock.right + 8;
-                else
-                    y = Math.max(dock.bottom, rect.bottom) + 4;
-            }
-            label.style.top = Math.max(4, Math.min(window.innerHeight - height - 4, y)) + 'px';
-            label.style.left = Math.max(8, x) + 'px';
-        }
-        function scheduleLabel() {
-            if (label && !labelFrame)
-                labelFrame = requestAnimationFrame(placeLabel);
-        }
         function annotate(target, text) {
-            clearTimeout(highlightTimer);
-            if (labelFrame)
-                cancelAnimationFrame(labelFrame);
-            labelFrame = null;
             highlight?.removeAttribute('data-ack-voice-line');
             label?.remove();
             highlight = target;
             label = null;
-            if (!target?.isConnected)
+            if (!target?.isConnected || !isVisible(target))
                 return;
             target.setAttribute('data-ack-voice-line', '');
-            if (text) {
-                label = voiceNode('div', 'ack-voice-note', text);
-                document.body.append(label);
-                placeLabel();
+            if (!text)
+                return;
+            const note = voiceNode('div', 'ack-voice-note', text);
+            note.dataset.ackDecoration = 'true';
+            const line = target.closest('tr');
+            if (line && line.nextElementSibling?.contains(panel)) {
+                top.after(note);
+                label = note;
             }
-            highlightTimer = setTimeout(() => annotate(), 11000);
+            else if (line) {
+                const row = voiceNode('tr', 'ack-voice-row');
+                row.dataset.ackDecoration = 'true';
+                const cell = row.insertCell();
+                cell.colSpan = [...line.cells].reduce((total, col) => total + col.colSpan, 0) || 1;
+                cell.append(note);
+                line.after(row);
+                label = row;
+            }
+            else {
+                const anchor = reviewInsertionPoint(target.closest(MARKDOWN_BODY_SELECTOR) || target);
+                if (anchor)
+                    anchor.after(note);
+                label = note;
+            }
         }
         function openEdit() {
             return extra.querySelector('.work-edit:not([hidden]) textarea');
@@ -18795,7 +18770,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             bookmark?.flush();
             lifetime.abort();
             deck.cancelPreparation?.();
-            if (reading && (panel.contains(reading.button) || reading.button.closest('.ack-voice-card') || deck.call))
+            if (reading && (panel.contains(reading.button) || deck.call))
                 reading.stop();
             deck.page?.close();
             progress.stage(0);
@@ -18803,9 +18778,10 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             clearTimeout(focusTimer);
             deck.call?.end();
             annotate();
-            panel.remove();
-            if (voiceReview === deck)
+            if (voiceReview === deck) {
                 voiceReview = null;
+                setReviewShortcut(false);
+            }
         }
         function updateFocus() {
             if (!current())
@@ -18855,7 +18831,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                         return;
                     deck.trail = voiceTrail(deck.review, deck.trail?.seen);
                     deck.show(deck.position, '', { remember: false });
-                    deck.stage(4, (deck.review.sampled ? 'Guide prepared from excerpts.' : 'Guide ready.') + ' Choose Start voice to use your microphone.', true);
+                    deck.stage(0, deck.review.sampled ? 'Guide prepared from excerpts.' : 'Guide ready.');
                 }
                 if (talk && current() && !document.hidden) {
                     reading?.stop();
@@ -18880,7 +18856,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             if (!review)
                 return [];
             const hits = voiceSearch(review, text, callers);
-            deck.page?.showPanel();
+            deck.page?.expand();
             results.replaceChildren();
             const list = voiceNode('div', 'map');
             list.append(voiceNode('div', 'sub', `${hits.length}${hits.length === 40 ? '+' : ''} ${callers ? 'possible calls or declarations' : 'matches'} in loaded patches`));
@@ -18888,25 +18864,35 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 voiceMapButton(list, hit.id, hit.text, hit.path + ' · ' + hit.line, () => deck.jump(voicePosition(review, hit.id, hit.line)));
             }
             results.append(list);
-            body.scrollTop = results.offsetTop - content.offsetTop;
+            if (!isInViewport(results))
+                results.scrollIntoView({ block: 'nearest' });
             return hits;
         }
         function keepOpenEdit() {
             const input = openEdit();
             if (!input)
                 return false;
+            collapse(false);
             input.focus();
             deck.status('Save or cancel the open note before closing.');
             return true;
         }
-        title.append(voiceNode('strong', 'grow', 'Review walkthrough'), clock, voiceButton('⇆', () => { panel.classList.toggle('left'); scheduleLabel(); }, 'quiet', 'Switch sides'), voiceButton('−', () => panel.classList.toggle('mini'), 'quiet', 'Collapse or expand'), voiceButton('×', () => {
+        function requestClose() {
             deck.call?.end();
             if (keepOpenEdit())
                 return;
             if (interruptedReview?.key === deck.notebook?.key)
                 interruptedReview = undefined;
             close();
-        }, 'quiet', 'Close walkthrough and stop voice'));
+        }
+        const fold = voiceButton('−', () => collapse(!panel.classList.contains('mini')), 'quiet', 'Collapse or expand');
+        function collapse(hidden) {
+            panel.classList.toggle('mini', hidden);
+            fold.textContent = hidden ? '+' : '−';
+            fold.setAttribute('aria-expanded', String(!hidden));
+        }
+        collapse(false);
+        title.append(voiceNode('strong', '', 'Review walkthrough'), clock, controls, fold, voiceButton('×', requestClose, 'quiet', 'Close walkthrough and stop voice'));
         const view = voiceNode('div', 'bar note');
         const tests = voiceButton('Tests', () => deck.jump({ outline: 'tests' }), 'quiet', 'Explore test cases in plain language');
         tests.hidden = true;
@@ -18934,8 +18920,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             deck.call.append('instructions', 'The user pressed Discuss. Get the focus from the review assistant and explain it aloud now.');
         }, 'quiet', 'Explain the selection or item under the pointer during a call'));
         extra.append(progress.setup, status, disclosure, view, captions);
-        top.append(title, controls, extra);
-        deck.page = voicePage(deck, top, extra, body, nav, view);
+        top.append(title, extra);
+        deck.page = { ...voicePage(deck, view), collapse };
         const lookup = voiceNode('div', 'bar note secondary');
         const query = voiceNode('input', 'grow');
         query.placeholder = 'Find text or a function name';
@@ -18947,8 +18933,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         lookup.hidden = true;
         body.append(content, lookup, results);
         panel.append(voiceNode('style', '', VOICE_REVIEW_STYLE), top, body, nav);
-        document.body.append(panel);
-        const inGuide = (node) => node instanceof window.Node && (panel.contains(node) || deck.page?.card.contains(node));
+        deck.page.render();
+        const inGuide = (node) => node instanceof window.Node && panel.contains(node);
         function onGuideKey(event) {
             event.stopPropagation();
             if (event.key !== 'Escape' || event.isComposing)
@@ -18962,8 +18948,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 return;
             if (!deck.review)
                 return close();
-            deck.page?.showPanel();
-            panel.classList.add('mini');
+            collapse(true);
         }
         // Capture a new page selection before pressing Discuss moves focus to the panel.
         function enterPanel() {
@@ -18972,11 +18957,9 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             if (selection?.anchorNode && !selection.isCollapsed && !inGuide(selection.anchorNode))
                 updateFocus();
         }
-        for (const root of [panel, deck.page.card]) {
-            root.addEventListener('keydown', onGuideKey);
-            root.addEventListener('pointerenter', enterPanel);
-            root.addEventListener('pointerdown', enterPanel, true);
-        }
+        panel.addEventListener('keydown', onGuideKey);
+        panel.addEventListener('pointerenter', enterPanel);
+        panel.addEventListener('pointerdown', enterPanel, true);
         document.addEventListener('pointermove', (e) => {
             if (inGuide(e.target))
                 return;
@@ -18993,10 +18976,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             if (inGuide(event.target))
                 return;
             point = null;
-            scheduleLabel();
             scheduleFocus();
         }, { passive: true, capture: true, signal });
-        window.addEventListener('resize', scheduleLabel, { passive: true, signal });
         document.addEventListener('visibilitychange', () => {
             if (document.hidden) {
                 bookmark?.flush();
@@ -19008,7 +18989,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         window.addEventListener('pagehide', close, { signal });
         updateFocus();
         deck.stage(1, parsePR() ? 'Loading the PR description, commit messages and patches…' : 'Loading the selected revision from GitHub…');
-        const audio = startReviewAudio(top, event, signal);
+        const audio = silent ? undefined : startReviewAudio(top, event, signal);
         loadVoiceReview(signal, deck.stage, audio).then(async (review) => {
             if (!current())
                 return;
@@ -19039,16 +19020,15 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             const summary = (where ? `Resumed at ${where}. ` : '') +
                 (missing ? `${missing === 1 ? '1 patch' : missing + ' patches'} unavailable. The commit messages are included. ` : '') +
                 (unavailable ? 'Discussion unavailable. ' : '');
-            deck.stage(review.opening ? 4 : 3, summary + (review.opening
-                ? 'Saved guide ready. Choose Start voice to use your microphone.'
+            deck.stage(0, summary + (review.opening
+                ? 'Saved guide ready.'
                 : isProviderAvailable('openai')
-                    ? 'Choose Prepare & talk for voice, or Guide only to read without a microphone.'
-                    : 'Set an OpenAI key to prepare a guide or start voice.'), true);
+                    ? 'Guide only adds explanations without a microphone. Prepare & talk also starts voice.'
+                    : 'Set an OpenAI key to prepare a guide or start voice.'));
             deck.controls();
-            const commit = viewed && review.commits.find((c) => c.sha.startsWith(viewed));
             if (resumed?.route)
                 deck.history.push(resumed.route);
-            deck.show(resumed || (commit ? { commit } : {}), '', { remember: false });
+            deck.show(resumed || voiceStartPosition(review, {}, viewed), '', { remember: false });
             // Opening another tab without moving must not overwrite a later visit.
             bookmark = saved;
         }).catch((e) => {
@@ -19060,7 +19040,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             else
                 audio?.stop();
             deck.stage(0, 'Cannot load the review. ' + voiceExcerpt(errorMessage(e), 230));
-            controls.append(voiceButton('Retry', event => openVoiceReview(button, event), 'main'));
+            controls.append(voiceButton('Retry', event => openVoiceReview(button, event, silent), 'main'));
         });
     }
     function buildChatPanel(opts = {}) {
@@ -37528,6 +37508,29 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         group.appendChild(menu);
         return group;
     }
+    function setReviewShortcut(active, group = document.getElementById('ack-review-shortcuts')) {
+        if (group)
+            group.style.display = active ? 'flex' : 'none';
+    }
+    function reviewShortcut() {
+        const group = voiceNode('div', 'ack-review-shortcuts');
+        group.id = 'ack-review-shortcuts';
+        const back = createBtn('↳ Review', () => {
+            const deck = voiceReview;
+            if (!deck?.current())
+                return;
+            deck.page?.collapse(false);
+            deck.page?.render();
+            deck.panel.scrollIntoView({ block: 'start', inline: 'nearest' });
+        }, 'Return to the walkthrough in this page');
+        const exit = createBtn('×', () => voiceReview?.close(), 'Exit review and remove annotations');
+        exit.setAttribute('aria-label', exit.title);
+        Object.assign(back.style, { padding: '4px 8px', borderRadius: '6px 0 0 6px', color: '#79dfce' });
+        Object.assign(exit.style, { padding: '4px 8px', borderRadius: '0 6px 6px 0', borderLeft: 0 });
+        group.append(back, exit);
+        setReviewShortcut(!!voiceReview?.current(), group);
+        return group;
+    }
     function attachReviewHold(button, open = openVoiceReview) {
         let timer, held = false;
         const cancel = () => {
@@ -37545,7 +37548,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 if (!button.isConnected)
                     return;
                 held = true;
-                open(button, event);
+                open(button, event, event.shiftKey);
             }, 500);
         });
         for (const name of ['pointerup', 'pointerleave', 'pointercancel', 'blur'])
@@ -37586,7 +37589,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             setMarkup(mainBtn, compact
                 ? `${action.emoji}${robotAlternateSuffix(action)}`
                 : `${action.emoji} ${robotActionLabel(action)}${robotAlternateSuffix(action)}`);
-            mainBtn.title = robotAlternateTitle(action) + (hasVoice ? '\nHold for a guided voice review' : '');
+            mainBtn.title = robotAlternateTitle(action) + (hasVoice ? '\nHold for a review walkthrough. Shift-hold to read in silence.' : '');
         };
         registerAlternateRenderer(mainBtn, updateMainLabel);
         Object.assign(mainBtn.style, SPLIT_MAIN_BUTTON_STYLE);
@@ -37612,12 +37615,14 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         menu.dataset.ackToolbarDropdownId = 'robot-recipe';
         Object.assign(menu.style, TOOLBAR_MENU_STYLE);
         if (hasVoice) {
-            const guide = createBtn('🎙 Review walkthrough', event => {
-                menu.style.display = 'none';
-                openVoiceReview(mainBtn, event);
-            }, 'Open the guide without turning on the microphone');
-            Object.assign(guide.style, TOOLBAR_MENU_ITEM_STYLE, { width: '100%', textAlign: 'left' });
-            menu.appendChild(guide);
+            for (const silent of [true, false]) {
+                const guide = createBtn(silent ? '📖 Review on page' : '🎙 Review walkthrough', event => {
+                    menu.style.display = 'none';
+                    openVoiceReview(mainBtn, event, silent);
+                }, silent ? 'Read without automatic narration or a microphone' : 'Open the guide with your narration settings. Voice chat is optional.');
+                Object.assign(guide.style, TOOLBAR_MENU_ITEM_STYLE, { width: '100%', textAlign: 'left' });
+                menu.appendChild(guide);
+            }
         }
         for (const action of actions) {
             const item = document.createElement('div');
@@ -38021,11 +38026,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         if (!onCompare)
             toolbar.appendChild(buildRobotRecipeGroup(wrapper));
         else if (voiceReviewScope()) {
-            const guide = createBtn('🤖', event => openVoiceReview(guide, event), 'Review walkthrough with optional voice');
+            const guide = createBtn('🤖', event => openVoiceReview(guide, event, event.shiftKey), 'Review walkthrough with optional voice. Shift-click to read in silence.');
             attachReviewHold(guide);
             guide.style.padding = '4px 8px';
             toolbar.appendChild(guide);
         }
+        if (voiceReviewScope())
+            toolbar.prepend(reviewShortcut());
         runRootInjectors(document, ctx);
         runDocInjectors(ctx);
         // --- Settings split button: [provider icon | logo ▾ → config] ---
@@ -39245,7 +39252,6 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     document.addEventListener('turbo:before-cache', () => {
         voiceReview?.annotate();
         voiceReview?.page?.detach();
-        voiceReview?.panel.remove();
         abortAckLifetime('turbo:before-cache');
         clearCompareWatcher();
         _compareActive = false;
