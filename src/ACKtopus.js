@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.480
+// @version      1.481
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -197,14 +197,11 @@
         '.ack-speech-status{position:fixed;left:50%;transform:translateX(-50%);bottom:24px;z-index:2147483500;color:#fff;background:#212830;border:1px solid #596572;padding:10px 16px;border-radius:8px}',
         'dialog.ack-narrator{box-sizing:border-box;width:min(392px,calc(100vw - 32px));padding:18px;border:1px solid #424b56;border-radius:12px;background:#161b22;color:#f0f6fc;box-shadow:0 12px 38px #0006;font:14px/1.45 system-ui,sans-serif;color-scheme:dark}',
         'dialog.ack-narrator::backdrop{background:#0005}',
-        '.ack-narrator select,.ack-config-overlay #ack-read-aloud-voice{padding:5px 8px;border-radius:6px;background:#0d1117;color:#e6edf3;border:1px solid #424b56}',
-        '.ack-narrator select{width:100%;margin:8px 0;cursor:pointer;font:inherit}',
-        '.ack-narrator .hint{color:#adb8c6;font-size:12px;min-height:3em}',
+        '.ack-narrator .hint{color:#adb8c6;font-size:13px;margin-top:6px}',
         '.ack-narrator .actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;margin-top:14px}',
-        '.ack-narrator .actions label{display:flex;align-items:center;gap:6px;margin-right:auto;font-size:12px;cursor:pointer}',
         '.ack-narrator button{padding:5px 12px;border-radius:6px;background:#2a313c;color:#fff;border:1px solid #48515c;cursor:pointer;font:500 13px/1.45 system-ui,sans-serif}',
         '.ack-narrator .play{background:#238636;border-color:#299744}',
-        '.ack-narrator button:hover{filter:brightness(1.18)}.ack-narrator button:disabled{opacity:.5;cursor:default}',
+        '.ack-narrator button:hover{filter:brightness(1.18)}',
         'h2.ack-commit-heading>.ack-jev-badges{margin-left:1px;flex:none;white-space:nowrap}',
         '.ack-jev-line-anchor{padding-inline-end:34px!important}',
         '.ack-jev-line-anchor>.ack-jev-badges{position:absolute;top:1px;right:2px;z-index:2;margin:0;padding:0 2px;white-space:nowrap;background:var(--bgColor-default,Canvas);border-radius:3px}',
@@ -8554,7 +8551,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             }
         });
         resetInMemoryCaches();
-        refreshReaderButtons();
+        reading?.stop();
         syncToolbarProviderButton();
         syncToolbarQueueCount();
         jevCacheMemory = null;
@@ -9106,12 +9103,26 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         optTitle.textContent = '⚡ Options';
         Object.assign(optTitle.style, { fontWeight: '500', marginBottom: '10px', fontSize: '13px' });
         panel.appendChild(optTitle);
-        const readerLabel = voiceNode('label', '', 'Read aloud');
+        const readerLabel = voiceNode('label', '', 'Iapetus reading speed');
         Object.assign(readerLabel.style, { display: 'flex', alignItems: 'center', gap: '10px', fontSize: '12px' });
-        const readerSelect = narratorSelect(savedNarrator());
-        readerSelect.id = 'ack-read-aloud-voice';
-        readerLabel.append(readerSelect);
-        const readerInfo = voiceNode('div', '', GEMINI_NARRATION_NOTICE + ' Shift-click a speaker to try another voice.');
+        const speed = voiceNode('input');
+        speed.id = 'ack-read-aloud-speed';
+        speed.type = 'range';
+        speed.min = '0.75';
+        speed.max = '2';
+        speed.step = '0.05';
+        speed.valueAsNumber = narrationSpeed();
+        const rate = voiceNode('span');
+        rate.style.fontVariantNumeric = 'tabular-nums';
+        rate.setAttribute('aria-hidden', 'true');
+        const showSpeed = () => {
+            rate.textContent = speed.value + '×';
+            speed.setAttribute('aria-valuetext', rate.textContent);
+        };
+        speed.addEventListener('input', showSpeed);
+        showSpeed();
+        readerLabel.append(speed, rate);
+        const readerInfo = voiceNode('div', '', GEMINI_NARRATION_NOTICE);
         Object.assign(readerInfo.style, { fontSize: '11px', color: '#9198a1', margin: '5px 0 12px' });
         panel.append(readerLabel, readerInfo);
         function addCheckbox(label, checked, key) {
@@ -9421,8 +9432,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                 reading?.stop();
             if (keyChanged || !GM_getValue('llm_cache_enabled', true))
                 clearNarrationCache();
-            GM_setValue('read_aloud_voice', readerSelect.value);
-            refreshReaderButtons();
+            GM_setValue('read_aloud_speed', speed.valueAsNumber);
             const ghPat = document.querySelector('#ack-github-pat');
             if (ghPat) {
                 const previousPat = githubPatValue();
@@ -13653,44 +13663,29 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     // --- Read aloud ---
     const readingText = new WeakMap();
     let reading = null;
-    const narrationVoices = {
-        Sulafat: 'Warm', Charon: 'Informative', Iapetus: 'Clear', Algieba: 'Smooth', Aoede: 'Breezy',
-    };
-    const GEMINI_NARRATION_NOTICE = 'Gemini narration shares the passage with Google, including any private text. API charges may apply.';
-    function savedNarrator() {
-        const voice = GM_getValue('read_aloud_voice', '');
-        return Object.hasOwn(narrationVoices, voice) ? voice : '';
+    const NARRATOR = 'Iapetus';
+    const DEFAULT_READING_SPEED = 1.5;
+    const GEMINI_NARRATION_NOTICE = 'Gemini narration sends the passage to Google, including any private text. API charges may apply.';
+    function narrationSpeed() {
+        const rate = GM_getValue('read_aloud_speed', DEFAULT_READING_SPEED);
+        return Number.isFinite(rate) && rate >= 0.75 && rate <= 2 ? rate : DEFAULT_READING_SPEED;
     }
-    let narrator = savedNarrator();
-    function narratorSelect(voice) {
-        const select = voiceNode('select');
-        select.add(new window.Option('On device · English', ''));
-        for (const [name, tone] of Object.entries(narrationVoices)) {
-            select.add(new window.Option(`Gemini AI · ${name} (${tone})`, name));
-        }
-        select.value = voice;
-        return select;
+    function narrationEnabled() {
+        return GM_getValue('read_aloud_voice', '') === NARRATOR;
     }
-    function readerTitle(button) {
-        const mode = narrator ? 'Gemini AI · ' + narrator : 'On device';
-        button.title = `${button.getAttribute('aria-label')} · ${mode}. Shift-click to choose a voice.`;
-    }
-    function refreshReaderButtons() {
-        const current = savedNarrator();
-        if (narrationAccount && (!GM_getValue('llm_cache_enabled', true) ||
-            GM_getValue(providerKeyStorageKey('gemini'), '') !== narrationAccount))
-            clearNarrationCache();
-        if (current === narrator)
-            return false;
-        reading?.stop();
-        if (!current)
-            clearNarrationCache();
-        narrator = current;
-        document.querySelectorAll('button.ack-read-aloud').forEach(readerTitle);
-        return true;
-    }
+    // A reset or key change in another tab also retires this tab's replay audio.
     if (!onX)
-        window.addEventListener('focus', refreshReaderButtons);
+        window.addEventListener('focus', () => {
+            const account = reading?.key || narrationAccount;
+            if (!account)
+                return;
+            if (!narrationEnabled() || GM_getValue(providerKeyStorageKey('gemini'), '') !== account) {
+                reading?.stop();
+                clearNarrationCache();
+            }
+            else if (!GM_getValue('llm_cache_enabled', true))
+                clearNarrationCache();
+        });
     function postVoiceRequest(service, signal, options) {
         let cancel;
         return new Promise((resolve, reject) => {
@@ -13711,7 +13706,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     }
     // A short first passage starts playing sooner. Preserve every character
     // and prefer a sentence break over splitting a word or surrogate pair.
-    function* narrationPassages(text, limit = 400, subsequent = 1200) {
+    function* narrationPassages(text) {
+        let limit = 400;
         while (text.length > limit) {
             const prefix = text.slice(0, limit);
             let end = 0;
@@ -13725,12 +13721,12 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 end = /[\uD800-\uDBFF]$/.test(prefix) ? limit - 1 : limit;
             yield text.slice(0, end);
             text = text.slice(end);
-            limit = subsequent;
+            limit = 1200;
         }
         if (text)
             yield text;
     }
-    function narrationPayload(text, voice) {
+    function narrationPayload(text) {
         return JSON.stringify({
             model: GEMINI_TTS_MODEL, store: false,
             input: [{ type: 'user_input', content: [{
@@ -13738,7 +13734,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                             annotations: [{ type: 'speech_metadata', style: 'Natural, conversational technical narration at an even pace.' }],
                         }] }],
             response_format: { type: 'audio' },
-            generation_config: { speech_config: [{ voice }] },
+            generation_config: { speech_config: [{ voice: NARRATOR }] },
         });
     }
     // Keep recent WAVs only in this tab. The complete serialized request is
@@ -13805,7 +13801,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 }
             }
         }
-        throw new Error('Gemini returned no playable narration. Try a shorter passage or read on device.');
+        throw new Error('Gemini returned no playable narration. Try a shorter passage.');
     }
     function readingNotice(message) {
         document.querySelector('.ack-speech-status')?.remove();
@@ -13814,15 +13810,69 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         document.body.append(notice);
         setTimeout(() => notice.remove(), 5000);
     }
-    // Keep each utterance short. Some speech engines silently stop on long inputs.
-    function* readingChunks(text) {
-        for (const paragraph of text.trim().split(/\n+/)) {
-            for (const part of narrationPassages(paragraph.trim(), 240, 240))
-                if (part.trim())
-                    yield part.trim();
+    // Web Audio's playbackRate changes pitch. Instead, overlap short pieces of
+    // speech at their original sample rate (WSOLA). Match the waveform near
+    // each desired position so a join doesn't cut across a syllable's pitch.
+    async function narrationAtSpeed(input, speed, signal) {
+        if (speed === 1)
+            return input;
+        const { sampleRate, length, numberOfChannels } = input;
+        const frames = Math.round(length / speed);
+        const hop = Math.round(sampleRate * 0.020);
+        if (Math.min(length, frames) <= 2 * hop)
+            return input;
+        const output = new window.AudioBuffer({ sampleRate, numberOfChannels, length: frames });
+        const channels = Array.from({ length: numberOfChannels }, (_, index) => {
+            const src = input.getChannelData(index), dst = output.getChannelData(index);
+            dst.set(src.subarray(0, 2 * hop));
+            return { src, dst };
+        });
+        const { src, dst } = channels[0];
+        const radius = Math.round(sampleRate * 0.008);
+        const stride = Math.max(1, Math.floor(sampleRate / 6000));
+        let start = performance.now();
+        for (let pos = hop; pos + hop < frames; pos += hop) {
+            if (performance.now() - start > 8) {
+                await ackSleep(0);
+                start = performance.now();
+            }
+            signal.throwIfAborted();
+            const count = Math.min(2 * hop, frames - pos);
+            const last = length - count;
+            const target = Math.round(last * pos / (frames - count));
+            let best = target, score = 0;
+            // Find the strongest positive correlation on a coarse grid, then
+            // refine the offset to one sample. Prefer the target in silence.
+            function search(lo, hi, step) {
+                const end = Math.min(hi, last);
+                for (let offset = Math.max(lo, 0); offset <= end; offset += step) {
+                    let dot = 0, power = 0;
+                    for (let i = 0; i < hop; i += stride) {
+                        const sample = src[offset + i];
+                        dot += dst[pos + i] * sample;
+                        power += sample * sample;
+                    }
+                    if (dot <= 0)
+                        continue;
+                    const match = dot * dot / (power + 1e-10) * (1 - 0.02 * Math.abs(offset - target) / radius);
+                    if (match > score) {
+                        best = offset;
+                        score = match;
+                    }
+                }
+            }
+            search(target - radius, target + radius, stride);
+            if (stride > 1)
+                search(best - stride + 1, best + stride - 1, 1);
+            for (const { src, dst } of channels) {
+                for (let i = 0; i < hop; i++)
+                    dst[pos + i] += (src[best + i] - dst[pos + i]) * (i / hop);
+                dst.set(src.subarray(best + hop, best + count), pos + hop);
+            }
         }
+        return output;
     }
-    async function narrate(button, text, voice, key, signal) {
+    async function narrate(button, text, key, signal) {
         // Unlock audio in the click handler. Web Audio plays directly from
         // memory without an autoplaying element or a blob URL on the page.
         const audio = new window.AudioContext();
@@ -13853,130 +13903,67 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         waiting();
         await audio.resume();
         signal.throwIfAborted();
+        const speed = narrationSpeed();
         const cache = GM_getValue('llm_cache_enabled', true);
         if (!cache || key !== narrationAccount)
             clearNarrationCache();
         if (cache)
             narrationAccount = key;
+        const active = () => !signal.aborted && !document.hidden && button.isConnected &&
+            narrationEnabled() && GM_getValue(providerKeyStorageKey('gemini'), '') === key;
         let playing = Promise.resolve();
         try {
             for (const passage of narrationPassages(text)) {
                 if (!passage.trim())
                     continue;
-                if (signal.aborted || document.hidden || !button.isConnected)
+                if (!active())
                     return;
-                if (GM_getValue(providerKeyStorageKey('gemini'), '') !== key)
-                    return;
-                const payload = narrationPayload(passage, voice);
+                const payload = narrationPayload(passage);
                 const hit = cache && narrationCache.get(payload);
                 const wav = hit || await fetchNarration(payload, key, signal);
-                signal.throwIfAborted();
+                if (!active())
+                    return;
                 // decodeAudioData consumes its argument. Keep the cached WAV intact.
                 const buffer = await audio.decodeAudioData(cache ? wav.slice(0) : wav);
-                signal.throwIfAborted();
-                if (cache && narrationAccount === key)
+                if (!active())
+                    return;
+                if (cache && narrationAccount === key && GM_getValue('llm_cache_enabled', true))
                     rememberNarration(payload, wav);
                 // Prepare only the next passage while this one is playing.
+                const adjusted = await narrationAtSpeed(buffer, speed, signal);
                 await playing;
-                if (signal.aborted || document.hidden || !button.isConnected)
+                if (!active())
                     return;
-                playing = play(buffer);
+                playing = play(adjusted);
             }
         }
         finally {
-            await playing;
+            if (active())
+                await playing;
         }
     }
-    function readOnDevice(button, text, signal, stop) {
-        const synth = window.speechSynthesis;
-        const chunks = readingChunks(text);
-        let current;
-        const timeout = setTimeout(() => {
-            stop();
-            readingNotice('Install an English system voice to read aloud locally.');
-        }, 2500);
-        signal.addEventListener('abort', () => {
-            clearTimeout(timeout);
-            if (current)
-                synth.cancel();
-        }, { once: true });
-        function next(voice) {
-            if (signal.aborted)
-                return;
-            const part = chunks.next();
-            if (part.done || !button.isConnected || document.hidden)
-                return stop();
-            const speech = current = new window.SpeechSynthesisUtterance(part.value);
-            speech.voice = voice;
-            speech.lang = voice.lang;
-            speech.onend = () => {
-                current = undefined;
-                next(voice);
-            };
-            speech.onerror = () => {
-                if (signal.aborted)
-                    return;
-                current = undefined;
-                stop();
-                readingNotice('The installed voice could not read this text.');
-            };
-            try {
-                synth.speak(speech);
-            }
-            catch (_) {
-                stop();
-                readingNotice('Speech could not start.');
-            }
-        }
-        function start() {
-            const voices = synth.getVoices().filter(v => v.localService && /^en(?:$|[-_])/i.test(v.lang));
-            const voice = voices.find(v => v.default) || voices.find(v => /^en[-_]US$/i.test(v.lang)) || voices[0];
-            if (!voice)
-                return;
-            synth.removeEventListener('voiceschanged', start);
-            clearTimeout(timeout);
-            next(voice);
-        }
-        synth.addEventListener('voiceschanged', start, { signal });
-        start();
-    }
-    function chooseNarrator(button, text) {
+    // Earlier versions read locally unless the user selected Gemini. Having a
+    // key for chat alone does not grant permission to send a private passage.
+    function confirmNarration(button, text) {
         const dialog = voiceNode('dialog', 'ack-narrator');
-        dialog.setAttribute('aria-label', 'Choose a reading voice');
-        const select = narratorSelect(narrator || 'Sulafat');
-        const label = voiceNode('label', '', 'Read aloud');
-        label.append(select);
-        const hint = voiceNode('div', 'hint');
+        dialog.setAttribute('aria-label', 'Enable Gemini narration');
         const actions = voiceNode('div', 'actions');
-        const remember = voiceNode('input');
-        remember.type = 'checkbox';
-        const rememberLabel = voiceNode('label');
-        rememberLabel.append(remember, 'Use by default');
-        const play = voiceButton('Read once', (event) => {
+        const play = voiceButton('Enable and read', (event) => {
             if (!event.isTrusted || test || _ackTesting || !dialog.open)
                 return;
             dialog.close();
-            if (remember.checked) {
-                GM_setValue('read_aloud_voice', select.value);
-                refreshReaderButtons();
+            if (!button.isConnected || readingText.get(button)?.() !== text) {
+                return readingNotice('The passage changed. Click its speaker again.');
             }
-            readAloud(button, text, select.value);
+            readAloud(button, text, true);
         }, 'play');
-        const update = () => {
-            play.disabled = !!select.value && !GM_getValue(providerKeyStorageKey('gemini'), '');
-            hint.textContent = play.disabled ? 'Add a Gemini API key in ACKtopus Settings to use AI narration.'
-                : select.value ? GEMINI_NARRATION_NOTICE : 'Uses an installed English voice. The text stays on this device.';
-        };
-        select.onchange = update;
-        remember.onchange = () => { play.textContent = remember.checked ? 'Save and read' : 'Read once'; };
-        update();
-        actions.append(rememberLabel, voiceButton('Cancel', () => dialog.close()), play);
-        dialog.append(label, hint, actions);
+        actions.append(voiceButton('Cancel', () => dialog.close()), play);
+        dialog.append(voiceNode('strong', '', 'Read aloud with Iapetus?'), voiceNode('div', 'hint', GEMINI_NARRATION_NOTICE + ' Future speaker clicks will use Iapetus immediately.'), actions);
         dialog.onclose = () => dialog.remove();
         document.body.append(dialog);
         dialog.showModal();
     }
-    function readAloud(button, text, voice, replacingLocal = false) {
+    function readAloud(button, text, enable = false) {
         if (!button.isConnected || document.hidden)
             return;
         document.querySelector('.ack-speech-status')?.remove();
@@ -13987,25 +13974,21 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (voiceReview?.call && !voiceReview.call.ready) {
             return readingNotice('Wait for the voice call to connect or cancel it first.');
         }
-        const key = voice ? GM_getValue(providerKeyStorageKey('gemini'), '') : '';
-        const synth = window.speechSynthesis;
-        // Some engines still report our last utterance as speaking just after cancel().
-        if (synth && (synth.paused || (!replacingLocal && (synth.speaking || synth.pending)))) {
-            return readingNotice('Finish the current browser speech first.');
-        }
-        if (voice) {
-            if (!key)
-                return readingNotice('Add a Gemini API key in ACKtopus Settings to use AI narration.');
-            if (!window.AudioContext)
-                return readingNotice('This browser cannot play Gemini audio.');
-            if (JEV_SECRET_RE.test(text) || /AIza[\w-]{35}/.test(text))
-                return readingNotice('Possible credential in the text. Use the on-device voice.');
-        }
-        else if (!synth || !window.SpeechSynthesisUtterance)
-            return readingNotice('Speech is unavailable in this browser.');
+        const key = GM_getValue(providerKeyStorageKey('gemini'), '');
+        if (!key)
+            return readingNotice('Add a Gemini API key in ACKtopus Settings to read aloud with Iapetus.');
+        if (!window.AudioContext)
+            return readingNotice('This browser cannot play Gemini audio.');
+        if (JEV_SECRET_RE.test(text) || /AIza[\w-]{35}/.test(text))
+            return readingNotice('Possible credential in the passage. Nothing was sent to Gemini.');
+        if (enable)
+            GM_setValue('read_aloud_voice', NARRATOR);
+        else if (!narrationEnabled())
+            return confirmNarration(button, text);
+        const title = button.title;
         const lifetime = new window.AbortController();
         const { signal } = lifetime;
-        reading = { button, stop, local: !voice };
+        reading = { button, key, stop };
         const restore = voiceReview?.call?.pauseForReading();
         function stop() {
             if (signal.aborted)
@@ -14014,7 +13997,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             reading = null;
             button.removeAttribute('aria-busy');
             button.setAttribute('aria-pressed', 'false');
-            readerTitle(button);
+            button.title = title;
             restore?.();
         }
         button.title = 'Stop reading (Esc)';
@@ -14030,9 +14013,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             stop(); }, { signal });
         document.addEventListener('turbo:before-cache', stop, { signal });
         window.addEventListener('pagehide', stop, { signal });
-        if (!voice)
-            return readOnDevice(button, text, signal, stop);
-        void narrate(button, text, voice, key, signal).catch(error => {
+        void narrate(button, text, key, signal).catch(error => {
             if (!signal.aborted)
                 readingNotice(errorMessage(error) || 'Gemini narration could not play.');
         }).finally(stop);
@@ -14044,18 +14025,12 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (!event.isTrusted || test || _ackTesting)
                 return;
             const same = reading?.button === button;
-            const replacingLocal = reading?.local;
             reading?.stop();
-            // A different tab may have changed the default. Never upload text
-            // from a button that still advertised on-device reading.
-            const changed = refreshReaderButtons();
-            if (event.shiftKey || (changed && narrator && !same))
-                chooseNarrator(button, getText());
-            else if (!same)
-                readAloud(button, getText(), narrator, replacingLocal);
+            if (!same)
+                readAloud(button, getText());
         }, 'ack-read-aloud', 'Read aloud · ' + label);
         button.setAttribute('aria-label', button.title);
-        readerTitle(button);
+        button.title += ' · Gemini AI · ' + NARRATOR;
         button.setAttribute('aria-pressed', 'false');
         setMarkup(button, `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="currentColor">
             <g><path d="M1 5h3L8 2v12l-4-3H1z"/><path d="M10 5q3 3 0 6m2-8q5 5 0 10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></g>
@@ -16857,9 +16832,9 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             speaker.muted = true;
             deck.controls();
             return () => {
-                speaker.muted = false;
                 if (!active())
                     return;
+                speaker.muted = false;
                 if (track && enabled)
                     track.enabled = true;
                 deck.controls();
@@ -39926,11 +39901,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackAssert(!voicePanelText(body).includes('A counting term.'));
         body.querySelector('details').open = true;
         ackAssert(voicePanelText(body).includes('A counting term.'));
-        for (const text of [before, 'x'.repeat(239) + '😀'.repeat(140)]) {
-            const chunks = [...readingChunks(text)];
-            ackAssert(chunks.every(part => part.length <= 240 && !/[\uD800-\uDBFF]$/.test(part)));
-            ackEq(chunks.join('').replace(/\s/g, ''), text.replace(/\s/g, ''));
-        }
+        ackAssert(button.title.includes('Gemini AI · Iapetus'));
     });
     ackTest('Gemini narration keeps the transcript exact and the speaking style separate', () => {
         const text = 'a'.repeat(399) + '😀\nCould we use std::optional<int>?\n\n' +
@@ -39939,7 +39910,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackEq(parts.join(''), text);
         ackAssert(parts.length >= 3 && parts[0].length <= 400);
         ackAssert(parts.every(part => part.length <= 1200 && !/[\uD800-\uDBFF]$/.test(part)));
-        const payload = JSON.parse(narrationPayload(text, 'Iapetus'));
+        const payload = JSON.parse(narrationPayload(text));
         ackEq(payload.model, 'gemini-3.8-flash-tts');
         ackEq(payload.store, false);
         ackDeepEq(payload.response_format, { type: 'audio' });
@@ -39948,8 +39919,40 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackEq(type, 'user_input');
         ackEq(content[0].text, text);
         ackEq(content[0].annotations[0].type, 'speech_metadata');
-        ackAssert(narrationPayload(text, 'Charon') !== narrationPayload(text, 'Iapetus'));
-        ackAssert(narrationPayload(text, 'Charon') !== narrationPayload(text.trim(), 'Charon'));
+        ackAssert(narrationPayload(text) !== narrationPayload(text.trim()));
+    });
+    ackTest('Changing reading speed reuses the same Iapetus recording', () => {
+        const text = 'Read this exactly once.';
+        const original = narrationPayload(text);
+        ackEq(narrationSpeed(), 1.5);
+        for (const [rate, expected] of [[0.75, 0.75], [1, 1], [1.25, 1.25], [2, 2], [0, 1.5], [3, 1.5], [NaN, 1.5], ['1.2', 1.5]]) {
+            GM_setValue('read_aloud_speed', rate);
+            ackEq(narrationSpeed(), expected);
+            ackEq(narrationPayload(text), original);
+        }
+    });
+    ackTest('Reading speed changes duration while keeping pitch and channel alignment', async () => {
+        // Measure a synthetic signal in memory without playing sound.
+        const sampleRate = 24000, hz = 173;
+        const input = new window.AudioBuffer({ length: sampleRate, sampleRate, numberOfChannels: 2 });
+        const left = input.getChannelData(0), right = input.getChannelData(1);
+        for (let i = 0; i < sampleRate; i++) {
+            left[i] = Math.sin(2 * Math.PI * hz * i / sampleRate);
+            right[i] = -left[i];
+        }
+        const { signal } = new window.AbortController();
+        ackAssert(await narrationAtSpeed(input, 1, signal) === input);
+        for (const speed of [0.75, 1.25, 1.5, 2]) {
+            const result = await narrationAtSpeed(input, speed, signal);
+            ackEq(result.length, Math.round(sampleRate / speed));
+            const samples = result.getChannelData(0);
+            ackAssert(result.getChannelData(1).every((value, index) => value === -samples[index]));
+            let cycles = 0;
+            for (let i = 1; i < samples.length; i++)
+                if (samples[i - 1] <= 0 && samples[i] > 0)
+                    cycles++;
+            ackAssert(Math.abs(cycles / result.duration - hz) < 3, 'pitch at ' + speed + '×');
+        }
     });
     ackTest('Narration keeps sentence breaks beside filenames, versions and the exact passage limit', () => {
         for (const count of [360, 399]) {
@@ -42156,7 +42159,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             GM_setValue('jev_api_key', 'preserved-test-key');
             GM_setValue('jev_enabled', true);
             GM_setValue('maintainer_logins', 'stale-user');
-            GM_setValue('read_aloud_voice', 'Sulafat');
+            GM_setValue('read_aloud_voice', 'Iapetus');
+            GM_setValue('read_aloud_speed', 1);
             GM_setValue('llm_cache_enabled', false);
             overlay = buildConfigPanel();
             document.body.appendChild(overlay);
@@ -42172,7 +42176,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(GM_getValue('jev_enabled'), false, 'Save cannot re-enable the reset feature');
             ackAssert(GM_getValue('maintainer_logins') !== 'stale-user', 'Save cannot restore old preferences');
             ackEq(GM_getValue('llm_cache_enabled'), true, 'Save uses the displayed default');
-            ackEq(savedNarrator(), '', 'factory reset restores on-device speech');
+            ackAssert(!narrationEnabled(), 'factory reset requires fresh consent for Gemini narration');
+            ackEq(narrationSpeed(), 1.5);
             await Promise.resolve();
         }
         finally {
@@ -42200,17 +42205,19 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             current().querySelector('#ack-key-claude').value = 'claude-draft';
             current().querySelector('[data-instr-key="chat"]').value = 'claude chat draft';
             current().querySelector('#ack-maintainer-logins').value = 'alice';
-            current().querySelector('#ack-read-aloud-voice').value = 'Charon';
+            current().querySelector('#ack-read-aloud-speed').value = '1.35';
             current().querySelector('[data-opt-key="cache_enabled"]').checked = false;
             provider('openai');
             ackEq(current().querySelector('#ack-maintainer-logins').value, 'alice', 'shared text is kept');
-            ackEq(current().querySelector('#ack-read-aloud-voice').value, 'Charon');
+            const speed = current().querySelector('#ack-read-aloud-speed');
+            ackEq(speed.valueAsNumber, 1.35);
+            ackEq(speed.getAttribute('aria-valuetext'), '1.35×');
             ackEq(current().querySelector('[data-opt-key="cache_enabled"]').checked, false, 'checkboxes are kept');
             ackAssert(current().querySelector('[data-instr-key="chat"]').value !== 'claude chat draft', 'instructions stay with their provider');
             ackEq(GM_getValue('llm_claude_key', ''), '', 'nothing is stored before Save');
             press('Save');
             ackEq(getLLMConfig().claude.key, 'claude-draft', 'Save stores the other provider too');
-            ackEq(savedNarrator(), 'Charon', 'the narrator is independent of chat provider');
+            ackEq(narrationSpeed(), 1.35, 'reading speed is independent of the chat provider');
             ackEq(GM_getValue('llm_instr_claude_chat'), 'claude chat draft');
             ackEq(GM_getValue('maintainer_logins'), 'alice');
         }
