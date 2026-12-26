@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.470
+// @version      1.471
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -15367,20 +15367,27 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         return { id: draft.id, state, localOnly: true };
     }
 
+    function voicePendingMarker(marker: HTMLElement) {
+        return !marker.closest(MARKDOWN_BODY_SELECTOR) && isPendingReviewMarker(marker) &&
+            (marker.matches('.js-pending-review-comment, [data-testid="pending-badge"]') || /^pending$/i.test(marker.textContent?.trim() || ''));
+    }
+
+    function voicePendingId(container: HTMLElement) {
+        const fragment = commentPermalinkIdentity(getCommentPermalink(container));
+        const own = container.id.match(/^(?:discussion_r|r|pullrequestreviewcomment-)(\d+)$/)?.[1];
+        const ref = reviewCommentDiscussionHashId(fragment);
+        return ref && own && own !== ref ? '' : ref || own;
+    }
+
     function voicePendingContainers(viewer: string, root: Document | Element = document) {
         const found = new Map<string, HTMLElement>();
         const ambiguous = new Set<string>();
         for (const marker of qsa(root, PENDING_REVIEW_MARKER_SELECTOR)) {
-            if (!viewer || marker.closest(MARKDOWN_BODY_SELECTOR) || !isPendingReviewMarker(marker)) continue;
-            if (!marker.matches('.js-pending-review-comment, [data-testid="pending-badge"]') && !/^pending$/i.test(marker.textContent?.trim() || '')) continue;
+            if (!viewer || !voicePendingMarker(marker)) continue;
             const container = findPendingReviewCommentContainer(marker, root);
             const body = container && ownCommentBody(container);
             if (!container || !body || getCommentAuthor(body)?.toLowerCase() !== viewer) continue;
-            const fragment = commentPermalinkIdentity(getCommentPermalink(container));
-            const own = container.id.match(/^(?:discussion_r|r|pullrequestreviewcomment-)(\d+)$/)?.[1];
-            const ref = reviewCommentDiscussionHashId(fragment);
-            if (ref && own && own !== ref) continue;
-            const id = ref || own;
+            const id = voicePendingId(container);
             if (!id) continue;
             if (found.has(id) && found.get(id) !== container) ambiguous.add(id);
             found.set(id, container);
@@ -15711,11 +15718,18 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 const container = voicePendingContainers(getCurrentGitHubLogin().toLowerCase()).get(id);
                 if (!container || draft.remote.rendered) return deck.status('Open the pending comment on GitHub. ' + manual);
                 const header = container.querySelector<HTMLElement>(COMMENT_HEADER_SELECTOR);
-                if (!header || !isVisible(header)) return deck.status(manual);
+                if (!header || !belongsToComment(container, header) || !isVisible(header)) return deck.status(manual);
                 // Open only the exact, still-pending comment. Never click Save.
                 await triggerMenuEdit(container, header);
                 if (!active()) return;
-                editor = container.isConnected ? findVisibleEditTextarea([container]) : null;
+                // React can replace the body with an editor while the menu
+                // opens. A nested comment may have identical Markdown.
+                if (!container.isConnected || voicePendingId(container) !== id ||
+                    !qsa(container, PENDING_REVIEW_MARKER_SELECTOR).some(marker => voicePendingMarker(marker) && belongsToComment(container, marker))) {
+                    return deck.status('Could not confirm this comment is still pending. ' + manual);
+                }
+                editor = findVisibleEditTextarea([container], field => belongsToComment(container, field) &&
+                    !field.form?.querySelector(REVIEW_REPLY_TO_INPUT_SELECTOR) && !field.closest('.review-thread-reply, [data-testid="review-thread-reply"]'));
                 if (!editor || editor.value !== draft.remote.original) {
                     return deck.status('The original Markdown could not be confirmed. ' + manual);
                 }

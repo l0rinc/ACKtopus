@@ -24,6 +24,7 @@ declare global {
             finishSpeech(): void;
             clipboard: string;
             saved(): string;
+            pending(): void;
             say(speaker: 'input' | 'output', text: string): void;
             send(action: string, target: string, line: string, detail?: string): void;
             note(action: string, text: string, id?: string, target?: string, line?: string): void;
@@ -36,6 +37,7 @@ function installFixture() {
     const order: string[] = [], errors: string[] = [], messages: string[] = [], tracks: MediaStreamTrack[] = [];
     const values = new Map<string, unknown>([['llm_openai_key', 'fixture'], ['jev_enabled', false]]);
     const base = 'a'.repeat(40), first = 'b'.repeat(40), head = 'c'.repeat(40);
+    const pendingIds = [3200000001, 3200000002, 3200000003, 3200000004];
     const commits = [first, head].map((sha, index) => ({
         sha, parents: [{ sha: index ? first : base }],
         commit: { message: index ? 'Check the inclusive boundary' : 'Count the last item\n\nKeep the first one.' },
@@ -90,6 +92,47 @@ function installFixture() {
     window.fixture = {
         failLoad: false, order, errors, messages, tracks, start: '', spoken, clipboard: '',
         saved: () => JSON.stringify([...values]),
+        pending() {
+            values.set('github_pat', 'fixture-read-only');
+            for (const id of pendingIds) {
+                const comment = document.createElement('div');
+                comment.id = 'r' + id;
+                comment.className = 'timeline-comment';
+                comment.innerHTML = `<div data-testid="comment-header"><a class="author">viewer</a>
+                    <span data-testid="pending-badge">Pending</span>
+                    <button type="button" data-testid="comment-header-hamburger" aria-controls="actions-${id}">Actions</button>
+                    <div role="menu" id="actions-${id}" hidden><button role="menuitem" type="button">Edit</button></div></div>
+                    <div class="markdown-body">Same question.</div>
+                    <form class="js-comment-update" hidden><textarea name="comment[body]">Same question.</textarea>
+                    <button type="submit">Save</button></form>`;
+                const menu = comment.querySelector<HTMLElement>('[role=menu]')!;
+                const form = comment.querySelector('form')!;
+                const trigger = comment.querySelector<HTMLButtonElement>('[aria-controls]')!;
+                trigger.onclick = () => { menu.hidden = false; };
+                menu.querySelector('button')!.onclick = () => {
+                    menu.hidden = true;
+                    form.hidden = false;
+                    comment.querySelector('.markdown-body')!.remove();
+                    if (id === 3200000004) comment.querySelector('[data-testid="pending-badge"]')!.remove();
+                };
+                form.onsubmit = e => { e.preventDefault(); errors.push('Saved a pending comment'); };
+                if (id === 3200000001) {
+                    form.hidden = false;
+                    form.querySelector('textarea')!.value = 'My unfinished edit';
+                    trigger.onclick = () => errors.push('Reopened a busy editor');
+                } else if (id === 3200000003) {
+                    // A nested comment already has an editor open, coincidentally
+                    // with the same text. Only its own author may change it.
+                    const nested = document.createElement('div');
+                    nested.id = 'discussion_r5';
+                    nested.className = 'timeline-comment';
+                    nested.append(form);
+                    comment.append(nested);
+                    form.hidden = false;
+                }
+                document.querySelector('main')!.append(comment);
+            }
+        },
         finishSpeech() {
             while (speaking) {
                 const previous = speaking;
@@ -156,6 +199,13 @@ function installFixture() {
                 if (!session.input[0].content[0].text.includes(text)) errors.push('Missing voice context ' + text);
             }
             void answer(transport.sdp).then((sdp) => reply({ transport: { sdp } }, 201));
+        } else if (method === 'POST' && url === 'https://api.github.com/graphql' &&
+            data.includes('viewerLatestReview') && !data.includes('mutation')) {
+            const nodes = pendingIds.map(databaseId => ({
+                databaseId, body: 'Same question.', author: { login: 'viewer' }, state: 'PENDING',
+                path: 'test.cc', line: 4, url: 'https://github.com/org/demo/pull/12#discussion_r' + databaseId,
+            }));
+            reply({ data: { repository: { pullRequest: { viewerLatestReview: { state: 'PENDING', comments: { nodes } } } } } });
         } else if (!['GET', 'HEAD'].includes(method)) {
             errors.push(`Unexpected ${method} ${url}`);
             reply('', 405);
@@ -515,6 +565,23 @@ try {
     assert.doesNotMatch(await page.evaluate(() => window.fixture.clipboard), /Unfinished local thought|Final words before disconnect/);
     await click('Discard');
     assert.equal(await button('Copy interrupted review').count(), 0);
+    await page.evaluate(() => window.fixture.pending());
+    await click('Pending (1)');
+    await click('Include my pending');
+    for (const id of [3200000001, 3200000002, 3200000003, 3200000004]) {
+        const pending = guide.locator(`[data-draft-id="P${id}"]`);
+        await pending.getByRole('button', { name: 'Edit', exact: true }).click();
+        await guide.getByRole('textbox', { name: 'Comment Markdown' }).fill('Proposed revision ' + id);
+        await click('Save locally');
+        const put = pending.getByRole('button', { name: 'Put in editor' });
+        await put.click();
+        await pending.locator('button:enabled').filter({ hasText: 'Put in editor' }).waitFor();
+    }
+    await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('#r3200000002 textarea')?.value === 'Proposed revision 3200000002');
+    assert.equal(await page.locator('#r3200000001 textarea').inputValue(), 'My unfinished edit');
+    assert.equal(await page.locator('#discussion_r5 textarea').inputValue(), 'Same question.', 'unrelated nested editor');
+    assert.equal(await page.locator('#r3200000004 textarea').inputValue(), 'Same question.', 'no longer pending');
+    assert.doesNotMatch(await page.evaluate(() => window.fixture.saved()), /Proposed revision|My unfinished edit/);
     assert.deepEqual([...errors, ...await page.evaluate(() => window.fixture.errors)], []);
     assert.deepEqual(await page.evaluate(() => window.fixture.order), ['plan', 'mic', 'live']);
     await click('Close walkthrough and stop voice');
