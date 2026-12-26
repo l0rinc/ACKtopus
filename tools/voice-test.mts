@@ -283,9 +283,11 @@ try {
         '#diff-e96b44cb29dee16d47d13f87723db1fb45847c75003ac31c3eda3465590cb77cR4';
     assert.equal(await guide.locator('a.page-link').getAttribute('href'), second);
     assert.equal(page.url(), url);
-    // Simulate GitHub retaining the document but replacing the diff after the URL changes.
+    // Turbo installs its window bubble handler during capture. A guard installed
+    // before capture would cancel the visit before GitHub has a chance to handle it.
     await page.evaluate(() => {
-        document.addEventListener('click', (e) => {
+        const route = (e: MouseEvent) => {
+            if (e.defaultPrevented) return;
             const link = e.target;
             if (!(link instanceof HTMLAnchorElement) || !link.classList.contains('ack-voice-route')) return;
             e.preventDefault();
@@ -334,7 +336,11 @@ try {
                 file.append(table);
                 main.append(file);
             }, 165);
-        });
+        };
+        window.addEventListener('click', () => {
+            window.removeEventListener('click', route);
+            window.addEventListener('click', route);
+        }, true);
         const draft = document.createElement('textarea');
         draft.name = 'comment[body]';
         draft.value = 'A draft that must survive.';

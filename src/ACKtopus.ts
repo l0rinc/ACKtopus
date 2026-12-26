@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.460
+// @version      1.461
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -16695,12 +16695,28 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             handled = event.defaultPrevented;
             event.preventDefault();
         };
-        window.addEventListener('click', guard);
+        // Turbo registers its window bubble listener during capture. Install
+        // ours at the target so it only cancels the hard-navigation fallback.
+        link.addEventListener('click', () => window.addEventListener('click', guard), { once: true });
         try { link.click(); } finally {
             window.removeEventListener('click', guard);
             link.remove();
         }
         return handled;
+    }
+
+    function voiceHasOpenDraft(root: ParentNode = document) {
+        if (root.querySelector('.ack-voice-ui .work-edit:not([hidden])')) return true;
+        // GitHub changes the wrapper and the form action between Write and
+        // Preview. Protect visible edits even when the original has been erased.
+        for (const field of root.querySelectorAll<HTMLTextAreaElement>('textarea:enabled:not([readonly])')) {
+            if (field.closest(ACK_OVERLAY_SELECTOR)) continue;
+            if (isVisible(field) && (field.value.trim() || field.defaultValue ||
+                field.matches(`${EDIT_TA_SELECTOR}, ${EDIT_BODY_TEXTAREA_SELECTOR}`))) return true;
+            const box = field.value.trim() && field.closest(COMMENT_DRAFT_SELECTOR + ', .js-previewable-comment-form');
+            if (box && box.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim() === 'Preview') return true;
+        }
+        return false;
     }
 
     function voicePage(deck: VoiceDeck, top: HTMLElement, extra: HTMLElement, body: HTMLElement, nav: HTMLElement, view: HTMLElement) {
@@ -16840,7 +16856,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 return reason;
             };
             if (!matches()) {
-                if (hasUnsavedCommentText() || document.querySelector('.is-comment-editing textarea, [data-testid="edit-comment-form"] textarea')) {
+                if (voiceHasOpenDraft()) {
                     return manual('Finish the open edit or draft before navigating GitHub.');
                 }
                 if (!voiceSoftVisit(target)) return manual('Use Open on GitHub to continue. A page reload ends voice.');
@@ -38762,6 +38778,25 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const result = await voiceMarkdown(review, book);
         ackAssert(result.includes('````\n```diff\n````') && result.includes(book.turns[2].text));
         ackAssert(!result.includes('function_call') && !result.includes('session.input'));
+    });
+
+    ackTest('Voice navigation protects open edits, previews and the local notebook', () => {
+        const root = document.createElement('div');
+        document.body.append(root);
+        try {
+            setMarkup(root, '<div id="ack-voice-review" class="ack-voice-ui"><div class="work-edit" hidden><textarea>Note</textarea></div></div>' +
+                '<div data-testid="markdown-editor"><button role="tab" aria-selected="true">Preview</button><textarea hidden>My reply</textarea></div>');
+            ackAssert(voiceHasOpenDraft(root));
+            root.lastElementChild!.remove();
+            ackAssert(!voiceHasOpenDraft(root));
+            root.querySelector<HTMLElement>('.work-edit')!.hidden = false;
+            ackAssert(voiceHasOpenDraft(root));
+            setMarkup(root, '<textarea name="pull_request[body]"></textarea>');
+            root.querySelector('textarea')!.getBoundingClientRect = () => new DOMRect(0, 0, 120, 80);
+            ackAssert(voiceHasOpenDraft(root), 'a cleared PR description is still an edit');
+            root.querySelector('textarea')!.name = 'comment[body]';
+            ackAssert(!voiceHasOpenDraft(root), 'empty composer is safe');
+        } finally { root.remove(); }
     });
 
     ackTest('Voice links preserve the exact revision, file, side and line', async () => {
