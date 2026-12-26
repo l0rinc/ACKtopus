@@ -40,7 +40,9 @@ interface JevCacheEntry extends Omit<JevUpdate, 'result'> {
 interface JevPublicCheck {
     ts: number;
     check: Promise<boolean> | null;
-    status: string;
+    status: 'waiting' | 'public' | 'blocked';
+    retryAt?: number;
+    timer?: number;
 }
 interface JevDiagnosticOptions {
     key?: string;

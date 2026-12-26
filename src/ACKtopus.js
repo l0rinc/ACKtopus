@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.452
+// @version      1.453
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -3377,7 +3377,9 @@
             return JSON.parse(response.responseText);
         }
         catch (_) {
-            throw new Error(`JSON parse failed for ${url}: ${githubResponseSnippet(response)}`);
+            const err = new Error(`JSON parse failed for ${url}: ${githubResponseSnippet(response)}`);
+            err.githubFailure = 'invalid-json';
+            throw err;
         }
     }
     function githubHttpError(response, url) {
@@ -3403,9 +3405,11 @@
     function isGithubRateLimitedError(err) {
         return !!err?.githubRateLimited;
     }
-    function githubApiAuthLabel(headers = {}) {
+    function githubApiAuthLabel(headers = {}, anonymous = false) {
         if (headers.Authorization)
             return 'authenticated';
+        if (anonymous)
+            return 'anonymous public check';
         const pat = githubPatValue();
         if (pat && pat === _githubBadPat)
             return 'anonymous, configured PAT disabled after 401';
@@ -3420,14 +3424,21 @@
         return githubHttpCacheScope(headers);
     }
     function githubRateLimitUntil(response) {
-        const resetSeconds = Number(githubResponseHeader(response, 'x-ratelimit-reset'));
-        const resetMs = Number.isFinite(resetSeconds) && resetSeconds > 0 ? resetSeconds * 1000 + 1000 : 0;
         const now = Date.now();
+        const reset = Number(githubResponseHeader(response, 'x-ratelimit-reset')) * 1000;
+        const retry = Number(githubResponseHeader(response, 'retry-after')) * 1000;
+        // Secondary limits can expire well before the primary quota resets.
+        const exhausted = githubResponseHeader(response, 'x-ratelimit-remaining') === '0';
+        const retryAt = Number.isFinite(retry) && retry > 0 ? now + retry : 0;
+        const resetAt = (exhausted || !retryAt) && Number.isFinite(reset) && reset > now ? reset + 1000 : 0;
         // A wrongly scaled or absurd reset header must not fail-fast every later
         // request for the rest of the session, so never block for more than an hour.
-        return Math.min(Math.max(now + 5 * 60 * 1000, resetMs), now + 60 * 60 * 1000);
+        return Math.min(Math.max(retryAt, resetAt) || now + 5 * 60 * 1000, now + 60 * 60 * 1000);
     }
-    function rememberGithubRateLimit(response, headers) {
+    function githubRateLimitDeadline(headers) {
+        return _githubRateLimitedUntil.get(githubAuthBucket(headers)) || 0;
+    }
+    function rememberGithubRateLimit(response, headers, anonymous = false) {
         if (!isGithubRateLimitResponse(response))
             return;
         const bucket = githubAuthBucket(headers);
@@ -3435,23 +3446,26 @@
         _githubRateLimitedUntil.set(bucket, limitedUntil);
         if (!_rateLimitWarned) {
             _rateLimitWarned = true;
-            const authLabel = githubApiAuthLabel(headers);
-            const guidance = headers?.Authorization
-                ? 'Authenticated requests are rate-limited too; wait for GitHub reset or reduce API use.'
-                : 'Add or fix the GitHub Personal Access Token in ACKtopus settings (octopus logo > config) to get 5000 req/hr instead of 60.';
+            const authLabel = githubApiAuthLabel(headers, anonymous);
+            const guidance = anonymous
+                ? 'Jev checks public access without your GitHub token. Wait for the anonymous limit to reset.'
+                : headers.Authorization
+                    ? 'Wait for the authenticated limit to reset or reduce GitHub API use.'
+                    : 'Add or fix the GitHub Personal Access Token in ACKtopus settings (octopus logo > config) to get 5000 req/hr instead of 60.';
             ackLogEvent(`GitHub API rate limit hit (${authLabel})`, {
                 resetAt: new Date(limitedUntil).toISOString(),
                 guidance,
             }, 'warn');
         }
     }
-    function githubRateLimitPreflightError(url, headers) {
-        const until = _githubRateLimitedUntil.get(githubAuthBucket(headers)) || 0;
+    function githubRateLimitPreflightError(url, headers, anonymous = false) {
+        const until = githubRateLimitDeadline(headers);
         if (until <= Date.now())
             return null;
-        const err = new Error(`GitHub API rate limit already hit (${githubApiAuthLabel(headers)}), skipping ${url} until ${new Date(until).toISOString()}`);
+        const label = githubApiAuthLabel(headers, anonymous);
+        const err = new Error(`GitHub API rate limit already hit (${label}), skipping ${url} until ${new Date(until).toISOString()}`);
         err.githubRateLimited = true;
-        err.githubAuthLabel = githubApiAuthLabel(headers);
+        err.githubAuthLabel = label;
         return err;
     }
     function rememberGithubAuthFailure(response, headers, url) {
@@ -3476,14 +3490,18 @@
         refreshGithubPatStatus();
         ackLogEvent(`GitHub ${api} rejected the saved token (HTTP 401). ACKtopus paused it on this page. Recheck it or save a replacement in Settings.`, undefined, 'warn');
     }
-    function githubTransportError(url, label, event) {
-        return new Error(`${label} for ${url}: ${formatTransportErrorDetails(event)}`);
+    function githubTransportError(url, failure, event) {
+        const label = { network: 'Network error', timeout: 'Timed out', aborted: 'Aborted' }[failure];
+        const err = new Error(`${label} for ${url}: ${formatTransportErrorDetails(event)}`);
+        err.githubFailure = failure;
+        return err;
     }
     function githubGetTransportHandlers(url, reject) {
         return {
             timeout: GITHUB_GET_TIMEOUT_MS,
-            onerror: (e) => reject(githubTransportError(url, 'Network error', e)),
-            ontimeout: (e) => reject(githubTransportError(url, 'Timed out', e)),
+            onerror: (e) => reject(githubTransportError(url, 'network', e)),
+            ontimeout: (e) => reject(githubTransportError(url, 'timeout', e)),
+            onabort: () => reject(githubTransportError(url, 'aborted')),
         };
     }
     const GITHUB_HTTP_CACHE_PREFIX = 'github_http_cache_v1_';
@@ -3713,7 +3731,9 @@
         return 10 * 1000;
     }
     function githubHttpInvalidatedError(url) {
-        return new Error(`GitHub data changed while loading ${url}; retry the request`);
+        const err = new Error(`GitHub data changed while loading ${url}; retry the request`);
+        err.githubFailure = 'invalidated';
+        return err;
     }
     let gmFetch = function gmFetch(url, { anonymous = false, requireAuth = false, headers: extraHeaders = {}, freshForMs, skipRepoAccessProbe = false } = {}) {
         const resetGeneration = _githubJsonResetGeneration;
@@ -3763,7 +3783,7 @@
         }
         const request = new Promise((resolve, reject) => {
             const headers = githubConditionalHeaders(baseHeaders, cached);
-            const preflight = githubRateLimitPreflightError(url, headers);
+            const preflight = githubRateLimitPreflightError(url, headers, anonymous);
             if (preflight) {
                 reject(preflight);
                 return;
@@ -3853,7 +3873,7 @@
                         });
                     }
                     else {
-                        rememberGithubRateLimit(r, headers);
+                        rememberGithubRateLimit(r, headers, anonymous);
                         if (githubResponseProvesRepoAccessDenied(url, r.status)) {
                             rememberGithubPatRepoAccess(url, headers, 'denied');
                         }
@@ -8478,6 +8498,9 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         _githubTextForceGenerations.clear();
         repoDefaultBranchCache.clear();
         repoDefaultBranchRequests.clear();
+        for (const record of jevPublicChecks.values())
+            clearTimeout(record.timer);
+        jevPublicChecks.clear();
         pullRequestSizeQueue.length = 0;
         pendingPullRequestSizes.clear();
         if (pullRequestSizeDrainTimer) {
@@ -22032,8 +22055,6 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
     const jevPending = new Map();
     const jevJobs = [];
     const jevPublicChecks = new Map();
-    const jevPublicRetryTimers = new Map();
-    const jevPublicRetryWarned = new Set();
     const jevCommentEvidenceRequests = new Map();
     const jevCommentEvidenceSnapshots = new Map();
     const jevCommentRevisionHints = new Map();
@@ -22381,10 +22402,11 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         queueVisibleJevComments();
     };
     function jevRetryPublicCheck(key, root = document) {
+        clearTimeout(jevPublicChecks.get(key)?.timer);
+        jevPublicChecks.delete(key);
         const current = isPullRequestListPage() ? parseGitHubRepoPath(location.pathname) : jevReviewPageContext();
         if (!current || `${current.owner}/${current.repo}`.toLowerCase() !== key || !jevEnabled())
             return;
-        jevPublicChecks.delete(key);
         jevRequeueEmptyAnnotations(root);
     }
     function jevResumeAfterPause() {
@@ -22401,47 +22423,48 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             clearTimeout(jevPauseRetryTimer);
         jevPauseRetryTimer = setTimeout(jevResumeAfterPause, Math.max(0, jevPauseUntil - Date.now()));
     }
-    function jevSchedulePublicRetry(key, reason) {
-        if (!jevPublicRetryWarned.has(key)) {
-            jevPublicRetryWarned.add(key);
-            if (!_ackTesting)
-                console.warn(`ACKtopus: Jev public check failed for ${key} (${reason}). Retrying in one minute if this repository is still open.`);
+    // Never log a transport's raw response, which may include repository data.
+    function jevPublicCheckFailure(error) {
+        if (isGithubRateLimitedError(error))
+            return 'GitHub anonymous API rate limit';
+        if (error?.status === 404)
+            return 'private or unavailable to anonymous GitHub users';
+        if (error?.status)
+            return `GitHub HTTP ${error.status}`;
+        switch (error?.githubFailure) {
+            case 'network': return 'GitHub network error';
+            case 'timeout': return 'GitHub request timed out';
+            case 'aborted': return 'GitHub request aborted';
+            case 'invalidated': return 'GitHub data invalidated during the check';
+            case 'invalid-json': return 'GitHub returned invalid JSON';
+            default: return 'GitHub public access check failed';
         }
-        if (jevPublicRetryTimers.has(key))
-            return;
-        const timer = setTimeout(() => {
-            jevPublicRetryTimers.delete(key);
-            jevRetryPublicCheck(key);
-        }, JEV_PUBLIC_CHECK_TTL_MS);
-        jevPublicRetryTimers.set(key, timer);
     }
     let jevPublicRepository = function jevPublicRepository(pr) {
         const key = `${pr.owner}/${pr.repo}`.toLowerCase();
         const previous = jevPublicChecks.get(key);
-        if (previous?.check && Date.now() - previous.ts < JEV_PUBLIC_CHECK_TTL_MS) {
+        const now = Date.now();
+        if (previous?.check && (previous.status === 'waiting' || now < (previous.retryAt ?? previous.ts + JEV_PUBLIC_CHECK_TTL_MS))) {
             jevDiagnostic('public check reused', {
                 repository: key,
-                state: previous.status || 'waiting',
-                ageMs: Date.now() - previous.ts,
+                state: previous.status,
+                ageMs: now - previous.ts,
+                ...(previous.retryAt && { retryAt: new Date(previous.retryAt).toISOString() }),
             }, { key, intervalMs: 2000 });
             return previous.check;
         }
+        clearTimeout(previous?.timer);
         // An unauthenticated 200 response with private:false is proof that
         // ordinary visitors can read this repository. A 401/404/error skips it.
-        const clearRetry = () => {
-            if (!jevPublicRetryTimers.has(key))
-                return;
-            clearTimeout(jevPublicRetryTimers.get(key));
-            jevPublicRetryTimers.delete(key);
-        };
-        const record = { ts: Date.now(), check: null, status: 'waiting' };
+        const record = { ts: now, check: null, status: 'waiting' };
         jevDiagnostic('public check started', {
             repository: key,
             access: 'anonymous',
             purpose: 'prove repository content is public before sending an excerpt',
         }, { key, intervalMs: 0 });
         const check = gmFetch(`https://api.github.com/repos/${encodeURIComponent(pr.owner)}/${encodeURIComponent(pr.repo)}`, { anonymous: true, freshForMs: 0 }).then((data) => {
-            clearRetry();
+            if (jevPublicChecks.get(key) !== record)
+                return false;
             const allowed = data?.private === false;
             record.status = allowed ? 'public' : 'blocked';
             jevDiagnostic(allowed ? 'public check passed' : 'public content gate blocked', {
@@ -22451,20 +22474,30 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             }, { key, intervalMs: 0, repeatMs: JEV_PUBLIC_CHECK_TTL_MS, level: allowed ? 'log' : 'warn' });
             return allowed;
         }).catch((error) => {
-            const status = Number(error?.status || 0);
-            const retryable = !status || status === 403 || status === 429 || (status >= 500 && status < 600);
+            if (jevPublicChecks.get(key) !== record)
+                return false;
+            const failure = error;
+            const status = failure?.status;
+            const limited = isGithubRateLimitedError(error);
             record.status = 'blocked';
-            if (retryable) {
-                jevSchedulePublicRetry(key, status ? `HTTP ${status}` : 'network error');
-            }
-            else {
-                clearRetry();
+            if (limited || !status || status === 403 || (status >= 500 && status < 600)) {
+                // The shared client may have skipped the request locally. Wait
+                // for the anonymous quota before rescanning the page.
+                const retryAt = limited && githubRateLimitDeadline({});
+                record.retryAt = retryAt || Date.now() + JEV_PUBLIC_CHECK_TTL_MS;
+                record.timer = setTimeout(() => {
+                    if (jevPublicChecks.get(key) === record)
+                        jevRetryPublicCheck(key);
+                }, Math.max(0, record.retryAt - Date.now()));
             }
             jevDiagnostic('public content gate blocked', {
                 repository: key,
-                state: status === 404 ? 'private or unavailable to anonymous GitHub users' : status ? `GitHub HTTP ${status}` : 'GitHub network error',
+                access: 'anonymous',
+                state: jevPublicCheckFailure(failure),
+                ...(status && { status }),
                 action: 'no repository content sent to TypeSafe',
-                retry: retryable ? 'scheduled in one minute' : 'not scheduled',
+                retry: record.retryAt ? 'scheduled if this repository is still open' : 'not scheduled',
+                ...(record.retryAt && { retryAt: new Date(record.retryAt).toISOString() }),
             }, { key, intervalMs: 0, repeatMs: JEV_PUBLIC_CHECK_TTL_MS, level: 'warn' });
             return false;
         });
@@ -40539,34 +40572,30 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(await jevEvaluate(pr, 'comment', { selected_comment: 'first attempt' }), null);
             ackEq(jevPagePostAttempts, 0, 'a failed public check does not use the TypeSafe request budget');
             ackEq(posts, 0, 'no repository content was posted');
-            ackAssert(jevPublicRetryTimers.has(key), 'a transient failure schedules a retry');
+            const failed = jevPublicChecks.get(key);
+            ackAssert(failed.timer !== undefined, 'a transient failure schedules a retry');
             ackEq(await jevPublicRepository(pr), false);
             ackEq(gets, 1, 'the failed check is shared during its cooldown');
             status = 200;
-            jevPublicChecks.delete(key); // Simulate the scheduled retry after the cooldown.
+            failed.retryAt = Date.now() - 1; // A scan just beat the pending timer.
             const result = await jevEvaluate(pr, 'comment', { selected_comment: 'second attempt' });
             ackEq(result?.answers.intent.choice, 'concern');
-            ackAssert(!jevPublicRetryTimers.has(key), 'a completed public check cancels the stale retry timer');
+            ackEq(jevPublicChecks.get(key)?.timer, undefined, 'a completed public check has no pending retry');
             ackEq(gets, 2);
             ackEq(posts, 1);
             ackEq(jevPagePostAttempts, 1, 'only the actual TypeSafe POST uses the budget');
             status = 404;
             ackEq(await jevPublicRepository(denied), false);
-            ackAssert(!jevPublicRetryTimers.has('acktopus-denied-fixture/example'), 'a missing or private repository is not retried');
+            ackEq(jevPublicChecks.get('acktopus-denied-fixture/example')?.timer, undefined, 'a missing or private repository is not retried');
             status = 500;
             ackEq(await jevPublicRepository(serverError), false);
-            ackAssert(jevPublicRetryTimers.has('acktopus-server-fixture/example'), 'a server error is retried');
+            ackAssert(jevPublicChecks.get('acktopus-server-fixture/example')?.timer !== undefined, 'a server error is retried');
         }
         finally {
-            clearTimeout(jevPublicRetryTimers.get(key));
-            jevPublicRetryTimers.delete(key);
-            jevPublicRetryWarned.delete(key);
-            jevPublicChecks.delete(key);
-            clearTimeout(jevPublicRetryTimers.get('acktopus-server-fixture/example'));
-            jevPublicRetryTimers.delete('acktopus-server-fixture/example');
-            jevPublicRetryWarned.delete('acktopus-server-fixture/example');
-            jevPublicChecks.delete('acktopus-server-fixture/example');
-            jevPublicChecks.delete('acktopus-denied-fixture/example');
+            for (const repo of [key, 'acktopus-server-fixture/example', 'acktopus-denied-fixture/example']) {
+                clearTimeout(jevPublicChecks.get(repo)?.timer);
+                jevPublicChecks.delete(repo);
+            }
             GM_getValue = oldGet;
             GM_setValue = oldSet;
             GM_xmlhttpRequest = oldRequest;
@@ -40576,6 +40605,98 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             jevConfigured = oldConfigured;
             jevRejectedKey = oldRejectedKey;
             jevSchemaRejected = oldSchemaRejected;
+        }
+    });
+    ackTest('Jev distinguishes a live anonymous rate limit and a locally paused check from token failures', async () => {
+        const original = { GM_xmlhttpRequest, jevDiagnostic, jevRequeueEmptyAnnotations, jevEnabled, parsePR };
+        const originalTimeout = window.setTimeout;
+        const originalClear = window.clearTimeout;
+        const pr = { owner: 'acktopus-limit', repo: 'first', pr: '1' };
+        const other = { ...pr, repo: 'second' };
+        const reset = Math.floor(Date.now() / 1000) + 1200;
+        const notices = [];
+        const timers = [];
+        const reads = [];
+        let resumes = 0;
+        try {
+            GM_setValue('github_pat', 'working-fixture-token');
+            parsePR = () => other;
+            jevEnabled = () => true;
+            jevRequeueEmptyAnnotations = () => { resumes++; };
+            window.setTimeout = (run, delay) => timers.push({ run, delay });
+            window.clearTimeout = () => { };
+            jevDiagnostic = (stage, details = {}) => {
+                if (stage === 'public content gate blocked')
+                    notices.push(details);
+            };
+            GM_xmlhttpRequest = (opts) => {
+                reads.push(opts);
+                opts.onload(reads.length === 1
+                    ? { status: 403, responseText: 'private fixture text', responseHeaders: `x-ratelimit-remaining: 0\r\nx-ratelimit-reset: ${reset}` }
+                    : { status: 200, responseText: '{"private":false}' });
+            };
+            ackEq(await jevPublicRepository(pr), false);
+            ackAssert(reads[0].anonymous && !reads[0].headers?.Authorization, 'public proof omits the configured PAT');
+            ackEq(await jevPublicRepository(other), false, 'locally blocked without contacting GitHub');
+            const paused = jevPublicChecks.get('acktopus-limit/second');
+            paused.ts -= JEV_PUBLIC_CHECK_TTL_MS * 2;
+            ackEq(await jevPublicRepository(other), false, 'the pause outlasts the normal proof lifetime');
+            ackEq(reads.length, 1);
+            ackEq(notices.length, 2);
+            ackDeepEq(notices.map((d) => d.status), [403, undefined]);
+            ackAssert(notices.every((d) => d.state === 'GitHub anonymous API rate limit' && d.retryAt === new Date(reset * 1000 + 1000).toISOString()));
+            ackAssert(!JSON.stringify(notices).includes('fixture'), 'no GitHub response or token text logged');
+            ackEq(timers.length, 2, 'one retry per repository');
+            ackAssert(timers.every((t) => t.delay > 19 * 60000 && t.delay < 21 * 60000), 'no one-minute rescan loop');
+            await gmFetch('https://api.github.com/repos/acktopus-limit/second', { requireAuth: true });
+            ackAssert(!!reads[1].headers?.Authorization, 'authenticated reads still work');
+            _githubRateLimitedUntil.clear(); // Simulate the quota reset.
+            for (const { run } of timers)
+                if (typeof run === 'function')
+                    run();
+            ackEq(resumes, 1, 'only the current repository resumes');
+            ackEq(await jevPublicRepository(other), true);
+            ackAssert(reads[2].anonymous && !reads[2].headers?.Authorization, 'fresh anonymous proof after the pause');
+        }
+        finally {
+            window.setTimeout = originalTimeout;
+            window.clearTimeout = originalClear;
+            ({ GM_xmlhttpRequest, jevDiagnostic, jevRequeueEmptyAnnotations, jevEnabled, parsePR } = original);
+            jevPublicChecks.delete('acktopus-limit/first');
+            jevPublicChecks.delete('acktopus-limit/second');
+        }
+    });
+    ackTest('Jev reports transport and parsing errors without exposing response details', async () => {
+        const original = { GM_xmlhttpRequest, jevDiagnostic };
+        const pr = { owner: 'acktopus-transport', repo: 'example' };
+        const key = 'acktopus-transport/example';
+        const failures = [
+            ['GitHub network error', (req) => req.onerror({ statusText: 'sensitive network details' })],
+            ['GitHub request timed out', (req) => req.ontimeout({})],
+            ['GitHub request aborted', (req) => req.onabort()],
+            ['GitHub returned invalid JSON', (req) => req.onload({ status: 200, responseText: 'sensitive response' })],
+        ];
+        const notices = [];
+        try {
+            jevDiagnostic = (stage, details = {}) => {
+                if (stage === 'public content gate blocked')
+                    notices.push(details);
+            };
+            for (const [state, fail] of failures) {
+                GM_xmlhttpRequest = (req) => { fail(req); };
+                ackEq(await jevPublicRepository(pr), false);
+                const notice = notices.at(-1);
+                ackEq(notice?.state, state);
+                ackAssert(!!notice?.retryAt, 'temporary failures say when another check will run');
+                clearTimeout(jevPublicChecks.get(key)?.timer);
+                jevPublicChecks.delete(key);
+            }
+            ackAssert(!JSON.stringify(notices).includes('sensitive'));
+        }
+        finally {
+            ({ GM_xmlhttpRequest, jevDiagnostic } = original);
+            clearTimeout(jevPublicChecks.get(key)?.timer);
+            jevPublicChecks.delete(key);
         }
     });
     ackTest('Jev retry resumes empty slots on the current enabled PR in the same repository', () => {
@@ -52681,7 +52802,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         ackAssert(helpers.includes('_githubRateLimitedUntil'), 'tracks rate-limited auth buckets');
         ackAssert(helpers.includes('x-ratelimit-reset'), 'uses GitHub reset header when available');
         ackAssert(helpers.includes('err.githubRateLimited = true'), 'marks rate-limit HTTP errors');
-        ackAssert(helpers.includes('githubApiAuthLabel(headers)'), 'rate-limit errors include auth state');
+        ackAssert(helpers.includes('githubApiAuthLabel(headers, anonymous)'), 'rate-limit errors include auth state');
         ackAssert(helpers.includes('function isGithubRateLimitedError'), 'has rate-limit error predicate');
         ackAssert(helpers.includes('githubRateLimitPreflightError'), 'has preflight skip helper');
         ackAssert(helpers.includes('rememberGithubAuthFailure'), 'has bad-PAT memoization helper');
@@ -52705,6 +52826,11 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const soon = githubRateLimitUntil(makeResponse(Math.round((now + 20 * 60 * 1000) / 1000)));
         ackAssert(soon > now + 19 * 60 * 1000, 'waits until the announced reset time');
         ackAssert(soon <= now + 60 * 60 * 1000 + 5000, 'a normal reset stays under the cap');
+        const quick = githubRateLimitUntil(makeResponse(Math.round((now + 30000) / 1000)));
+        ackAssert(quick >= now + 30000 && quick < now + 33000, 'an imminent reset does not impose a five minute wait');
+        const secondary = githubRateLimitUntil({ status: 429, responseText: '',
+            responseHeaders: `retry-after: 90\r\nx-ratelimit-remaining: 42\r\nx-ratelimit-reset: ${Math.round(now / 1000) + 1800}` });
+        ackAssert(secondary >= now + 90000 && secondary < now + 95000, 'secondary throttling uses Retry-After');
         const missing = githubRateLimitUntil({ status: 403, responseText: 'API rate limit exceeded' });
         ackAssert(missing >= now + 5 * 60 * 1000, 'falls back to a five minute pause without a header');
         // A wrongly scaled header (milliseconds) must not disable the API for the session.
@@ -52762,7 +52888,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const source = _ackSource;
         const fn = source.slice(source.indexOf('function gmFetch'), source.indexOf('function gmFetchText'));
         ackAssert(fn.includes('ghApiHeaders()'), 'captures request headers once');
-        ackAssert(fn.includes('githubRateLimitPreflightError(url, headers)'), 'skips known rate-limited auth bucket');
+        ackAssert(fn.includes('githubRateLimitPreflightError(url, headers, anonymous)'), 'skips known rate-limited auth bucket');
         ackAssert(fn.includes('rememberGithubAuthFailure(r, headers, url)'), 'memoizes invalid PAT before retrying anonymously');
         ackAssert(fn.includes('fallbackPreflight'), 'checks anonymous rate limit before fallback request');
         ackAssert(fn.includes('rememberGithubRateLimit(r2, fallbackHeaders)'), 'memoizes anonymous fallback rate limit');

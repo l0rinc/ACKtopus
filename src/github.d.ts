@@ -51,6 +51,7 @@ interface GithubTextOptions {
 
 interface GithubRequestError extends Error {
     status?: number;
+    githubFailure?: 'aborted' | 'network' | 'timeout' | 'invalid-json' | 'invalidated';
     githubRepoAccessDenied?: boolean;
     githubRateLimited?: boolean;
     githubAuthLabel?: string;
