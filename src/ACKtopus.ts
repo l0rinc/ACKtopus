@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.492
+// @version      1.493
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -16092,11 +16092,17 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
     // Store only positions and an exact cache reference. Never persist the
     // transcript, raw code, unpublished replies or a microphone session here.
     function voiceProgress(review: VoiceReview) {
-        const key = voiceWorkKey(review, 'ack_review_progress:v1:');
-        if (!key) return;
+        const baseKey = voiceWorkKey(review, 'ack_review_progress:v1:');
+        if (!baseKey) return;
         const stack = hashPrompt(JSON.stringify(review.commits.map(c => [c.sha, c.parent, hashPrompt(c.patch)])));
-        const prior = GM_getValue<VoiceProgress | null>(key, null);
-        const saved = prior?.stack === stack && Array.isArray(prior.seen) && typeof prior.location === 'string' ? prior : null;
+        // Historical commits and missing patches change hunk IDs without
+        // changing the PR head. Keep those visits in a separate bookmark.
+        const key = baseKey + ':' + stack;
+        function read() {
+            const prior = GM_getValue<VoiceProgress | null>(key, null) ?? GM_getValue<VoiceProgress | null>(baseKey, null);
+            return prior?.stack === stack && Array.isArray(prior.seen) && typeof prior.location === 'string' ? prior : null;
+        }
+        const saved = read();
         // Hunk IDs and side-specific row keys survive the planner's reordering.
         // Recover coverage in one pass instead of searching the patch per visit.
         const ids = new Set(saved?.seen);
@@ -16122,24 +16128,44 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             }
             return route;
         }
-        let pending: VoicePosition | undefined, timer: number | undefined, viewed = '';
+        const visits = new Set<string>();
+        let pending: VoicePosition | undefined, timer: number | undefined, viewed = '', restart = false;
+        let knownPlan = saved?.planCacheKey;
         function flush() {
             clearTimeout(timer);
             if (!pending) return;
             const { followUp, outline, route } = pending;
-            const record: VoiceProgress = {
-                stack, viewed, location: voiceStopId(route || pending),
-                outline, followUp, thread: threadKey(followUp), seen: [...ids], planCacheKey: review.planCacheKey,
-            };
-            pending = undefined;
-            try { GM_setValue(key, record); }
+            try {
+                // Merge only new visits. A second tab may have advanced or
+                // explicitly restarted since this walkthrough opened.
+                const latest = read();
+                const merged = new Set(restart ? [] : latest?.seen);
+                for (const visit of visits) merged.add(visit);
+                // A failed evidence refresh must not erase the reference.
+                // prepareVoiceReview revalidates the complete request on open.
+                const planCacheKey = review.planCacheKey && review.planCacheKey !== knownPlan
+                    ? review.planCacheKey : latest?.planCacheKey;
+                const record: VoiceProgress = {
+                    stack, viewed, location: voiceStopId(route || pending),
+                    outline, followUp, thread: threadKey(followUp), seen: [...merged], planCacheKey,
+                };
+                GM_setValue(key, record);
+                knownPlan = review.planCacheKey || knownPlan;
+                pending = undefined;
+                restart = false;
+                visits.clear();
+            }
             catch (_) { ackLogEvent('Review progress could not be saved'); }
         }
-        function record(position: VoicePosition, restart = false) {
-            if (restart) ids.clear();
-            if (position.row && position.row.sign !== ' ') ids.add(voiceStopId(position));
+        function record(position: VoicePosition, reset = false) {
+            if (reset) {
+                restart = true;
+                visits.clear();
+            }
+            if (position.row && position.row.sign !== ' ') visits.add(voiceStopId(position));
             pending = position;
             viewed = pathCommitSha();
+            if (reset) return flush();
             clearTimeout(timer);
             timer = window.setTimeout(flush, 650);
         }
@@ -39890,6 +39916,59 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             getCurrentGitHubLogin = () => '';
             ackEq(voiceProgress(current), undefined);
         } finally { GM_getValue = get; GM_setValue = put; getCurrentGitHubLogin = login; pathCommitSha = path; }
+    });
+
+    ackTest('Partial and historical walkthroughs cannot overwrite a complete review', () => {
+        const saved: Record<string, unknown> = {};
+        const get = GM_getValue, put = GM_setValue, login = getCurrentGitHubLogin;
+        GM_getValue = fixtureSettings(saved);
+        GM_setValue = (key, value) => { saved[key] = value; };
+        getCurrentGitHubLogin = () => 'viewer';
+        try {
+            const review = voiceFixture(), incomplete = voiceFixture(), historical = voiceFixture();
+            incomplete.commits[1].patch = '';
+            historical.commits.push({ ...historical.commits[0], sha: 'e'.repeat(40), historical: true });
+            const full = voiceProgress(review)!;
+            full.record(voicePosition(review, '2.1', 'R42')!);
+            full.flush();
+            for (const partial of [incomplete, historical]) {
+                const other = voiceProgress(partial)!;
+                ackEq(other.seen.size, 0, 'observations are specific to the loaded patches');
+                other.record(voicePosition(partial, '1.1', 'L2')!);
+                other.flush();
+                ackEq(voiceProgress(review)!.resume('')?.row?.key, 'R42', 'preserves the complete walkthrough');
+            }
+        } finally { GM_getValue = get; GM_setValue = put; getCurrentGitHubLogin = login; }
+    });
+
+    ackTest('Walkthrough saves merge new visits across tabs without undoing Start over', () => {
+        const saved: Record<string, unknown> = {};
+        const get = GM_getValue, put = GM_setValue, login = getCurrentGitHubLogin;
+        GM_getValue = fixtureSettings(saved);
+        GM_setValue = (key, value) => { saved[key] = value; };
+        getCurrentGitHubLogin = () => 'viewer';
+        try {
+            const review = voiceFixture(), other = voiceFixture();
+            const a = voiceProgress(review)!, b = voiceProgress(other)!;
+            review.planCacheKey = 'prepared';
+            a.record(voicePosition(review, '1.1', 'L2')!);
+            a.flush();
+            b.record(voicePosition(other, '2.1', 'R42')!);
+            b.flush();
+            const merged = voiceProgress(voiceFixture())!;
+            ackEq(merged.seen.size, 2, 'keeps visits from both tabs');
+            ackEq(merged.plan, 'prepared', 'a tab missing discussion cannot remove the saved guide reference');
+            ackEq(merged.resume('')?.row?.key, 'R42', 'last visit sets the location');
+            a.record({}, true);
+            a.flush();
+            merged.record(voicePosition(other, '2.1', 'R41')!);
+            merged.flush();
+            ackEq(voiceProgress(voiceFixture())!.seen.size, 1, 'old tabs save only new visits after restart');
+            const offline = voiceProgress(voiceFixture())!;
+            offline.record({});
+            offline.flush();
+            ackEq(voiceProgress(voiceFixture())!.plan, 'prepared', 'the next open can revalidate the previously saved guide');
+        } finally { GM_getValue = get; GM_setValue = put; getCurrentGitHubLogin = login; }
     });
 
     ackTest('A refreshed discussion cannot move a saved visit to an unrelated follow-up', () => {
