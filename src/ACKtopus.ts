@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.506
+// @version      1.507
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -8445,10 +8445,16 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                 k.startsWith('llm_explain_') ||
                 k.startsWith('llm_pr_overview_') ||
                 k.startsWith('llm_infographic_');
+            // Every push starts another walkthrough bookmark. Notes and drafts never expire.
+            const isPlace = k.startsWith('ack_review_progress:');
+            if (isPlace && !ts[k]) {
+                ts[k] = now;
+                changed = true;
+            }
             // llm_cache_enabled is the user's cache toggle, not a cache entry.
-            if (!isLLM || k === 'llm_cache_timestamps' || k === 'llm_cache_enabled') continue;
+            if ((!isLLM && !isPlace) || k === 'llm_cache_timestamps' || k === 'llm_cache_enabled') continue;
             const age = ts[k] ? now - ts[k] : Infinity;
-            if (age > THIRTY_DAYS) {
+            if (age > (isPlace ? 3 * THIRTY_DAYS : THIRTY_DAYS)) {
                 GM_deleteValue(k);
                 delete ts[k];
                 changed = true;
@@ -16148,10 +16154,12 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         return prefix + JSON.stringify([user, review.scope, review.base, review.head]);
     }
 
+    const VOICE_PROGRESS_PREFIX = 'ack_review_progress:v1:';
+
     // Store only positions and an exact cache reference. Never persist the
     // transcript, raw code, unpublished replies or a microphone session here.
     function voiceProgress(review: VoiceReview) {
-        const baseKey = voiceWorkKey(review, 'ack_review_progress:v1:');
+        const baseKey = voiceWorkKey(review, VOICE_PROGRESS_PREFIX);
         if (!baseKey) return;
         const stack = hashPrompt(JSON.stringify(review.commits.map(c => [c.sha, c.parent, hashPrompt(c.patch)])));
         // Historical commits and missing patches change hunk IDs without
@@ -16209,6 +16217,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                     outline, followUp, thread: threadKey(followUp), seen: [...merged], planCacheKey,
                 };
                 GM_setValue(key, record);
+                recordCacheTimestamp(key);
                 knownPlan = review.planCacheKey || knownPlan;
                 pending = undefined;
                 restart = false;
@@ -63459,22 +63468,30 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const stale = 'llm_prompt_v2_pull_audit_evict_1_stale';
         const fresh = 'llm_prompt_v2_pull_audit_evict_1_fresh';
         const orphan = 'llm_prompt_v2_pull_audit_evict_1_orphan';
+        const [old, recent, unstamped] = ['old', 'recent', 'unstamped'].map(name => 'ack_review_progress:v1:audit-' + name);
+        const notes = 'ack_review_work:v1:audit-evict';
+        const day = 24 * 60 * 60 * 1000;
         try {
+            for (const key of [old, recent, unstamped, notes]) GM_setValue(key, { stack: 'fixture' });
             GM_setValue('llm_cache_enabled', false);
             GM_setValue(stale, 'old');
             GM_setValue(fresh, 'new');
-            GM_setValue('llm_cache_timestamps', { [stale]: 1, [fresh]: Date.now(), [orphan]: Date.now() });
+            GM_setValue('llm_cache_timestamps', { [stale]: 1, [fresh]: Date.now(), [orphan]: Date.now(),
+                [old]: Date.now() - 91 * day, [recent]: Date.now() - 60 * day });
             GM_listValues = () =>
-                ['llm_cache_enabled', 'llm_cache_timestamps', stale, fresh].filter(
+                ['llm_cache_enabled', 'llm_cache_timestamps', stale, fresh, old, recent, unstamped, notes].filter(
                     (key) => GM_getValue(key, undefined) !== undefined,
                 );
             evictStaleCache();
             ackEq(GM_getValue('llm_cache_enabled', true), false, 'keeps the disabled cache preference');
             ackEq(GM_getValue(stale, null), null, 'removes stale entries');
             ackEq(GM_getValue(fresh, null), 'new', 'keeps fresh entries');
-            ackDeepEq(Object.keys(GM_getValue<Record<string, number>>('llm_cache_timestamps', {})), [fresh], 'drops orphaned timestamps');
+            ackDeepEq(Object.keys(GM_getValue<Record<string, number>>('llm_cache_timestamps', {})), [fresh, recent, unstamped], 'drops orphaned timestamps');
+            ackDeepEq([old, recent, unstamped, notes].map(key => !!GM_getValue(key, null)), [false, true, true, true],
+                'a walkthrough bookmark lasts 90 days after its last visit and notes stay');
         } finally {
             GM_listValues = originalList;
+            for (const key of [old, recent, unstamped, notes]) GM_deleteValue(key);
             GM_deleteValue(stale);
             GM_deleteValue(fresh);
             if (originalEnabled === undefined) GM_deleteValue('llm_cache_enabled');
