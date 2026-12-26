@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.483
+// @version      1.484
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -9115,16 +9115,22 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         const rate = voiceNode('span');
         rate.style.fontVariantNumeric = 'tabular-nums';
         rate.setAttribute('aria-hidden', 'true');
+        readerLabel.append(speed, rate);
+        panel.append(readerLabel);
+        const exactSpeed = addCheckbox('Adjust playback precisely after generation', GM_getValue('llm_exact_playback_speed', false), 'exact_playback_speed');
+        const readerInfo = voiceNode('div');
+        Object.assign(readerInfo.style, { fontSize: '11px', color: '#9198a1', margin: '5px 0 12px' });
         const showSpeed = () => {
-            rate.textContent = speed.value + '×';
+            rate.textContent = (exactSpeed.checked ? '' : '≈') + speed.value + '×';
             speed.setAttribute('aria-valuetext', rate.textContent);
+            readerInfo.textContent = (exactSpeed.checked
+                ? 'Iapetus speaks at a normal pace. Speed changes reuse the same recording. '
+                : 'Iapetus aims for this pace while speaking. Changing it requests new audio. ') + GEMINI_NARRATION_NOTICE;
         };
         speed.addEventListener('input', showSpeed);
+        exactSpeed.addEventListener('input', showSpeed);
         showSpeed();
-        readerLabel.append(speed, rate);
-        const readerInfo = voiceNode('div', '', GEMINI_NARRATION_NOTICE);
-        Object.assign(readerInfo.style, { fontSize: '11px', color: '#9198a1', margin: '5px 0 12px' });
-        panel.append(readerLabel, readerInfo);
+        panel.append(readerInfo);
         function addCheckbox(label, checked, key) {
             const row = document.createElement('label');
             Object.assign(row.style, {
@@ -9142,6 +9148,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             row.appendChild(cb);
             row.appendChild(document.createTextNode(label));
             panel.appendChild(row);
+            return cb;
         }
         // Keys must match the llm_* GM keys getLLMConfig() reads, so saves actually persist.
         addCheckbox('Include full patch as context for single-commit analysis', config.includeFullPatch, 'include_patch');
@@ -13662,6 +13669,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const rate = GM_getValue('read_aloud_speed', DEFAULT_READING_SPEED);
         return Number.isFinite(rate) && rate >= 0.75 && rate <= 2 ? rate : DEFAULT_READING_SPEED;
     }
+    function narrationPace() {
+        const speed = narrationSpeed();
+        return GM_getValue('llm_exact_playback_speed', false)
+            ? { speaking: 1, playback: speed } : { speaking: speed, playback: 1 };
+    }
     function narrationEnabled() {
         return GM_getValue('read_aloud_voice', '') === NARRATOR;
     }
@@ -13725,12 +13737,15 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (text)
             yield text;
     }
-    function narrationPayload(text) {
+    function narrationPayload(text, speaking = narrationPace().speaking) {
+        const pace = speaking > 1 ? 'briskly and clearly' : 'slowly and clearly';
+        const style = speaking === 1 ? 'Natural, conversational technical narration at an even pace.'
+            : `Natural, conversational technical narration. Speak ${pace}, aiming for ${speaking} times normal speaking speed. Keep every word and pronounce identifiers distinctly.`;
         return JSON.stringify({
             model: GEMINI_TTS_MODEL, store: false, stream: true,
             input: [{ type: 'user_input', content: [{
                             type: 'text', text,
-                            annotations: [{ type: 'speech_metadata', style: 'Natural, conversational technical narration at an even pace.' }],
+                            annotations: [{ type: 'speech_metadata', style }],
                         }] }],
             response_format: { type: 'audio' },
             generation_config: { speech_config: [{ voice: NARRATOR }] },
@@ -13928,9 +13943,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         });
         return { lifetime, done, packets, listeners };
     }
-    async function requestPassage(passage, key, signal, play) {
+    async function requestPassage(payload, key, signal, play) {
         signal.throwIfAborted();
-        const payload = narrationPayload(passage);
         const cache = GM_getValue('llm_cache_enabled', true);
         if (!cache || key !== narrationAccount)
             clearNarrationCache();
@@ -14210,7 +14224,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             void audio.close().catch(() => { });
             resolve();
         }, { once: true }));
-        const speed = narrationSpeed();
+        const { speaking, playback } = narrationPace();
         const scope = narrationScope();
         const active = () => !signal.aborted && !document.hidden && button.isConnected &&
             narrationEnabled() && GM_getValue(providerKeyStorageKey('gemini'), '') === key && scope === narrationScope();
@@ -14265,9 +14279,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 continue;
             if (!active())
                 return;
-            adjust = narrationTempo(speed, signal);
+            adjust = narrationTempo(playback, signal);
             try {
-                await requestPassage(passage, key, signal, play);
+                await requestPassage(narrationPayload(passage, speaking), key, signal, play);
             }
             catch (error) {
                 // A failure reading ahead should not cut off queued words.
@@ -40263,13 +40277,21 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackEq(content[0].annotations[0].type, 'speech_metadata');
         ackAssert(narrationPayload(text) !== narrationPayload(text.trim()));
     });
-    ackTest('Changing reading speed reuses the same Iapetus recording', () => {
+    ackTest('Iapetus speaks briskly by default and only playback adjustments reuse the normal recording', () => {
         const text = 'Read this exactly once.';
+        const brisk = narrationPayload(text);
+        ackDeepEq(narrationPace(), { speaking: 1.5, playback: 1 });
+        GM_setValue('read_aloud_speed', 1);
         const original = narrationPayload(text);
-        ackEq(narrationSpeed(), 1.5);
+        ackNeq(brisk, original);
+        GM_setValue('read_aloud_speed', 1.35);
+        ackNeq(narrationPayload(text), brisk);
+        ackNeq(narrationPayload(text), original);
+        GM_setValue('llm_exact_playback_speed', true);
         for (const [rate, expected] of [[0.75, 0.75], [1, 1], [1.25, 1.25], [2, 2], [0, 1.5], [3, 1.5], [NaN, 1.5], ['1.2', 1.5]]) {
             GM_setValue('read_aloud_speed', rate);
             ackEq(narrationSpeed(), expected);
+            ackDeepEq(narrationPace(), { speaking: 1, playback: expected });
             ackEq(narrationPayload(text), original);
         }
     });
@@ -42604,6 +42626,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             current().querySelector('[data-instr-key="chat"]').value = 'claude chat draft';
             current().querySelector('#ack-maintainer-logins').value = 'alice';
             current().querySelector('#ack-read-aloud-speed').value = '1.35';
+            current().querySelector('[data-opt-key="exact_playback_speed"]').checked = true;
             current().querySelector('[data-opt-key="cache_enabled"]').checked = false;
             provider('openai');
             ackEq(current().querySelector('#ack-maintainer-logins').value, 'alice', 'shared text is kept');
@@ -42616,6 +42639,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             press('Save');
             ackEq(getLLMConfig().claude.key, 'claude-draft', 'Save stores the other provider too');
             ackEq(narrationSpeed(), 1.35, 'reading speed is independent of the chat provider');
+            ackDeepEq(narrationPace(), { speaking: 1, playback: 1.35 });
             ackEq(GM_getValue('llm_instr_claude_chat'), 'claude chat draft');
             ackEq(GM_getValue('maintainer_logins'), 'alice');
         }

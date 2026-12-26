@@ -229,7 +229,7 @@ Use the **speaker** beside a PR description, comment, reply, commit message, sel
 
 Every speaker uses **Gemini Iapetus**. Save a Gemini API key in Settings. Your chat provider can stay the same. If you haven't already saved Iapetus, the first click asks you to **Enable and read**. If Gemini is unavailable, a message explains what happened and reading stops.
 
-Iapetus reads at **1.5×** by default. To change the speed, open **Settings → Options → Iapetus reading speed**, choose **0.75× to 2×** and click **Save**. The next reading uses that speed. ACKtopus adjusts the timing locally to keep the voice's pitch and reuse cached recordings. The live conversation keeps its own pace.
+Iapetus aims for a brisk **1.5×** by default. Gemini sets the pace as it speaks, so the exact speed varies. To change the target, open **Settings → Options → Iapetus reading speed**, choose **0.75× to 2×** and click **Save**. A new target requests a different recording. For exact speed control, check **Adjust playback precisely after generation**. Gemini then speaks at its normal pace and ACKtopus adjusts playback locally, preserving pitch and reusing that recording across speeds. The live conversation keeps its own pace.
 
 **Gemini narration** sends the chosen text, including any private material in it, to [Gemini 3.8 Flash TTS](https://ai.google.dev/gemini-api/docs/speech-generation). ACKtopus supplies the passage verbatim and specifies speaking style separately. Pronunciation of code and punctuation can vary. [API charges](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash-tts) may apply.
 

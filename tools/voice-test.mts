@@ -392,22 +392,27 @@ try {
     assert.equal(firstReading.length, 2);
     assert.match(firstReading.map(r => r.input[0].content[0].text).join(''),
         /Before\. We numbered .*missed the last seat\.\n\nAfter\. Count the last seat too\./);
-    assert.deepEqual(await durations(), [67, 67], 'Read all defaults to 1.5×');
-    await page.evaluate(() => window.fixture.configure('read_aloud_speed', 1.25));
+    assert.deepEqual(await durations(), [100, 100], 'no extra speed-up on a brisk Gemini recording');
+    for (const r of firstReading) assert.match(r.input[0].content[0].annotations[0].style, /briskly.*1\.5 times/);
+    await page.evaluate(() => {
+        window.fixture.configure('llm_exact_playback_speed', true);
+        window.fixture.configure('read_aloud_speed', 1.25);
+    });
     await panelReader.click();
     await finishedReading(4);
-    assert.equal((await requests()).length, 2, 'new speed reuses both cached recordings');
+    assert.equal((await requests()).length, 4, 'precise playback requests normal-paced recordings');
+    assert.match((await requests()).at(-1).input[0].content[0].annotations[0].style, /even pace/);
     assert.deepEqual((await durations()).slice(-2), [80, 80]);
     await page.evaluate(() => window.fixture.configure('read_aloud_speed', 0.75));
     await button('Read aloud · Before').click({ modifiers: ['Shift'] });
     await finishedReading(6);
-    const beforeReading = (await requests()).slice(2);
+    const beforeReading = (await requests()).slice(4);
     assert.equal(beforeReading.map(r => r.input[0].content[0].text).join(''),
         'We numbered the seats starting at zero. '.repeat(10) + 'The old count missed the last seat.');
     assert.deepEqual((await durations()).slice(-2), [133, 133]);
     assert.doesNotMatch(JSON.stringify(beforeReading), /Count the last seat too|speech-fixture|return n|unpublished draft/);
     const settings = Object.fromEntries(JSON.parse(await page.evaluate(() => window.fixture.saved())));
-    assert.equal(settings.llm_usage_gemini.calls, 4, 'bill only fresh audio');
+    assert.equal(settings.llm_usage_gemini.calls, 6, 'bill only fresh audio');
     assert.equal(settings.read_aloud_voice, 'Iapetus');
     assert.doesNotMatch(JSON.stringify(settings), /UklGR|speech_metadata/);
     await page.evaluate(() => {
