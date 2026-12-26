@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.501
+// @version      1.502
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14788,7 +14788,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth) {
                 const target = voiceTarget(isElementNode(range.startContainer) ? range.startContainer : range.startContainer.parentElement);
                 const bounds = target?.line ? target.anchor?.closest('table') || target.anchor : target?.anchor;
-                if (target && bounds?.contains(range.endContainer) && canShareReviewSelection(range)) {
+                const selected = selectedReviewRange(selection);
+                if (target && bounds?.contains(selected.endContainer) && canShareReviewSelection(selected)) {
                     return { ...target, selected: voiceExcerpt(selection.toString()), label: 'Selection · ' + target.label };
                 }
             }
@@ -35556,8 +35557,28 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     }
     // Diff tables include whole discussion threads between code rows. A
     // selection can cross one even when both endpoints are ordinary code.
-    const PRIVATE_SELECTION_SELECTOR = `textarea, input, [contenteditable="true"], .js-pending-review-comment, [data-testid="pending-badge"], .ack-voice-card, #ack-voice-review, ${COMMENT_DRAFT_SELECTOR}`;
+    const PRIVATE_SELECTION_SELECTOR = `textarea, input:not([type="checkbox"]), [contenteditable="true"], .js-pending-review-comment, [data-testid="pending-badge"], .ack-voice-card, #ack-voice-review, ${COMMENT_DRAFT_SELECTOR}`;
     const MIXED_SELECTION_SELECTOR = `${PRIVATE_SELECTION_SELECTOR}, ${MARKDOWN_BODY_SELECTOR}, ${COMMENT_CONTAINER_SELECTOR}`;
+    // A triple-click ends at the start of the next block, often in another
+    // comment. Move that end back to the last text that is actually selected.
+    function selectedReviewRange(selection) {
+        const original = selection.getRangeAt(0);
+        const { startContainer, endContainer, endOffset, commonAncestorContainer } = original;
+        if (endOffset || endContainer === startContainer)
+            return original;
+        const range = original.cloneRange(), rendered = document.createRange();
+        const walk = document.createTreeWalker(commonAncestorContainer, NodeFilter.SHOW_TEXT);
+        walk.currentNode = endContainer;
+        for (let node = walk.previousNode(); node && range.intersectsNode(node); node = walk.previousNode()) {
+            rendered.selectNodeContents(node);
+            if (!node.nodeValue?.trim() || !rendered.getClientRects().length ||
+                getComputedStyle(node.parentElement).userSelect === 'none')
+                continue;
+            range.setEnd(node, node.nodeValue.length);
+            break;
+        }
+        return range;
+    }
     function canShareReviewSelection(range) {
         const { startContainer, endContainer, commonAncestorContainer } = range;
         if (isNodeInsideTextInput(startContainer) || isNodeInsideTextInput(endContainer))
@@ -35586,7 +35607,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     function getDiffSelectionContext(sel) {
         if (!sel || sel.isCollapsed || sel.rangeCount !== 1)
             return null;
-        const range = sel.getRangeAt(0);
+        const range = selectedReviewRange(sel);
         if (!canShareReviewSelection(range))
             return null;
         const text = (sel.toString?.() || '').replace(/\r\n/g, '\n');
@@ -41431,6 +41452,33 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         }
         for (const body of host.querySelectorAll('.markdown-body')) {
             ackEq(getDiffSelectionContext(selection(body, body)), null, 'pending marker outside selection');
+        }
+    });
+    ackTest('Triple-clicked paragraphs and task lists can be explained next to a pending comment', () => {
+        const host = document.createElement('div');
+        const selection = window.getSelection();
+        document.body.append(host);
+        try {
+            setMarkup(host, `<div class="timeline-comment"><div class="markdown-body">
+                <ul><li><input type="checkbox" disabled> <b>One</b></li><li><input type="checkbox" disabled> <b>Two</b></li></ul>
+                <p>Last paragraph</p></div><form hidden><textarea>UNSHARED edit</textarea></form>
+                <button type="button" style="user-select: none">Reply</button></div>
+                <div class="timeline-comment js-pending-review-comment"><div class="markdown-body"><p>UNSHARED</p></div></div>`);
+            const [one, two] = host.querySelectorAll('b');
+            const [last, pending] = host.querySelectorAll('p');
+            const select = (from, to, offset) => {
+                selection.setBaseAndExtent(from.firstChild, 0, to.firstChild, offset);
+                return getDiffSelectionContext(selection);
+            };
+            const context = select(last, pending, 0);
+            ackEq(context?.text.trim(), 'Last paragraph');
+            ackAssert(!JSON.stringify(context).includes('UNSHARED'));
+            ackEq(select(last, pending, 1), null, 'one character of the pending comment is private');
+            ackEq(select(one, two, 3)?.text.replace(/\s+/g, ' '), 'One Two', 'a rendered checkbox is not an input the reviewer typed');
+        }
+        finally {
+            selection.removeAllRanges();
+            host.remove();
         }
     });
     ackTest('Voice source excerpts retain the cited line and its exact coordinates under a size limit', () => {
