@@ -380,6 +380,22 @@ try {
     await click('In page');
     assert.equal(await page.locator('.ack-voice-card').count(), 1);
     await page.evaluate(() => {
+        const comment = document.createElement('div');
+        comment.className = 'timeline-comment';
+        comment.id = 'discussion_r3';
+        comment.textContent = 'The original suggestion';
+        document.querySelector('main')!.append(comment);
+    });
+    await click('Follow');
+    await page.evaluate(() => window.fixture.send('history', 'F1', ''));
+    const thread = page.locator('#discussion_r3 + .ack-voice-card');
+    await thread.waitFor();
+    await thread.locator('a.page-link[href*="' + 'b'.repeat(40) + '"]').waitFor({ state: 'attached' });
+    assert.equal(page.url(), second, 'auto-follow keeps a visible thread with a citation to an earlier commit');
+    await click('Follow');
+    await page.evaluate(() => window.fixture.send('show', '2.1', 'R4'));
+    await page.locator('tr.ack-voice-row .ack-voice-card').waitFor();
+    await page.evaluate(() => {
         window.fixture.note('draft', 'Does this cover zero?', '', '2.1', 'R4');
         window.fixture.note('submit', '', 'D2');
     });

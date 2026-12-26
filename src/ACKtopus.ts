@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.464
+// @version      1.465
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -15263,6 +15263,10 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         return note;
     }
 
+    function sameVoiceEntry(a: VoiceEntry, b: VoiceEntry) {
+        return a.sha === b.sha && a.path === b.path && a.target === b.target && a.line === b.line && a.text === b.text;
+    }
+
     // The agent has no GitHub writer. Existing comments are snapshots and
     // proposed changes stay separate from both GitHub and durable storage.
     function voiceDraftAction(deck: VoiceDeck, book: VoiceNotebook,
@@ -15290,7 +15294,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 return { error: 'Choose an exact line in a current PR commit first.' };
             }
             draft = { id: 'D' + next, target: at.stop.id, sha: at.commit.sha, path: at.stop.path, line: at.row.key, text };
-            const duplicate = drafts.find(d => d.target === draft.target && d.line === draft.line && d.text === text && !d.removed);
+            const duplicate = drafts.find(d => !d.removed && sameVoiceEntry(d, draft));
             if (duplicate) return { id: duplicate.id, existing: true, localOnly: true };
         } else {
             if (!current || target || line) return { error: 'Choose one existing draft by ID.' };
@@ -15317,8 +15321,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 else reviseVoiceEntry(draft, text, manual);
             } else if (manual && action === 'undo_draft' && draft.previous && !draft.removed) {
                 reviseVoiceEntry(draft, draft.previous, true);
-            }
-            else if (!manual || action !== 'discard_draft' || draft.remote) return { error: 'Unknown operation or removed draft.' };
+            } else if (!manual || action !== 'discard_draft' || draft.remote) return { error: 'Unknown operation or removed draft.' };
         }
         if (draft.remote) {
             book.imported = book.imported!.map(d => d === current ? draft : d);
@@ -15392,6 +15395,8 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         const pending = new Map<string, VoiceDraft>();
         const add = (id: string, text: string, path: string, line: string, sha: string, rendered: boolean) => {
             if (!/^[1-9]\d*$/.test(id) || !text.trim() || JEV_SECRET_RE.test(text) || pending.has('P' + id)) return;
+            // Compare against the same line endings a textarea returns on save.
+            text = text.replace(/\r\n?/g, '\n');
             const url = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.pr}#discussion_r${id}`;
             pending.set('P' + id, { id: 'P' + id, target: '', path, line, sha, text, remote: { url, original: text, rendered } });
         };
@@ -15433,7 +15438,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         if (!book || !review || !deck.current() || book.key !== voiceWorkKey(review)) return { error: 'No active notebook for this review.' };
         if (id && !manual && book.editing === id) return { error: 'The reviewer is editing this note.' };
         if (action === 'draft' || action.endsWith('_draft') || action === 'list_drafts') {
-            return voiceDraftAction(deck, book, { action, id, target, line, text }, manual);
+            return voiceDraftAction(deck, book, { action, id, target, line, text: text.replace(/\r\n?/g, '\n') }, manual);
         }
         const { notes, next } = book.work;
         const current = notes.find(n => n.id === id);
@@ -15447,7 +15452,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             if (!at) return { error: 'Unknown location. Use a commit, hunk and optional line from this review.' };
             note = { id: 'W' + next, text: text.trim(), done: false, sha: at.commit?.sha || '', path: at.stop?.path || '',
                 target: at.stop?.id || String(at.commit?.number || ''), line: at.row?.key || '' };
-            const duplicate = notes.find(n => n.target === note.target && n.line === note.line && n.text === note.text && !n.done);
+            const duplicate = notes.find(n => !n.done && sameVoiceEntry(n, note));
             if (duplicate) return { note: voiceTaskForAgent(duplicate), existing: true };
         } else {
             if (!current || !id || target || line) return { error: 'Use an existing note ID without changing its location.' };
@@ -15665,7 +15670,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 await triggerMenuEdit(container, header);
                 if (!active()) return;
                 editor = container.isConnected ? findVisibleEditTextarea([container]) : null;
-                if (!editor || editor.value !== draft.remote.original.replace(/\r\n?/g, '\n')) {
+                if (!editor || editor.value !== draft.remote.original) {
                     return deck.status('The original Markdown could not be confirmed. ' + manual);
                 }
             } else {
@@ -15675,8 +15680,9 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 const code = locate();
                 if (!code) {
                     deck.show(at);
-                    await deck.page?.open();
-                    if (active()) deck.status('At the matching GitHub line, choose Put in editor again. ' + manual);
+                    if (!deck.page) return deck.status(manual);
+                    await deck.page.open();
+                    if (locate()) deck.status('At the matching GitHub line, choose Put in editor again. ' + manual);
                     return;
                 }
                 editor = voiceLineEditor(code, draft);
@@ -16859,9 +16865,9 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         // Preview. Protect visible edits even when the original has been erased.
         for (const field of root.querySelectorAll<HTMLTextAreaElement>('textarea:enabled:not([readonly])')) {
             if (field.closest(ACK_OVERLAY_SELECTOR)) continue;
-            if (isVisible(field) && (field.value.trim() || field.defaultValue ||
-                field.matches(`${EDIT_TA_SELECTOR}, ${EDIT_BODY_TEXTAREA_SELECTOR}`))) return true;
-            const box = field.value.trim() && field.closest(COMMENT_DRAFT_SELECTOR + ', .js-previewable-comment-form');
+            if (!field.value.trim() && !field.defaultValue && !field.matches(`${EDIT_TA_SELECTOR}, ${EDIT_BODY_TEXTAREA_SELECTOR}`)) continue;
+            if (isVisible(field)) return true;
+            const box = field.closest(COMMENT_DRAFT_SELECTOR + ', .js-previewable-comment-form');
             if (box && box.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim() === 'Preview') return true;
         }
         return false;
@@ -16883,7 +16889,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const follow = voiceButton('Follow', () => {
             following = !following;
             follow.setAttribute('aria-pressed', String(following));
-            if (following) void open();
+            if (following && !atThread) void open();
         }, 'quiet', 'Follow guide stops on GitHub as you move through commits');
         follow.hidden = true;
         follow.setAttribute('aria-pressed', 'false');
@@ -16896,7 +16902,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         view.append(expand, toggle, follow, link);
         top.querySelector('.bar')!.prepend(voiceButton('Go to guide', () =>
             card.scrollIntoView({ block: 'start', inline: 'nearest' }), 'quiet return-guide'));
-        let inline = true, following = false;
+        let inline = true, following = false, atThread = false;
         let destination: VoicePosition | undefined;
         let href: Promise<string> = Promise.resolve('');
         let retry: number | undefined;
@@ -16949,7 +16955,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             const viewed = pathCommitSha();
             const thread = position.followUp && review.history?.threads.find(t => t.id === position.followUp);
             const id = thread && thread.url.match(/#discussion_r(\d+)$/)?.[1];
-            const comment = id && findReviewCommentHashTarget(id)?.closest(COMMENT_CONTAINER_SELECTOR);
+            const container = id && findReviewCommentHashTarget(id)?.closest(COMMENT_CONTAINER_SELECTOR);
+            const comment = container && isVisible(container) ? container : null;
             const description = !commit && !comment && findPRDescriptionBody();
             const heading = !code.row && commit && viewed && commit.sha.startsWith(viewed) && document.querySelector(COMMIT_TITLE_SELECTOR);
             const firstFile = !code.row && !comment && !description && !heading && (!commit || (viewed && commit.sha.startsWith(viewed)))
@@ -16982,7 +16989,10 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 }
             }
             if (editing && field.isConnected && field !== document.activeElement) field.focus({ preventScroll: true });
-            if (changed && following && commit && !native && (!viewed || !commit.sha.startsWith(viewed))) {
+            // A follow-up may cite a different commit. Keep the discussion on
+            // screen until the reviewer explicitly asks to inspect the citation.
+            atThread = !!comment && card.isConnected;
+            if (changed && following && !atThread && commit && !native && (!viewed || !commit.sha.startsWith(viewed))) {
                 const serial = sequence;
                 // An explicit open on this same turn takes precedence over Follow.
                 queueMicrotask(() => { if (serial === sequence) void open(); });
@@ -17035,7 +17045,9 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 }
                 if (attempt >= 12) return manual('Could not verify this stop on GitHub. The guide still has the pinned code.');
                 retry = setTimeout(() => locate(attempt + 1), Math.min(1200, 100 + 100 * attempt));
-                return 'Waiting for GitHub to render the target. Visibility unconfirmed.';
+                const waiting = 'Waiting for GitHub to render the target. Visibility unconfirmed.';
+                if (attempt === 0) deck.status(waiting);
+                return waiting;
             };
             return locate(0);
         }
@@ -38917,13 +38929,17 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(voiceNotebook(review).imported, undefined);
             ackEq(reads, 1, 'agent actions never trigger GitHub reads or writes');
             ackEq(writes, 0, 'pending originals and changes are not saved to disk');
-            run('revise_draft', 'P2', 'First proposal');
+            nodes[1].body = 'Same\r\nquestion';
+            await loadVoicePending(deck, notebook);
+            ackEq(run('revise_draft', 'P2', 'Same\nquestion').state, 'Original', 'a textarea normalizes CRLF');
+            run('revise_draft', 'P2', 'First\nproposal');
             run('delete_draft', 'P1');
-            nodes[1].body = 'First proposal';
+            nodes[1].body = 'First\r\nproposal';
             nodes[0].body = 'Changed remotely';
             nodes.push(pending(3268872561));
             await loadVoicePending(deck, notebook);
-            ackEq(notebook.imported?.find(d => d.id === 'P2')?.remote?.original, 'First proposal', 'a saved edit becomes the new original');
+            ackEq(notebook.imported?.find(d => d.id === 'P2')?.remote?.original, 'First\nproposal', 'a saved edit becomes the new original');
+            ackEq(run('list_drafts', 'P2').drafts?.[0].conflict, undefined);
             ackEq(run('list_drafts', 'P1').drafts?.[0].conflict, 'changed');
             ackAssert(run('restore_draft', 'P1').error, 'the agent cannot erase a conflicting proposal');
             ackAssert(run('list_drafts', 'P3268872561').drafts?.length, 'IDs beyond signed 32 bits');
@@ -39000,6 +39016,29 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         } finally { getCurrentGitHubLogin = oldLogin; }
     });
 
+    ackTest('Matching notes and drafts require the same commit and path, links keep distinct lines', async () => {
+        const review = voiceFixture();
+        const notebook: VoiceNotebook = { ...voiceNotebook(review), work: { revision: '', next: 1, notes: [] } };
+        const deck = testDouble<VoiceDeck>({ review, notebook, current: () => true, position: {}, status() {} });
+        const message = { text: 'Same text', target: '2.1', line: 'L41' };
+        const get = GM_getValue, put = GM_setValue;
+        const settings: Record<string, unknown> = {};
+        GM_getValue = fixtureSettings(settings);
+        GM_setValue = (key, value) => { settings[key] = value; };
+        try {
+            const run = (action: string, line = 'L41') => voiceNoteAction(deck, { ...message, action, line });
+            ackEq(run('todo').note?.id, 'W1');
+            ackEq(run('draft').id, 'D2');
+            ackEq(run('todo', 'R42').note?.id, 'W3');
+            const text = await voiceMarkdown(review, notebook, 'tasks');
+            ackDeepEq([...text.matchAll(/#diff-[a-f0-9]{64}([LR]\d+)/g)].map(match => match[1]), ['L41', 'R42']);
+            notebook.work.notes[0].sha = review.base;
+            notebook.work.drafts![0].path = 'old-test.cc';
+            ackEq(run('todo').note?.id, 'W4');
+            ackEq(run('draft').id, 'D5');
+        } finally { GM_getValue = get; GM_setValue = put; }
+    });
+
     ackTest('Voice transcript preserves pauses, repeated words, interruptions and full generated text', async () => {
         const review = voiceFixture();
         const book = voiceNotebook(review);
@@ -39027,6 +39066,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             setMarkup(root, '<div id="ack-voice-review" class="ack-voice-ui"><div class="work-edit" hidden><textarea>Note</textarea></div></div>' +
                 '<div data-testid="markdown-editor"><button role="tab" aria-selected="true">Preview</button><textarea hidden>My reply</textarea></div>');
             ackAssert(voiceHasOpenDraft(root));
+            const preview = root.querySelector<HTMLTextAreaElement>('[data-testid="markdown-editor"] textarea')!;
+            preview.value = '';
+            ackAssert(voiceHasOpenDraft(root), 'Preview also protects a cleared edit');
             root.lastElementChild!.remove();
             ackAssert(!voiceHasOpenDraft(root));
             root.querySelector<HTMLElement>('.work-edit')!.hidden = false;
