@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.493
+// @version      1.494
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -3542,7 +3542,11 @@
         if (anonymous)
             return 'explicit-anonymous';
         const authorization = String(Object.entries(headers).find(([name]) => name.toLowerCase() === 'authorization')?.[1] || '');
-        return authorization ? `auth:${hashPrompt(authorization)}` : 'anonymous';
+        // With cookies enabled, GitHub can include the viewer's pending review
+        // even if the request has no Authorization header.
+        const access = authorization ? `auth:${hashPrompt(authorization)}` : 'anonymous';
+        const viewer = getCurrentGitHubLogin().toLowerCase();
+        return viewer ? `${access}:viewer:${hashPrompt(viewer)}` : access;
     }
     function githubHttpCacheKey(url, headers = {}, anonymous = false) {
         const vary = Object.entries(headers)
@@ -3768,17 +3772,17 @@
         }
         catch (_) { }
         const currentRepoRequest = !!repoKey && repoKey.toLowerCase() === currentRepo.toLowerCase();
+        const scope = githubHttpCacheScope(baseHeaders, anonymous);
+        const readerChanged = () => scope !== githubHttpCacheScope(baseHeaders, anonymous);
         if (!anonymous && !skipRepoAccessProbe && currentRepoRequest && githubPatRepoAccessState(repoKey) === 'denied') {
             return Promise.reject(githubRepoAccessError(repoKey, url));
         }
         if (!anonymous && !skipRepoAccessProbe && baseHeaders.Authorization && currentRepoRequest && apiPath !== repoRootPath) {
-            return ensureGithubPatRepoAccess(repoKey).then(() => gmFetch(url, {
-                anonymous,
-                requireAuth,
-                headers: extraHeaders,
-                freshForMs,
-                skipRepoAccessProbe: true,
-            }));
+            return ensureGithubPatRepoAccess(repoKey).then(() => {
+                if (readerChanged())
+                    throw githubHttpInvalidatedError(url);
+                return gmFetch(url, { anonymous, requireAuth, headers: extraHeaders, freshForMs, skipRepoAccessProbe: true });
+            });
         }
         const generation = githubHttpCacheGeneration(url);
         const requestKey = `${githubHttpCacheKey(url, baseHeaders, anonymous)}:${resetGeneration}:${generation}:${requireAuth}`;
@@ -3806,7 +3810,7 @@
                 headers,
                 ...(anonymous ? { anonymous: true } : {}),
                 onload: (r) => {
-                    if (resetGeneration !== _githubJsonResetGeneration ||
+                    if (resetGeneration !== _githubJsonResetGeneration || readerChanged() ||
                         generation !== githubHttpCacheGeneration(url))
                         return reject(githubHttpInvalidatedError(url));
                     if (r.status === 304 && cached) {
@@ -3859,7 +3863,7 @@
                             url,
                             headers: fallbackHeaders,
                             onload: (r2) => {
-                                if (resetGeneration !== _githubJsonResetGeneration ||
+                                if (resetGeneration !== _githubJsonResetGeneration || readerChanged() ||
                                     generation !== githubHttpCacheGeneration(url))
                                     return reject(githubHttpInvalidatedError(url));
                                 if (r2.status === 304 && fallbackCached) {
@@ -3912,7 +3916,7 @@
             const { hostname, pathname } = new URL(url);
             return (hostname === 'github.com' && /^\/[^/]+\/[^/]+\/commit\/[0-9a-f]{40}\.patch$/i.test(pathname)) ||
                 (hostname === 'github.com' &&
-                    /^\/[^/]+\/[^/]+\/compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}\.(?:diff|patch)$/i.test(pathname)) ||
+                    /^\/[^/]+\/[^/]+\/compare\/[0-9a-f]{40}\.{2,3}[0-9a-f]{40}\.(?:diff|patch)$/i.test(pathname)) ||
                 (hostname === 'raw.githubusercontent.com' && /^\/[^/]+\/[^/]+\/[0-9a-f]{40}\//i.test(pathname));
         }
         catch (_) {
@@ -3970,7 +3974,7 @@
                 // Public-proof callers use gmFetch(..., { anonymous: true }).
                 anonymous: false,
                 onload: (response) => {
-                    if (_githubTextResetGeneration !== resetGeneration ||
+                    if (_githubTextResetGeneration !== resetGeneration || baseKey !== githubHttpCacheKey(url, baseHeaders) ||
                         githubHttpCacheGeneration(url) !== generation ||
                         (_githubTextForceGenerations.get(baseKey) || 0) !== forceGeneration) {
                         reject(githubHttpInvalidatedError(url));
@@ -4004,9 +4008,12 @@
             return request;
         return trackPendingRequest(_githubTextRequests, key, request);
     };
+    function githubPlainTextHeaders() {
+        return { ...ghApiHeaders(), Accept: 'text/plain' };
+    }
     // Like gmFetch, but returns text. Web patches can rely on GitHub cookies, so keep their bodies in this page session.
     let gmFetchText = function gmFetchText(url, { freshForMs } = {}) {
-        const headers = { ...ghApiHeaders(), Accept: 'text/plain' };
+        const headers = githubPlainTextHeaders();
         return gmFetchGithubText(url, headers, {
             persistent: !!headers.Authorization && new URL(url).hostname === 'raw.githubusercontent.com',
             freshForMs,
@@ -4019,15 +4026,16 @@
         const baseKey = githubHttpCacheKey(url, { Accept: accept });
         const request = gmFetchGithubText(url, { Accept: accept }, { force });
         const forceGeneration = _githubTextForceGenerations.get(baseKey) || 0;
+        const stale = () => _githubTextResetGeneration !== resetGeneration ||
+            githubHttpCacheGeneration(url) !== generation || baseKey !== githubHttpCacheKey(url, { Accept: accept }) ||
+            (_githubTextForceGenerations.get(baseKey) || 0) !== forceGeneration;
         try {
             return await request;
         }
         catch (gmError) {
             if (!pageSessionFallback || new URL(url, location.href).origin !== location.origin)
                 throw gmError;
-            if (_githubTextResetGeneration !== resetGeneration ||
-                githubHttpCacheGeneration(url) !== generation ||
-                (_githubTextForceGenerations.get(baseKey) || 0) !== forceGeneration)
+            if (stale())
                 throw githubHttpInvalidatedError(url);
             const pageFetch = pageWindow.fetch;
             const response = await pageFetchWithRetry(pageFetch, url, {
@@ -4039,9 +4047,7 @@
             if (!response.ok)
                 throw new Error(`GitHub page HTTP ${response.status} for ${url}: ${errorMessage(gmError)}`);
             const html = await response.text();
-            if (_githubTextResetGeneration !== resetGeneration ||
-                githubHttpCacheGeneration(url) !== generation ||
-                (_githubTextForceGenerations.get(baseKey) || 0) !== forceGeneration)
+            if (stale())
                 throw githubHttpInvalidatedError(url);
             return html;
         }
@@ -10452,7 +10458,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         const head = String(headSha || '').toLowerCase();
         return pr?.owner && pr?.repo && hasConcretePullRequest(pr) &&
             /^[0-9a-f]{40}$/.test(base) && /^[0-9a-f]{40}$/.test(head)
-            ? `${pullRequestKey(pr)}:${base}...${head}`
+            ? `${pullRequestKey(pr)}:${base}...${head}:${githubHttpCacheScope(ghApiHeaders())}`
             : '';
     }
     function rememberExactPRPatch(pr, baseSha, headSha, request) {
@@ -10819,14 +10825,16 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         // Branch refs can change or lose a file, so only resolved commit URLs keep an unvalidated result
         if (!githubTextUrlIsImmutable(url))
             return gmFetchText(url).catch(() => '');
-        const cached = _rawFileCache.get(url);
+        const key = githubHttpCacheKey(url, githubPlainTextHeaders());
+        const cached = _rawFileCache.get(key);
         if (cached)
             return cached;
         const request = gmFetchText(url).catch(() => {
-            _rawFileCache.delete(url);
+            if (_rawFileCache.get(key) === request)
+                _rawFileCache.delete(key);
             return '';
         });
-        _rawFileCache.set(url, request);
+        _rawFileCache.set(key, request);
         if (_rawFileCache.size > RAW_FILE_CACHE_MAX)
             _rawFileCache.delete(_rawFileCache.keys().next().value);
         return request;
@@ -10912,7 +10920,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     const _fullCommitPatchCache = new Map(); // key -> Promise<string>
     const COMMIT_PATCH_CACHE_MAX = 12;
     function commitPatchCacheKey(pr, sha) {
-        return `${pr?.owner || ''}/${pr?.repo || ''}@${sha || ''}`;
+        return `${pr?.owner || ''}/${pr?.repo || ''}@${sha || ''}:${githubHttpCacheScope(ghApiHeaders())}`;
     }
     function clearCommitPatchCache() {
         _fullCommitPatchCache.clear();
@@ -10993,7 +11001,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         }
         const description = String(prInfo?.body || '');
         const descriptionHash = hashPrompt(description);
-        const key = `${pullRequestKey(pr)}:${fullSha.toLowerCase()}:${descriptionHash}`;
+        const key = `${pullRequestKey(pr)}:${commitPatchCacheKey(pr, fullSha.toLowerCase())}:${descriptionHash}`;
         return cachedPromise(jevCommitContextCache, key, JEV_COMMIT_CONTEXT_CACHE_MAX, async () => {
             const patch = await fetchFullCommitPatch(pr, fullSha).catch(() => '');
             if (!patch)
@@ -22428,7 +22436,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             !/\bviewerLatestReview\b/.test(query);
         const prKey = githubGraphQLPRKey(variables);
         const generation = _githubHttpPrGenerations.get(prKey) || 0;
-        const cacheKey = cacheable ? hashPrompt(`${auth}\0${query}\0${JSON.stringify(variables || {})}`) : '';
+        const scope = githubHttpCacheScope(headers);
+        const cacheKey = cacheable ? hashPrompt(`${scope}\0${query}\0${JSON.stringify(variables || {})}`) : '';
         const cached = cacheKey && _githubGraphQLResults.get(cacheKey);
         if (cached && Date.now() - cached.ts < GITHUB_GRAPHQL_FRESH_MS)
             return cached.data;
@@ -22445,7 +22454,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 headers,
                 data: JSON.stringify({ query, variables }),
                 onload(resp) {
-                    if (resetGeneration !== _githubGraphQLResetGeneration ||
+                    if (resetGeneration !== _githubGraphQLResetGeneration || scope !== githubHttpCacheScope(headers) ||
                         generation !== (_githubHttpPrGenerations.get(prKey) || 0)) {
                         reject(githubHttpInvalidatedError(url));
                         return;
@@ -36054,18 +36063,18 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 return prepared.message;
             const pr = parsePR();
             if (pr) {
-                const scope = `${pr.owner}/${pr.repo}/${pr.pr}:`;
+                const scope = commitListCachePrefix(pr);
                 for (const [key, entries] of commitListCache) {
                     if (!key.startsWith(scope))
                         continue;
-                    const message = entries.find(c => c.sha === sha)?.commit?.message;
+                    const message = commitMessageText(entries.find(c => c.sha === sha));
                     if (message)
                         return message;
                 }
             }
             const data = rows.find(c => (c.oid || c.sha) === sha);
             if (data?.commit?.message)
-                return data.commit.message;
+                return commitMessageText(data);
             if (!body && data?.bodyMessageHtml)
                 body = readableGitHubText(htmlFragment(data.bodyMessageHtml));
         }
@@ -37982,7 +37991,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     // The async callback checks gen !== commitNavGeneration to discard stale calls.
     let commitNavGeneration = 0;
     let commitNavTimer = null;
-    const commitListCache = new Map(); // "owner/repo/pr:base:head" -> full-message API entries
+    const commitListCache = new Map();
+    function commitListCachePrefix(pr) {
+        return `${pr.owner}/${pr.repo}/${pr.pr}:${githubHttpCacheScope(ghApiHeaders())}:`;
+    }
     function runFloatingCommitNavBuild() {
         _addFloatingCommitNavInner().catch((e) => {
             if (!_ackTesting)
@@ -38028,7 +38040,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const baseSha = _prContextKey.startsWith(contextKey) && _prContextCache?.baseSha ||
             embeddedPullRequestFor(data, pr)?.baseSha || '';
         const cacheKey = head && isFullSha(baseSha)
-            ? `${owner}/${repo}/${prNum}:${baseSha.toLowerCase()}:${head.toLowerCase()}` : '';
+            ? `${commitListCachePrefix(pr)}${baseSha.toLowerCase()}:${head.toLowerCase()}` : '';
         if (cacheKey && commitListCache.has(cacheKey))
             return commitListCache.get(cacheKey);
         if (opts.navigationOnly) {
@@ -40908,6 +40920,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             { oid: sha, bodyMessageHtml: 'Guard <code>x</code> &amp; y.<br>Keep the last item.' }];
         ackEq(readCommitMessage(sha, 'Count', '', rows), 'Count\n\nGuard x & y.\nKeep the last item.');
         ackEq(readCommitMessage(sha.slice(0, 7), 'Count', '', rows), 'Count');
+        const fromApi = { oid: sha, commit: { message: 'Count\n\nGuard x.\n' } };
+        ackEq(readCommitMessage(sha, 'Count', '', [fromApi]), commitMessageText(fromApi), 'a trailing Git newline cannot invalidate preloaded speech');
         const root = document.createElement('div');
         setMarkup(root, `<div data-testid="timeline-commit-row"><a aria-label="Commit: Test" href="/org/demo/pull/42/changes/${sha}">Test</a>
             <div class="commit-desc"><pre>Keep this body.</pre></div></div>`);
@@ -56270,6 +56284,72 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         finally {
             GM_xmlhttpRequest = originalRequest;
             invalidateGithubHttpCacheForPR('ack-cache-test/demo#91');
+        }
+    });
+    ackTest('GitHub session reads and exact revision caches follow the current viewer', async () => {
+        const original = GM_xmlhttpRequest, login = getCurrentGitHubLogin;
+        const pr = { owner: 'ack-session', repo: 'demo', pr: '93' };
+        const base = 'a'.repeat(40), head = 'b'.repeat(40);
+        const url = `https://github.com/ack-session/demo/compare/${base}..${head}.diff`;
+        const raw = `https://raw.githubusercontent.com/ack-session/demo/${head}/file.cc`;
+        const api = 'https://api.github.com/repos/ack-session/demo/pulls/93';
+        let viewer = 'first', calls = 0;
+        try {
+            getCurrentGitHubLogin = () => viewer;
+            GM_xmlhttpRequest = req => {
+                calls++;
+                req.onload?.({ status: 200, responseText: req.url === api ? JSON.stringify({ viewer }) : viewer,
+                    responseHeaders: 'etag: "session-fixture"' });
+            };
+            const keys = () => [prPatchCacheKey(pr, base, head), commitPatchCacheKey(pr, head), commitListCachePrefix(pr),
+                githubHttpCacheKey(url, { Authorization: 'Bearer fixture' })];
+            const first = keys(), proof = githubHttpCacheKey(api, {}, true);
+            const read = () => Promise.all([gmFetchText(url), fetchRawFile(raw), gmFetch(api, { freshForMs: 60000 })]);
+            for (const user of ['first', 'first', 'second']) {
+                viewer = user;
+                ackDeepEq(await read(), [user, user, { viewer: user }]);
+            }
+            ackEq(calls, 6, 'two-dot full-SHA diffs, raw files and fresh metadata load once per viewer');
+            keys().forEach((key, i) => ackNeq(first[i], key, 'viewer separates the derived result'));
+            ackEq(githubHttpCacheKey(api, {}, true), proof, 'explicitly anonymous evidence remains account independent');
+            ackAssert(githubTextUrlIsImmutable(url.replace('..', '...')), 'three-dot comparisons are also immutable');
+            ackAssert(!githubTextUrlIsImmutable(url.replace(base, 'main')), 'branch comparisons remain mutable');
+            ackNeq(githubHttpCacheKey(url), githubHttpCacheKey(url.replace('..', '...')), 'two and three dots are different operations');
+        }
+        finally {
+            getCurrentGitHubLogin = login;
+            GM_xmlhttpRequest = original;
+            _rawFileCache.clear();
+            _githubTextResponses.clear();
+            invalidateGithubHttpCacheForPR(pullRequestKey(pr));
+        }
+    });
+    ackTest('GitHub responses cannot populate another account after an in-flight viewer change', async () => {
+        const original = GM_xmlhttpRequest, login = getCurrentGitHubLogin;
+        const api = 'https://api.github.com/repos/ack-session/demo/pulls/94';
+        const page = 'https://github.com/ack-session/demo/pull/94';
+        const requests = [];
+        let viewer = 'original';
+        try {
+            getCurrentGitHubLogin = () => viewer;
+            GM_xmlhttpRequest = req => { requests.push(req); };
+            const pending = Promise.allSettled([gmFetch(api), gmFetchPageText(page, { pageSessionFallback: true })]);
+            viewer = 'changed';
+            for (const request of requests)
+                request.onload?.({
+                    status: 200, responseText: '{}', responseHeaders: 'etag: "old-account"',
+                });
+            const results = await pending;
+            ackEq(requests.length, 2, 'a stale HTML result never triggers another fetch using the page session');
+            for (const result of results)
+                ackAssert(result.status === 'rejected' &&
+                    /GitHub data changed/.test(errorMessage(result.reason)), 'rejects stale session data');
+            ackEq(readGithubHttpCache(api, ghApiHeaders()), null, 'no cross-user cache entry');
+        }
+        finally {
+            GM_xmlhttpRequest = original;
+            getCurrentGitHubLogin = login;
+            invalidateGithubHttpCacheForPR('ack-session/demo#94');
         }
     });
     ackTest('anonymous gmFetch strips credentials and separates cache scope', async () => {
