@@ -1,4 +1,5 @@
 type Provider = 'claude' | 'openai' | 'gemini';
+type ImageProvider = 'openai' | 'gemini';
 type ModelPrices = { input: number; output: number; imageOutput?: number };
 interface ProviderMeta {
     label: string;

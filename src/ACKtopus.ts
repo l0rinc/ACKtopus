@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.494
+// @version      1.495
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -8355,38 +8355,18 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return `llm_infographic_${pr.owner}_${pr.repo}_${pr.pr}_`;
     }
 
-    function prInfographicCacheKey(pr: PullRequest, headSha: string, scope = 'pr', prompt = '', imageProvider = 'openai') {
+    function prInfographicCacheKey(pr: PullRequest, headSha: string, scope: string, prompt: string, provider: ImageProvider) {
+        if (!prompt) return '';
         const version = `v${PR_INFOGRAPHIC_PROMPT_VERSION}`;
-        const sha = /^[0-9a-f]{7,40}$/i.test(String(headSha || '')) ? String(headSha).toLowerCase() : 'unknown';
+        const sha = /^[0-9a-f]{7,40}$/i.test(headSha) ? headSha.toLowerCase() : 'unknown';
         const scopeKey = scope === 'commit' ? 'commit' : 'pr';
-        const exactPrompt = String(prompt || '');
-        if (!exactPrompt) return '';
-        const provider = imageProvider === 'gemini' ? 'gemini' : 'openai';
-        const llmCfg = getLLMConfig();
-        const request =
-            provider === 'gemini'
-                ? JSON.stringify({
-                      provider: 'gemini',
-                      endpoint: providerRequestUrl(PROVIDER_API.gemini, GEMINI_IMAGE_MODEL),
-                      credentialScope: hashPrompt(String(llmCfg.gemini?.key || '')),
-                      model: GEMINI_IMAGE_MODEL,
-                      prompt: exactPrompt,
-                      aspectRatio: GEMINI_IMAGE_ASPECT_RATIO,
-                      imageSize: GEMINI_IMAGE_SIZE,
-                      outputFormat: GEMINI_IMAGE_FORMAT,
-                  })
-                : JSON.stringify({
-                      endpoint: 'https://api.openai.com/v1/images/generations',
-                      credentialScope: hashPrompt(String(llmCfg.openai?.key || '')),
-                      model: OPENAI_IMAGE_MODEL,
-                      prompt: exactPrompt,
-                      n: 1,
-                      size: OPENAI_IMAGE_SIZE,
-                      quality: OPENAI_IMAGE_QUALITY,
-                      outputFormat: OPENAI_IMAGE_FORMAT,
-                      background: OPENAI_IMAGE_BACKGROUND,
-                      moderation: OPENAI_IMAGE_MODERATION,
-                  });
+        const request = JSON.stringify({
+            ...llmCacheScope(provider),
+            pr: pullRequestKey(pr),
+            provider,
+            ...imageRequest(provider, prompt),
+            fallbackFormat: provider === 'gemini' ? GEMINI_IMAGE_FORMAT : OPENAI_IMAGE_FORMAT,
+        });
         return `${prInfographicCachePrefix(pr)}${scopeKey}_${version}_${sha}_${hashPrompt(request)}`;
     }
 
@@ -8412,28 +8392,36 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return 1;
     }
 
-    function normalizeInfographicCacheValue(value: GeneratedImage | string | null) {
-        if (!value) return null;
-        if (typeof value === 'string') return { b64: value, mimeType: `image/${OPENAI_IMAGE_FORMAT}` };
-        if (value.b64) return value;
-        return null;
-    }
+    const pendingInfographics = new Map<string, Promise<GeneratedImage>>();
 
-    function getInfographicCache(pr: PullRequest, headSha: string, scope = 'pr', prompt = '', imageProvider = 'openai') {
-        if (!getLLMConfig().cacheEnabled) return null;
-        const key = prInfographicCacheKey(pr, headSha, scope, prompt, imageProvider);
-        if (!key) return null;
-        const cached = normalizeInfographicCacheValue(GM_getValue(key, null));
-        if (cached) recordCacheTimestamp(key);
-        return cached;
-    }
-
-    function setInfographicCache(pr: PullRequest, headSha: string, value: GeneratedImage, scope = 'pr', prompt = '', imageProvider = 'openai') {
-        if (!getLLMConfig().cacheEnabled) return;
-        const key = prInfographicCacheKey(pr, headSha, scope, prompt, imageProvider);
-        if (!key) return;
+    function setInfographicCache(key: string, value: GeneratedImage) {
         GM_setValue(key, value);
         recordCacheTimestamp(key);
+    }
+
+    async function infographicForPrompt(pr: PullRequest, target: {cacheSha: string; scope: string}, prompt: string, provider: ImageProvider) {
+        const epoch = _llmCacheEpoch;
+        const key = GM_getValue('llm_cache_enabled', true)
+            ? prInfographicCacheKey(pr, target.cacheSha, target.scope, prompt, provider) : '';
+        const generate = () => provider === 'gemini' ? callGeminiImage(prompt) : callOpenAIImage(prompt);
+        if (!key) return { image: await generate(), cached: false };
+        const stored = GM_getValue<GeneratedImage | null>(key, null);
+        if (stored?.b64) {
+            recordCacheTimestamp(key);
+            return { image: stored, cached: true };
+        }
+
+        const requestKey = `${epoch}:${key}`;
+        const pending = pendingInfographics.get(requestKey);
+        if (pending) return { image: await pending, cached: false };
+        const request = generate().then((image) => {
+            if (epoch === _llmCacheEpoch && GM_getValue('llm_cache_enabled', true) &&
+                key === prInfographicCacheKey(pr, target.cacheSha, target.scope, prompt, provider)) {
+                setInfographicCache(key, image);
+            }
+            return image;
+        });
+        return { image: await trackPendingRequest(pendingInfographics, requestKey, request), cached: false };
     }
 
     function recordCacheTimestamp(key: string) {
@@ -8592,6 +8580,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         modelChecks.clear();
         _llmCacheEpoch++;
         _llmRequests.clear();
+        pendingInfographics.clear();
         Object.keys(_orgMemberCache).forEach((k) => delete _orgMemberCache[k]);
         _reviewCommitMap = null;
         _reviewCommitMapRequest = null;
@@ -10317,6 +10306,36 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         };
     }
 
+    // Cache the exact wire request with the credential replaced by its account scope.
+    function imageRequest(provider: ImageProvider, prompt: string, key = '') {
+        const headers = PROVIDER_API[provider].headers(key);
+        if (provider === 'gemini') return {
+            url: providerRequestUrl(PROVIDER_API.gemini, GEMINI_IMAGE_MODEL),
+            headers,
+            data: JSON.stringify({
+                contents: [{ role: 'user', parts: [{ text: prompt }] }],
+                generationConfig: {
+                    responseModalities: ['IMAGE'],
+                    imageConfig: { aspectRatio: GEMINI_IMAGE_ASPECT_RATIO, imageSize: GEMINI_IMAGE_SIZE },
+                },
+            }),
+        };
+        return {
+            url: 'https://api.openai.com/v1/images/generations',
+            headers,
+            data: JSON.stringify({
+                model: OPENAI_IMAGE_MODEL,
+                prompt,
+                n: 1,
+                size: OPENAI_IMAGE_SIZE,
+                quality: OPENAI_IMAGE_QUALITY,
+                output_format: OPENAI_IMAGE_FORMAT,
+                background: OPENAI_IMAGE_BACKGROUND,
+                moderation: OPENAI_IMAGE_MODERATION,
+            }),
+        };
+    }
+
     function requestOpenAIImage(prompt: string, key: string) {
         const timeoutMs = getHighContextTimeoutMs('openai');
         if (!_ackTesting) {
@@ -10340,19 +10359,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return new Promise<GeneratedImage>((resolve, reject) => {
             GM_xmlhttpRequest({
                 method: 'POST',
-                url: 'https://api.openai.com/v1/images/generations',
-                headers: PROVIDER_API.openai.headers(key),
+                ...imageRequest('openai', prompt, key),
                 timeout: timeoutMs,
-                data: JSON.stringify({
-                    model: OPENAI_IMAGE_MODEL,
-                    prompt,
-                    n: 1,
-                    size: OPENAI_IMAGE_SIZE,
-                    quality: OPENAI_IMAGE_QUALITY,
-                    output_format: OPENAI_IMAGE_FORMAT,
-                    background: OPENAI_IMAGE_BACKGROUND,
-                    moderation: OPENAI_IMAGE_MODERATION,
-                }),
                 onload: (r) => {
                     if (r.status >= 200 && r.status < 300) {
                         let data;
@@ -10450,7 +10458,6 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
 
     function requestGeminiImage(prompt: string, key: string) {
         const timeoutMs = getHighContextTimeoutMs('gemini');
-        const url = providerRequestUrl(PROVIDER_API.gemini, GEMINI_IMAGE_MODEL);
         if (!_ackTesting) {
             console.groupCollapsed(`ACKtopus: image request -> Gemini (${GEMINI_IMAGE_MODEL})`);
             console.log('prompt:', prompt);
@@ -10461,19 +10468,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return new Promise<GeneratedImage>((resolve, reject) => {
             GM_xmlhttpRequest({
                 method: 'POST',
-                url,
-                headers: PROVIDER_API.gemini.headers(key),
+                ...imageRequest('gemini', prompt, key),
                 timeout: timeoutMs,
-                data: JSON.stringify({
-                    contents: [{ role: 'user', parts: [{ text: prompt }] }],
-                    generationConfig: {
-                        responseModalities: ['IMAGE'],
-                        imageConfig: {
-                            aspectRatio: GEMINI_IMAGE_ASPECT_RATIO,
-                            imageSize: GEMINI_IMAGE_SIZE,
-                        },
-                    },
-                }),
                 onload: (r) => {
                     if (r.status >= 200 && r.status < 300) {
                         let data;
@@ -10529,7 +10525,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return requestGeminiImage(prompt, cfg.key);
     }
 
-    function resolveInfographicProviders(active = getActiveProvider(), { promptOnly = false } = {}): {promptProvider: Provider | ''; imageProvider: 'gemini' | 'openai' | ''} {
+    function resolveInfographicProviders(active = getActiveProvider(), { promptOnly = false } = {}): {promptProvider: Provider | ''; imageProvider: ImageProvider | ''} {
         const promptProvider = isProviderAvailable(active)
             ? active
             : (['openai', 'gemini', 'claude'] as const).find((name) => isProviderAvailable(name)) || '';
@@ -19936,13 +19932,15 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const stopSpin = startBrailleAnimation(renderHeaderFrame);
         let activeBlobUrl = '';
         let closed = false;
-        closeBtn.addEventListener('click', () => {
+        function close() {
+            if (closed) return;
             closed = true;
             stopSpin();
             if (activeBlobUrl) URL.revokeObjectURL(activeBlobUrl);
             card.remove();
             if (panel?.isConnected && panel.children.length === 0) panel.remove();
-        });
+        }
+        closeBtn.addEventListener('click', close);
         const setStatus = (text: string) => {
             if (closed) return;
             body.textContent = text;
@@ -19967,6 +19965,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             return btn;
         };
         return {
+            close,
             setStatus,
             resolve: (result: GeneratedImage, { cached = false } = {}) => {
                 if (closed) return;
@@ -20032,10 +20031,10 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 renderProviderError(body, err);
                 if (prompt) addPromptDetails(body, `Manual ${model || OPENAI_IMAGE_MODEL} prompt`, prompt, { open: !!(err as ImageRequestError)?.openaiVerifyUrl });
             },
-            resolvePrompt: async (prompt: string, { cached = false, noteText = '', model = '' } = {}) => {
+            resolvePrompt: async (prompt: string, { noteText = '', model = '' } = {}) => {
                 if (closed) return;
                 stopSpin();
-                setMarkup(header, `${label} prompt${cached ? ' (cached)' : ''}`);
+                setMarkup(header, `${label} prompt`);
                 body.replaceChildren();
                 const note = document.createElement('div');
                 note.textContent = noteText || 'Copied the image-generation prompt to clipboard.';
@@ -20188,43 +20187,42 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             initialTarget.label,
             PROVIDER_META[displayProvider]?.color || PROVIDER_META.openai.color,
         );
+        const context = () => JSON.stringify([
+            location.pathname, _llmCacheEpoch, llmCacheScope(promptProvider),
+            imageProvider && imageProvider !== promptProvider ? llmCacheScope(imageProvider) : null,
+        ]);
+        const initialContext = context();
+        function current() {
+            if (panel.isConnected && initialContext === context()) return true;
+            card.close();
+            return false;
+        }
         let prompt = '';
 
         try {
             card.setStatus('Reading PR metadata...');
             const ctx = await fetchPRContext(pr);
+            if (!current()) return;
             const target = buildInfographicTarget(pr, ctx, location.pathname, displayProvider);
             card.setStatus(`Gathering ${target.sourceLabel} context...`);
             const fullContext = await gatherInfographicContext(target, (msg) => card.setStatus(msg));
+            if (!current()) return;
             card.setStatus(`Designing visual brief with ${PROVIDER_META[promptProvider]?.label || promptProvider}...`);
             prompt = await buildInfographicImagePrompt(fullContext, target.prUrl, target, promptProvider);
-            const cacheProvider = imageProvider || 'openai';
-            const cached = imageProvider ? getInfographicCache(pr, target.cacheSha, target.scope, prompt, cacheProvider) : null;
-            if (cached && !promptOnly) {
-                card.resolve(cached, { cached: true });
-                return;
-            }
+            if (!current()) return;
             if (promptOnly || !imageProvider) {
                 const noteText =
                     !promptOnly && !imageProvider
                         ? 'Copied the image-generation prompt to clipboard. Claude has no native image API, so add an OpenAI or Gemini API key in Settings to render images directly.'
                         : '';
-                await card.resolvePrompt(prompt, { cached: !!cached, noteText, model: imageModel });
+                await card.resolvePrompt(prompt, { noteText, model: imageModel });
                 return;
             }
             card.setStatus(`Generating image with ${imageModel}...`);
-            const result = imageProvider === 'gemini' ? await callGeminiImage(prompt) : await callOpenAIImage(prompt);
-            const enriched = {
-                ...result,
-                prompt,
-                scope: target.scope,
-                headSha: target.cacheSha,
-                sourceUrl: target.sourceUrl,
-            };
-            setInfographicCache(pr, target.cacheSha, enriched, target.scope, prompt, imageProvider);
-            card.resolve(enriched);
+            const { image, cached } = await infographicForPrompt(pr, target, prompt, imageProvider);
+            if (current()) card.resolve({ ...image, prompt, scope: target.scope }, { cached });
         } catch (e) {
-            card.reject(e, { prompt, model: imageModel });
+            if (current()) card.reject(e, { prompt, model: imageModel });
         }
     }
 
@@ -66371,14 +66369,9 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             source.indexOf('function recordCacheTimestamp'),
         );
         ackAssert(cache.includes('headSha'), 'cache key includes PR head sha');
-        ackAssert(cache.includes('scope = ' + "'pr'"), 'cache helpers default to PR scope');
         ackAssert(cache.includes("scope === 'commit' ? 'commit' : 'pr'"), 'cache key separates commit scope');
         ackAssert(cache.includes('PR_INFOGRAPHIC_PROMPT_VERSION'), 'cache key includes prompt version');
-        ackAssert(cache.includes('OPENAI_IMAGE_MODEL'), 'cache key includes image model');
-        ackAssert(cache.includes('prompt: exactPrompt'), 'cache key hashes the exact generated image prompt');
-        ackAssert(cache.includes('credentialScope'), 'cache key scopes results to the configured account');
-        ackAssert(cache.includes('OPENAI_IMAGE_BACKGROUND'), 'cache key includes image background');
-        ackAssert(cache.includes('OPENAI_IMAGE_MODERATION'), 'cache key includes image moderation');
+        ackAssert(cache.includes('imageRequest(provider, prompt)'), 'cache identity uses the network payload');
         const targetHelper = source.slice(
             source.indexOf('function buildInfographicTarget'),
             source.indexOf('async function buildInfographicImagePrompt'),
@@ -66403,14 +66396,12 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         );
         ackAssert(runner.includes('buildInfographicImagePrompt'), 'uses text model to create image prompt');
         ackAssert(runner.includes('buildInfographicTarget(pr, ctx, location.pathname, displayProvider)'), 'builds PR/commit infographic target');
-        ackAssert(runner.includes('getInfographicCache(pr, target.cacheSha, target.scope, prompt, cacheProvider)'), 'reads provider-scoped exact-prompt cache');
+        ackAssert(runner.includes('infographicForPrompt(pr, target, prompt, imageProvider)'), 'shares the exact image request');
         ackAssert(runner.includes('gatherInfographicContext(target'), 'gathers PR or commit context');
         ackAssert(runner.includes('buildInfographicImagePrompt(fullContext, target.prUrl, target, promptProvider)'), 'passes PR URL, target, and prompt provider to image prompt builder');
         ackAssert(runner.includes("let prompt = ''"), 'keeps image prompt available for error fallback');
-        ackAssert(runner.includes('await card.resolvePrompt(prompt, { cached: !!cached, noteText, model: imageModel })'), 'prompt-only or Claude-only path returns the exact visual prompt');
-        ackAssert(runner.includes('callGeminiImage(prompt)') && runner.includes('callOpenAIImage(prompt)'), 'generates image with Gemini or OpenAI from the visual prompt');
+        ackAssert(runner.includes('await card.resolvePrompt(prompt, { noteText, model: imageModel })'), 'prompt-only or Claude-only path returns the exact visual prompt');
         ackAssert(runner.includes('card.reject(e, { prompt, model: imageModel })'), 'returns image prompt on generation errors');
-        ackAssert(runner.includes('setInfographicCache(pr, target.cacheSha, enriched, target.scope, prompt, imageProvider)'), 'stores generated image by exact prompt and provider');
         const card = source.slice(source.indexOf('function addInfographicCard'), source.indexOf('function parseCommitsFromPage'));
         ackAssert(card.includes("closeBtn.title = 'Close infographic'"), 'infographic card has close button');
         ackAssert(card.includes('closed = true'), 'infographic close marks card closed');
@@ -66434,6 +66425,69 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             configHelper.includes('setActiveProvider(previous)'),
             'restores active provider after building provider-specific settings',
         );
+    });
+
+    ackTest('infographics share matching requests and ignore late replies after a clear or account switch', async () => {
+        const original = { request: GM_xmlhttpRequest, login: getCurrentGitHubLogin, page: parsePageContext };
+        const pr = { owner: 'audit', repo: 'image', pr: '7' };
+        const target = { scope: 'pr', cacheSha: 'a'.repeat(40) };
+        const requests: RequestOptions[] = [];
+        const get = () => infographicForPrompt(pr, target, 'brief', 'openai');
+        const key = (prompt = 'brief', scope = 'pr', sha = target.cacheSha) => prInfographicCacheKey(pr, sha, scope, prompt, 'openai');
+        const finish = () => requests.at(-1)!.onload!({ status: 200, responseText: '{"data":[{"b64_json":"QUJD"}]}' });
+        try {
+            GM_xmlhttpRequest = (opts) => { requests.push(opts); };
+            GM_setValue('llm_cache_enabled', true);
+            GM_setValue('llm_openai_key', 'mock-image-account');
+            parsePageContext = () => pr;
+            getCurrentGitHubLogin = () => 'alice';
+            const firstKey = key();
+            ackNeq(key('brief '), firstKey, 'exact prompt');
+            ackNeq(key('brief', 'commit'), firstKey, 'target scope');
+            ackNeq(key('brief', 'pr', 'a'.repeat(39) + 'b'), firstKey, 'full revision');
+            const first = get(), second = get();
+            ackEq(requests.length, 1, 'reopening while generating only pays once');
+            ackEq(requests[0].data, imageRequest('openai', 'brief').data);
+            finish();
+            ackEq((await first).image.b64, 'QUJD');
+            ackEq((await second).image.b64, 'QUJD');
+            ackAssert((await get()).cached, 'completed result is reusable');
+            ackEq(requests.length, 1);
+            clearCacheForPR();
+            const inFlight = get();
+            ackEq(requests.length, 2);
+            clearCacheForPR();
+            finish();
+            await inFlight;
+            ackEq(GM_getValue(firstKey, null), null, 'late result cannot undo a clear');
+            const stale = get();
+            getCurrentGitHubLogin = () => 'bob';
+            ackNeq(key(), firstKey, 'viewer');
+            finish();
+            await stale;
+            ackEq(GM_getValue(key(), null), null, 'no result saved under the new account');
+            ackEq(GM_getValue(firstKey, null), null, 'no late write to the previous account');
+            getCurrentGitHubLogin = () => 'alice';
+            GM_setValue('llm_openai_key', 'another-account');
+            ackNeq(key(), firstKey, 'provider credential');
+            const failed = get();
+            requests.at(-1)!.onerror!({ statusText: 'offline' });
+            ackEq((await Promise.allSettled([failed]))[0].status, 'rejected');
+            const retry = get();
+            ackEq(requests.length, 5, 'a failed generation can be retried');
+            finish();
+            await retry;
+            GM_setValue('llm_cache_enabled', false);
+            const uncached = get();
+            ackEq(requests.length, 6, 'cache switch takes effect immediately');
+            finish();
+            await uncached;
+        } finally {
+            GM_xmlhttpRequest = original.request;
+            getCurrentGitHubLogin = original.login;
+            parsePageContext = original.page;
+            pendingInfographics.clear();
+        }
     });
 
     ackTest('requestOpenAIImage rejects timeout events with structured details', async () => {
