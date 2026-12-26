@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.520
+// @version      1.521
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -11410,6 +11410,20 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return [...row.querySelectorAll<HTMLElement>(selector)].filter((cell) => cell.closest('tr') === row);
     }
 
+    // Step over the rows ACKtopus adds between GitHub's own
+    function siblingRow(row: Element | null | undefined, side: 'nextElementSibling' | 'previousElementSibling' = 'nextElementSibling') {
+        let next = row?.[side];
+        while (next?.matches('[data-ack-decoration]')) next = next[side];
+        return next || null;
+    }
+
+    function nearbyRows(row: Element | null | undefined, before: number, count: number) {
+        for (let prev; before > 0 && (prev = siblingRow(row, 'previousElementSibling')); before--) row = prev;
+        const rows: Element[] = [];
+        for (; row && rows.length < count; row = siblingRow(row)) rows.push(row);
+        return rows;
+    }
+
     function readCleanCodeCellText(cell: Element, preserveWhitespace = false) {
         if (!cell) return '';
         const directCode = cell.matches?.('code.diff-text, .blob-code-inner')
@@ -14871,9 +14885,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     function voiceCodeLines(meta: NonNullable<ReturnType<typeof getDiffSelectionLineMeta>>) {
         const lines = [];
-        let row: Element | null = meta.row;
-        for (let n = 0; n < 5 && row?.previousElementSibling; n++) row = row.previousElementSibling;
-        for (let n = 0; n < 11 && row; n++, row = row.nextElementSibling) {
+        for (const row of nearbyRows(meta.row, 5, 11)) {
             if (row.hasAttribute('hidden') || row.getAttribute('aria-hidden') === 'true') continue;
             for (const cell of ownDiffCells(row, DIFF_CODE_CELL_SELECTOR)) {
                 const info = getDiffSelectionLineMeta(cell);
@@ -16772,8 +16784,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         const row = meta?.row;
         if (!meta || !row || meta.side + meta.lineNum !== draft.line) return null;
         const roots: Element[] = [meta.codeCell.closest('td') || meta.codeCell];
-        let sibling = row.nextElementSibling;
-        if (sibling?.matches('.ack-voice-row')) sibling = sibling.nextElementSibling;
+        const sibling = siblingRow(row);
         if (sibling?.matches('tr') && !sibling.querySelector('[data-line-number], [data-line-anchor]')) roots.push(sibling);
         const fields = roots.flatMap(root => [...root.querySelectorAll<HTMLTextAreaElement>('textarea')]).filter(ta => {
             if (ta.disabled || ta.readOnly || !isVisible(ta) || ta.closest('.ack-voice-ui, .is-comment-editing, form.js-comment-update, [data-testid="edit-comment-form"]')) return false;
@@ -27068,6 +27079,17 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         }
     }
 
+    // Each group is a paid check, so a walkthrough tip must not split it
+    function jevChangedGroups<T extends { row: Element }>(changed: T[]) {
+        const groups: T[][] = [];
+        for (const line of changed) {
+            const last = groups.at(-1);
+            if (last && siblingRow(last.at(-1)!.row) === line.row) last.push(line);
+            else groups.push([line]);
+        }
+        return groups;
+    }
+
     function jevChangedRow(row: HTMLTableRowElement | null) {
         if (!row) return null;
         const cells = ownDiffCells(row, `td.blob-code-inner, ${DIFF_CODE_CELL_SELECTOR}`);
@@ -27268,9 +27290,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const text = String(line.cell?.textContent || '').replace(/\r\n/g, '\n');
         if (!meta || !text.trim()) return null;
         const nearby = [];
-        let row: Element | null = meta.row;
-        for (let i = 0; i < 2 && row?.previousElementSibling; i++) row = row.previousElementSibling;
-        for (let i = 0; i < 6 && row; i++, row = row.nextElementSibling) {
+        for (const row of nearbyRows(meta.row, 2, 6)) {
             const code = ownDiffCells(row,
                 `${DIFF_CODE_CELL_SELECTOR}, code.diff-text, [data-testid="diff-line-content"]`)[0]?.textContent;
             if (code?.trim()) nearby.push(code.replace(/\r\n/g, '\n'));
@@ -28217,12 +28237,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             }
         }
         const changeSignals = signaledCells.size;
-        const groups = [];
-        for (const line of changed) {
-            const last = groups[groups.length - 1];
-            if (last && last[last.length - 1].row.nextElementSibling === line.row) last.push(line);
-            else groups.push([line]);
-        }
+        const groups = jevChangedGroups(changed);
         let observed = 0;
         let immediate = 0;
         for (const group of groups) {
@@ -34802,14 +34817,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     (anchor && lineNum ? `${anchor}R${lineNum}` : anchor);
 
                 // Get surrounding context (the line itself + neighbors)
-                const tr = cell.closest('tr');
                 const contextLines = [];
-                let cur: Element | null = tr;
-                for (let i = 0; i < 2 && cur?.previousElementSibling; i++) cur = cur.previousElementSibling;
-                for (let i = 0; i < 5 && cur; i++) {
-                    const code = readCleanCodeCellText(ownDiffCells(cur)[0]);
+                for (const row of nearbyRows(cell.closest('tr'), 2, 5)) {
+                    const code = readCleanCodeCellText(ownDiffCells(row)[0]);
                     if (code) contextLines.push(code);
-                    cur = cur.nextElementSibling;
                 }
 
                 for (const name of names) {
@@ -35865,16 +35876,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
 
         // Nearby context (helps the LLM when selection is short)
         const contextLines = [];
-        const row = startMeta?.row;
-        if (row) {
-            let cur: Element | null = row;
-            for (let i = 0; i < 2 && cur?.previousElementSibling; i++) cur = cur.previousElementSibling;
-            for (let i = 0; i < 6 && cur; i++) {
-                const cell = ownDiffCells(cur).find(candidate => !candidate.closest(COMMENT_DIFF_SELECTOR));
-                const code = cell && readCleanCodeCellText(cell);
-                if (code) contextLines.push(code.replace(/\r\n/g, '\n'));
-                cur = cur.nextElementSibling;
-            }
+        for (const row of nearbyRows(startMeta?.row, 2, 6)) {
+            const cell = ownDiffCells(row).find(candidate => !candidate.closest(COMMENT_DIFF_SELECTOR));
+            const code = cell && readCleanCodeCellText(cell);
+            if (code) contextLines.push(code.replace(/\r\n/g, '\n'));
         }
 
         let source = '';
@@ -40919,7 +40924,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             <tr><td id="diff-1aL41" data-line-number="41"></td><td class="blob-code blob-code-deletion">old</td>
             <td id="diff-1aR42" data-line-number="42"><button type="button" class="js-add-line-comment">+</button></td>
             <td class="blob-code blob-code-addition">new</td></tr>
-            <tr class="ack-voice-row"><td></td></tr>
+            <tr class="ack-voice-row" data-ack-decoration="true"><td></td></tr>
             <tr><td><form class="inline-comment-form" action="/owner/repo/pull/12/review_comment/create">
             <input type="hidden" name="path" value="test.cc"><input type="hidden" name="line" value="42">
             <input type="hidden" name="preview_side" value="right"><textarea name="comment[body]"></textarea>
@@ -41793,6 +41798,20 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackEq(voiceReviewScope('/org/repo/issues/5', ''), '');
         ackEq(voiceReviewScope('/org/repo/pull/5/changes/1234567', ''), 'org/repo#5');
         ackEq(voiceReviewScope('/org/repo/compare/a..b', '?pr=5'), 'org/repo#5');
+    });
+
+    ackTest('Walkthrough rows between code lines change neither Jev hunks nor the nearby code', () => {
+        const host = document.createElement('div');
+        const code = (n: number, kind = 'addition') => `<tr><td data-line-number="${n}" data-diff-side="right">${n}</td>
+            <td class="blob-code blob-code-${kind}">line ${n}</td></tr>`;
+        const ours = (name: string) => `<tr class="${name}" data-ack-decoration="true"><td colspan="2">Our text</td></tr>`;
+        setMarkup(host, `<table><tbody>${code(1)}${ours('ack-review-hint-row')}${code(2)}${ours('ack-voice-row')}${ours('ack-review-hint-row')}
+            ${code(3)}${code(4, 'context')}${code(5)}</tbody></table>`);
+        const changed = [...host.querySelectorAll('tr')].map(jevChangedRow).filter(row => row !== null);
+        ackDeepEq(jevChangedGroups(changed).map(group => group.length), [3, 1]);
+        const meta = getDiffSelectionLineMeta(host.querySelectorAll('.blob-code')[2])!;
+        ackEq(voiceCodeLines(meta), 'R1 line 1\nR2 line 2\nR3 line 3\nR4 line 4\nR5 line 5');
+        ackDeepEq(nearbyRows(meta.row, 1, 2).map(row => row.querySelector('.blob-code')?.textContent), ['line 2', 'line 3']);
     });
 
     ackTest('Shared selections cannot cross a pending review or include other drafts in a code table', () => {
