@@ -38,6 +38,9 @@ declare global {
                 aborted: number;
                 hold: boolean;
                 streamFirst: boolean;
+                strict: boolean;
+                blocked: boolean;
+                open: number;
                 release(): void;
             };
             clipboard: string;
@@ -94,7 +97,35 @@ function installFixture() {
     }) + '\n\n';
     const narration = {
         requests: [] as string[], durations: [] as number[], aborted: 0, hold: false, fail: false,
-        streamFirst: false, release() {},
+        streamFirst: false, strict: false, blocked: false, open: 0, release() {},
+    };
+    // A timer or GitHub callback cannot enable sound on a gesture-only browser.
+    // Pending resume calls complete once the actual click or release unlocks it.
+    window.AudioContext = class extends AudioContext {
+        private unlocked = !narration.strict;
+        private waiting: (() => void)[] = [];
+        constructor() {
+            super();
+            narration.open++;
+        }
+        override get state() {
+            return this.unlocked || super.state === 'closed' ? super.state : 'suspended';
+        }
+        override async resume() {
+            if (!this.unlocked) {
+                const event = window.event;
+                if (narration.blocked || !event?.isTrusted || !['pointerup', 'click'].includes(event.type)) {
+                    return new Promise<void>(resolve => this.waiting.push(resolve));
+                }
+                this.unlocked = true;
+            }
+            await super.resume();
+            for (const resolve of this.waiting.splice(0)) resolve();
+        }
+        override close() {
+            narration.open--;
+            return super.close();
+        }
     };
     const start = AudioBufferSourceNode.prototype.start;
     AudioBufferSourceNode.prototype.start = function (...args) {
@@ -929,7 +960,10 @@ try {
     // Metadata can arrive long before the patch. Only the PR body plays
     // automatically. A trusted speaker press reuses the prepared message.
     await reload();
-    await page.evaluate(() => { window.fixture.holdPatch = true; });
+    await page.evaluate(() => {
+        window.fixture.holdPatch = true;
+        window.fixture.narration.strict = true;
+    });
     await robot.click({ delay: 620 });
     await page.waitForFunction(() => !!window.fixture.releasePatch && window.fixture.narration.requests.length >= 3);
     await finishedReading(1);
@@ -943,6 +977,7 @@ try {
     await click('Read aloud · Commit message');
     await finishedReading(2);
     assert.equal((await requests()).length, 3);
+    assert.equal(await page.evaluate(() => window.fixture.narration.open), 0, 'both speakers release their audio devices');
     await click('Close walkthrough and stop voice');
     await reload();
     await robot.click({ delay: 620 });
@@ -973,23 +1008,46 @@ try {
         window.fixture.configure('activeProvider', 'openai');
     });
     await reload();
+    await page.evaluate(() => { window.fixture.narration.strict = true; });
     await robot.click();
     await finishedReading(1);
     await page.waitForFunction(() => window.fixture.order.includes('recipe'));
     assert.deepEqual(await speech(), [], 'the Audio guide recipe reuses the walkthrough recordings');
     await page.getByRole('button', { name: 'Close robot panel' }).click();
+    await page.evaluate(() => { window.fixture.revisedDescription = '<!-- no description -->'; });
+    await robot.click({ delay: 620 });
+    await button('Copy review').waitFor();
+    assert.equal(await page.evaluate(() => window.fixture.narration.open), 0, 'empty description releases the reserved device');
+    await click('Close walkthrough and stop voice');
     await page.evaluate(() => {
+        window.fixture.revisedDescription = 'A new description that cannot play.';
+        window.fixture.narration.blocked = true;
+    });
+    await robot.click({ delay: 620 });
+    await page.getByRole('status').filter({ hasText: 'Click the speaker' }).waitFor();
+    assert.equal(await button('Read aloud · PR description').getAttribute('aria-pressed'), 'false');
+    assert.equal(await page.evaluate(() => window.fixture.narration.open), 0, 'blocked autoplay cannot leave the device open');
+    assert.deepEqual(await speech(), [], 'no paid request for a blocked description');
+    await page.evaluate(() => { window.fixture.narration.blocked = false; });
+    await click('Read aloud · PR description');
+    await finishedReading(2);
+    assert.deepEqual(await speech(), ['A new description that cannot play.'], 'a manual retry reads the same posted text once');
+    assert.equal(await page.locator('.ack-speech-status').count(), 0, 'the successful retry clears the warning');
+    await click('Close walkthrough and stop voice');
+    await page.evaluate(() => {
+        delete window.fixture.revisedDescription;
         window.fixture.configure('llm_gemini_key', 'new-account');
         window.fixture.narration.hold = true;
     });
     await robot.click({ delay: 620 });
-    await page.waitForFunction(() => window.fixture.narration.requests.length >= 2);
+    await page.waitForFunction(() => window.fixture.narration.requests.length >= 3);
     await click('Stop preloading');
     await page.waitForFunction(() => window.fixture.narration.aborted === 1);
     assert.equal(await button('Read aloud · PR description').getAttribute('aria-pressed'), 'true');
     await click('Close walkthrough and stop voice');
     await page.waitForFunction(() => window.fixture.narration.aborted === 2);
-    assert.equal((await requests()).length, 2, 'at most one background message and no queued work after closing');
+    assert.equal((await requests()).length, 3, 'at most one background message and no queued work after closing');
+    assert.equal(await page.evaluate(() => window.fixture.narration.open), 0, 'closing stops the active speaker');
     await page.evaluate(() => window.fixture.configure('llm_review_audio', false));
     await reload();
     await robot.click({ delay: 620 });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.495
+// @version      1.496
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14318,10 +14318,34 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             return output;
         };
     }
-    async function narrate(button, text, key, signal) {
-        // Unlock audio on the trusted click. Schedule packets on a single
-        // audio clock so a busy GitHub page can't delay a ready packet.
+    // GitHub may take longer than the browser's user activation lasts.
+    // Ask for sound on the click, before loading the PR. A long press opens
+    // on a timer, so let the matching release unlock that same device too.
+    function narrationOutput(press, signal) {
         const audio = new window.AudioContext();
+        const ready = new Promise(resolve => {
+            function unlock() {
+                if (audio.state === 'running')
+                    resolve();
+                else if (audio.state !== 'closed')
+                    void audio.resume().then(resolve, () => { });
+            }
+            unlock();
+            if (press?.type === 'pointerdown' && audio.state !== 'running') {
+                const button = isElementNode(press.target) && press.target.closest('button');
+                const release = (event) => {
+                    if (event.isTrusted && button && isElementNode(event.target) && button.contains(event.target))
+                        unlock();
+                };
+                for (const type of ['pointerup', 'click']) {
+                    window.addEventListener(type, release, { capture: true, once: true, signal });
+                }
+            }
+        });
+        return { audio, ready };
+    }
+    async function narrate(button, text, key, signal, { audio, ready } = narrationOutput()) {
+        // Schedule packets on one audio clock so page activity cannot delay a ready packet.
         const stopped = new Promise(resolve => signal.addEventListener('abort', () => {
             void audio.close().catch(() => { });
             resolve();
@@ -14374,7 +14398,12 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             button.title = 'Stop Gemini narration (Esc)';
         }
         waiting();
-        await audio.resume();
+        try {
+            await withTimeout(Promise.race([ready, stopped]), 2500);
+        }
+        catch {
+            throw new Error('Audio could not start. Click the speaker to retry.');
+        }
         let previous = Promise.resolve();
         for (const passage of narrationPassages(text)) {
             if (!passage.trim())
@@ -14412,7 +14441,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (!button.isConnected || readingText.get(button)?.() !== text) {
                 return readingNotice('The passage changed. Click its speaker again.');
             }
-            readAloud(button, text, true);
+            readAloud(button, text, { enable: true });
         }, 'play');
         actions.append(voiceButton('Cancel', () => dialog.close()), play);
         dialog.append(voiceNode('strong', '', 'Read aloud with Iapetus?'), voiceNode('div', 'hint', GEMINI_NARRATION_NOTICE + ' Future speaker clicks will use Iapetus immediately.' +
@@ -14424,7 +14453,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     function narrationContainsCredential(text) {
         return JEV_SECRET_RE.test(text) || /AIza[\w-]{35}/.test(text);
     }
-    function readAloud(button, text, enable = false) {
+    function readAloud(button, text, { enable, output } = {}) {
         if (!button.isConnected || document.hidden)
             return;
         document.querySelector('.ack-speech-status')?.remove();
@@ -14474,12 +14503,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             stop(); }, { signal });
         document.addEventListener('turbo:before-cache', stop, { signal });
         window.addEventListener('pagehide', stop, { signal });
-        void narrate(button, text, key, signal).catch(error => {
+        void narrate(button, text, key, signal, output).catch(error => {
             if (!signal.aborted && reviewAudio?.row.contains(button))
                 reviewAudio.stopQueue();
             if (!signal.aborted)
                 readingNotice(errorMessage(error) || 'Gemini narration could not play.');
         }).finally(stop);
+        return true;
     }
     function readAloudButton(label, text) {
         const getText = typeof text === 'function' ? text : () => text;
@@ -14569,6 +14599,17 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const { signal } = lifetime;
         const queue = new window.AbortController();
         const scope = narrationScope(), { speaking } = narrationPace();
+        let output;
+        if (hasConcretePullRequest(jevReviewPageContext())) {
+            try {
+                output = narrationOutput(event, signal);
+            }
+            catch { /* Retry once the description has a speaker. */ }
+        }
+        function releaseOutput() {
+            void output?.audio.close().catch(() => { });
+            output = undefined;
+        }
         const row = voiceNode('div', 'ack-review-audio');
         const progress = voiceNode('span');
         const cancel = voiceButton('Stop preloading', stopQueue, 'quiet');
@@ -14584,6 +14625,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
         function stop() {
             lifetime.abort();
+            releaseOutput();
             stopQueue();
             if (reading && row.contains(reading.button))
                 reading.stop();
@@ -14600,15 +14642,18 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         host.append(row);
         function description(markdown) {
             if (!active() || reading || voiceReview?.call || voiceReview?.cancelPreparation)
-                return;
+                return releaseOutput();
             const text = spokenDescription(markdown);
             if (!text || narrationContainsCredential(text))
-                return;
+                return releaseOutput();
             const button = readAloudButton('PR description', text);
             button.classList.add('read-panel');
             button.append('PR description');
             row.prepend(button);
-            readAloud(button, text);
+            if (readAloud(button, text, { output }))
+                output = undefined; // The reader now owns it.
+            else
+                releaseOutput();
         }
         async function messages(texts) {
             if (queue.signal.aborted || !active() || !GM_getValue('llm_cache_enabled', true))

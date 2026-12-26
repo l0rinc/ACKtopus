@@ -229,7 +229,7 @@ While the guide is being prepared, **Cancel preparation** or **Esc** in the walk
 
 Use the **speaker** beside a PR description, comment, reply, commit message, selection explanation or Robot answer to read it aloud. A collapsed commit includes its full message when available from the page or cache. **Read all** reads the open walkthrough sections in order. Press the speaker again or **Esc** to stop. Reading needs no microphone. During a live call it temporarily silences both sides, restores your previous mute setting afterwards and leaves the call timer running.
 
-Every speaker uses **Gemini Iapetus**. Save a Gemini API key in Settings. Your chat provider can stay the same. If you haven't already saved Iapetus, the first click asks you to **Enable and read**. If Gemini is unavailable, a message explains what happened and reading stops.
+Every speaker uses **Gemini Iapetus**. Save a Gemini API key in Settings. Your chat provider can stay the same. If you haven't already saved Iapetus, the first click asks you to **Enable and read**. If your browser blocks automatic playback, click the **PR description** speaker to retry. If Gemini is unavailable, a message explains what happened and reading stops.
 
 Iapetus aims for a brisk **1.5×** by default. Gemini sets the pace as it speaks, so the exact speed varies. To change the target, open **Settings → Options → Iapetus reading speed**, choose **0.75× to 2×** and click **Save**. A new target requests a different recording. For exact speed control, check **Adjust playback precisely after generation**. Gemini then speaks at its normal pace and ACKtopus adjusts playback locally, preserving pitch and reusing that recording across speeds. The live conversation keeps its own pace.
 
