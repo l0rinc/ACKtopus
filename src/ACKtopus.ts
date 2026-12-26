@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.467
+// @version      1.468
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -15652,9 +15652,26 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             const form = ta.closest('form');
             if (!isInlineReviewCommentCreateForm(form) && !ta.closest(INLINE_REVIEW_EDITOR_SELECTOR)) return false;
             if (isReviewSummaryBodyTextarea(ta) || isInlineThreadReplyTextarea(ta, form)) return false;
-            const value = (name: string) => form?.querySelector<HTMLInputElement>(`input[name="${name}"]`)?.value;
-            const path = value('path'), line = value('line'), side = value('side')?.toUpperCase();
-            if ((path && path !== draft.path) || (line && line !== meta.lineNum) || (side && side[0] !== meta.side)) return false;
+            if (/\/(?:update|edit)(?:[/?#]|$)/.test(form?.getAttribute('action') || '')) return false;
+            // Classic forms use preview_side, and some editors nest fields
+            // under a comment name. Check every supplied coordinate, including
+            // the start of a range. A single-line draft cannot replace a range.
+            let line = false, side = false;
+            for (const field of form?.querySelectorAll('input') || []) {
+                const value = field.value;
+                if (!value) continue;
+                const key = field.name.match(/\[([^\]]+)\]$/)?.[1] || field.name;
+                if (key === 'path' && value !== draft.path) return false;
+                if (key === 'commit_id' && value !== draft.sha) return false;
+                if (key === 'line' || key === 'start_line') {
+                    if (value !== meta.lineNum) return false;
+                    if (key === 'line') line = true;
+                }
+                if (/^(?:preview_)?(?:start_)?side$/.test(key)) {
+                    if (!/^(?:l(?:eft)?|r(?:ight)?)$/i.test(value) || value[0].toUpperCase() !== meta.side) return false;
+                    if (!key.includes('start_')) side = true;
+                }
+            }
             if (!roots[0].contains(ta) && ownDiffCells(row, DIFF_CODE_CELL_SELECTOR).length > 1 && (!line || !side)) return false;
             return true;
         });
@@ -15666,7 +15683,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         if (!meta?.row) return null;
         const candidates = [...meta.row.querySelectorAll<HTMLButtonElement>('button[type="button"]')].filter(button =>
             (meta.codeCell.contains(button) || meta.lineEl?.contains(button) || ownDiffCells(meta.row!, DIFF_CODE_CELL_SELECTOR).length === 1) &&
-            !button.disabled && !button.closest('form, .ack-voice-ui, [data-inline-markers], [data-testid="review-thread"], [data-marker-id]') &&
+            !button.disabled && !button.closest('form, [aria-disabled="true"], .ack-voice-ui, [data-inline-markers], [data-testid="review-thread"], [data-marker-id]') &&
             button.closest('tr') === meta.row && button.matches('.js-add-line-comment, .add-line-comment, [data-testid="add-comment-button"], [aria-label^="Add a comment" i], [aria-label^="Comment on line" i]'));
         return candidates.length === 1 ? candidates[0] : null;
     }
@@ -15712,7 +15729,10 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 editor = voiceLineEditor(code, draft);
                 if (!editor) {
                     const opener = voiceDraftOpener(code);
-                    if (!opener) return deck.status('Open the + on the highlighted line, then choose Put in editor again.');
+                    if (!opener) {
+                        deck.show(at);
+                        return deck.status('Open the + on the highlighted line, then choose Put in editor again.');
+                    }
                     opener.click();
                     const candidate = await waitForElement(document, () => {
                         const current = locate();
@@ -39128,6 +39148,49 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackEq(readCleanCodeCellText(left, true), '  --count; ');
         ackEq(readCleanCodeCellText(left.querySelector('code')!), '--count;');
         ackEq(readCleanCodeCellText(right, true), '++count;');
+    });
+
+    ackTest('Voice pending drafts require matching GitHub editor coordinates and never target a reply or range', () => {
+        const host = document.createElement('div');
+        const draft = { id: 'D1', target: '2.1', line: 'R42', path: 'test.cc', sha: 'a'.repeat(40), text: 'Check zero.' };
+        setMarkup(host, `<table><tbody>
+            <tr><td id="diff-1aL41" data-line-number="41"></td><td class="blob-code blob-code-deletion">old</td>
+            <td id="diff-1aR42" data-line-number="42"><button type="button" class="js-add-line-comment">+</button></td>
+            <td class="blob-code blob-code-addition">new</td></tr>
+            <tr class="ack-voice-row"><td></td></tr>
+            <tr><td><form class="inline-comment-form" action="/owner/repo/pull/12/review_comment/create">
+            <input type="hidden" name="path" value="test.cc"><input type="hidden" name="line" value="42">
+            <input type="hidden" name="preview_side" value="right"><textarea name="comment[body]"></textarea>
+            </form></td></tr></tbody></table>`);
+        document.body.append(host);
+        try {
+            const code = host.querySelector('.blob-code-addition')!;
+            const field = host.querySelector('textarea')!;
+            field.getBoundingClientRect = () => new DOMRect(0, 0, 160, 32);
+            const getEditor = () => voiceLineEditor(code, draft);
+            const plus = host.querySelector('button')!;
+            ackEq(voiceDraftOpener(code), plus);
+            plus.setAttribute('aria-disabled', 'true');
+            ackEq(voiceDraftOpener(code), null);
+            ackEq(getEditor(), field, 'single right-side line in a split view');
+            const other = document.createElement('input');
+            other.type = 'hidden';
+            field.before(other);
+            for (const [key, value] of [['start_line', '41'], ['preview_start_side', 'left'], ['comment[side]', 'LEFT'],
+                ['comment[path]', 'other.cc'], ['comment[commit_id]', 'b'.repeat(40)], ['comment[in_reply_to]', '1'],
+                ['comment[line]', '43'], ['side', 'random']]) {
+                other.name = key;
+                other.value = value;
+                ackEq(getEditor(), null, key + ' mismatch');
+            }
+            other.remove();
+            field.form!.action = '/owner/repo/review_comment/update';
+            ackEq(getEditor(), null, 'edit form');
+            field.form!.removeAttribute('action');
+            host.querySelector('[name="preview_side"]')!.remove();
+            ackEq(getEditor(), null, 'ambiguous side');
+            ackEq(field.value, '');
+        } finally { host.remove(); }
     });
 
     ackTest('Voice highlights a GitHub line only on the exact commit, side and text', () => {
