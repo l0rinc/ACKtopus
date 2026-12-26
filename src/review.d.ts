@@ -119,6 +119,7 @@ interface VoiceReview {
     repo: Repository & Partial<PullRequest>;
     title: string;
     description: string;
+    spoken?: string;
     author?: string;
     state?: string;
     updatedAt?: string;

@@ -24,6 +24,7 @@ declare global {
             releaseSpeechKey?: () => void;
             revisedDescription?: string;
             commitCount?: number;
+            descriptionHtml?: string;
             planner: { hold: boolean; aborted: number; release?: () => void };
             order: string[];
             errors: string[];
@@ -311,7 +312,7 @@ function installFixture() {
             reply('', 405);
         } else if (url.endsWith('/pulls/12')) {
             if (window.fixture.failLoad) reply('Simulated outage', 500);
-            else reply({ title: 'Count seats', body: window.fixture.revisedDescription ?? description, base: { sha: base }, head: { sha: head }, commits: window.fixture.commitCount ?? 2 });
+            else reply({ title: 'Count seats', body: window.fixture.revisedDescription ?? description, body_html: window.fixture.descriptionHtml, base: { sha: base }, head: { sha: head }, commits: window.fixture.commitCount ?? 2 });
         } else if (url.includes('/pulls/12/commits?')) reply(commits);
         else if (url.endsWith('/pull/12.patch')) {
             const send = () => reply(commits.map(({ sha }, i) =>
@@ -1037,7 +1038,8 @@ try {
     assert.equal(await page.evaluate(() => window.fixture.narration.open), 0, 'empty description releases the reserved device');
     await click('Close walkthrough and stop voice');
     await page.evaluate(() => {
-        window.fixture.revisedDescription = 'A new description that cannot play.';
+        window.fixture.revisedDescription = 'A new description that cannot [play](https://example.org).';
+        window.fixture.descriptionHtml = '<p>A new description that cannot play. <a href="#">#7</a></p>';
         window.fixture.narration.blocked = true;
     });
     await robot.click({ delay: 620 });
@@ -1048,11 +1050,12 @@ try {
     await page.evaluate(() => { window.fixture.narration.blocked = false; });
     await click('Read aloud · PR description');
     await finishedReading(3);
-    assert.deepEqual(await speech(), ['A new description that cannot play.'], 'a manual retry reads the same posted text once');
+    assert.deepEqual(await speech(), ['A new description that cannot play. #7'], 'a manual retry reads the same posted text once');
     assert.equal(await page.locator('.ack-speech-status').count(), 0, 'the successful retry clears the warning');
     await click('Close walkthrough and stop voice');
     await page.evaluate(() => {
         delete window.fixture.revisedDescription;
+        delete window.fixture.descriptionHtml;
         window.fixture.configure('llm_gemini_key', 'new-account');
         window.fixture.narration.hold = true;
     });

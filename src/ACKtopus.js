@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.509
+// @version      1.510
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14585,9 +14585,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         element.childNodes.forEach(read);
         return parts.join('').replace(/\n{2,}/g, '\n').trim();
     }
-    function spokenDescription(markdown) {
+    function spokenDescription(markdown, html = '') {
         if (!markdown)
             return '';
+        // GitHub's own rendering shortens links and commit IDs. It also matches
+        // the page, so the Description speaker can replay the same recording.
+        if (html)
+            return readableGitHubText(htmlFragment(html));
         // Use an inert fragment so images, embedded forms and templates in the
         // source Markdown never become part of the page or issue requests.
         // The chat renderer escapes HTML for display, which would read out
@@ -14654,10 +14658,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         window.addEventListener('pagehide', stop, { signal });
         Object.assign(row.style, { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', fontSize: '12px', color: '#a9b7c7' });
         host.append(row);
-        function description(markdown) {
+        function description(text) {
             if (!active() || reading || voiceReview?.call || voiceReview?.cancelPreparation)
                 return releaseOutput();
-            const text = spokenDescription(markdown);
             if (!text || narrationContainsCredential(text))
                 return releaseOutput();
             const button = readAloudButton('PR description', text);
@@ -14909,9 +14912,10 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     async function loadVoiceStack(api, audio) {
         const fresh = { freshForMs: 0 };
         const [details, list] = await Promise.all([
-            gmFetch(api, fresh).then(details => {
-                audio?.description(details.body || '');
-                return details;
+            gmFetch(api, { ...fresh, headers: { Accept: 'application/vnd.github.full+json' } }).then(details => {
+                const spoken = spokenDescription(details.body || '', details.body_html);
+                audio?.description(spoken);
+                return { ...details, spoken };
             }),
             fetchPagedGithubRows(n => `${api}/commits?per_page=100&page=${n}`, 3, url => gmFetch(url, fresh)),
         ]);
@@ -14962,7 +14966,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     .catch(() => ''),
             ]);
             check();
-            Object.assign(review, { title: details.title, description: details.body || '', updatedAt: details.updated_at,
+            Object.assign(review, { title: details.title, description: details.body || '', spoken: details.spoken, updatedAt: details.updated_at,
                 head: details.head?.sha, base: details.base?.sha, author: details.user?.login, state: details.state });
             stage(2, `Checking the revisions and indexing changes in ${list.length} commits…`);
             const sections = voicePatchSections(mbox, list);
@@ -17935,7 +17939,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const { review } = deck;
         if (!review)
             return;
-        body.append(voiceNode('div', 'tag', 'Overview · ' + review.head.slice(0, 10)), voicePassage('Title', review.title, 'headline'), voicePassage('Overview', review.opening || spokenDescription(review.description)));
+        body.append(voiceNode('div', 'tag', 'Overview · ' + review.head.slice(0, 10)), voicePassage('Title', review.title, 'headline'), voicePassage('Overview', review.opening || review.spoken || ''));
         if (review.history?.vote || review.history?.decision) {
             body.append(voicePassage('Previous review', voiceHistoryBrief(review, 'panel'), 'hint'));
         }
@@ -40894,6 +40898,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackEq(spokenDescription('<details><summary>More</summary>Hidden</details>'), 'More');
         ackEq(spokenDescription('`<!-- code -->`'), '<!-- code -->');
         ackEq(spokenDescription('<!-- template -->'), '');
+        ackEq(spokenDescription('See https://github.com/org/demo/pull/5 :rocket:', '<p>See <a href="/org/demo/pull/5">#5</a> <g-emoji>🚀</g-emoji></p>'), 'See #5 🚀', 'reads what GitHub shows');
         ackAssert(narrationContainsCredential('Test ' + 'AIza' + 'a'.repeat(35)));
         ackAssert(!narrationContainsCredential('Count the last item.'));
     });
