@@ -278,7 +278,7 @@ interface VoiceDeck {
     results: HTMLElement;
     history: VoicePosition[];
     position: VoicePosition;
-    busy?: boolean;
+    cancelPreparation?: () => void;
     failed?: boolean;
     review?: VoiceReview;
     notebook?: VoiceNotebook;

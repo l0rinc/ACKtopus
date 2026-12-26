@@ -17,6 +17,7 @@ declare global {
     interface Window {
         fixture: {
             failLoad: boolean;
+            planner: { hold: boolean; aborted: number; release?: () => void };
             order: string[];
             errors: string[];
             tracks: MediaStreamTrack[];
@@ -132,7 +133,7 @@ function installFixture() {
         }
     }
     window.fixture = {
-        failLoad: false, order, errors, messages, tracks, start: '', spoken, clipboard: '',
+        failLoad: false, planner: { hold: false, aborted: 0 }, order, errors, messages, tracks, start: '', spoken, clipboard: '',
         allowMicrophone() { throw new Error('Microphone permission not requested yet'); },
         configure: (key, value) => values.set(key, value), narration,
         saved: () => JSON.stringify([...values]),
@@ -238,13 +239,19 @@ function installFixture() {
             else send();
             return { abort() { narration.aborted++; } };
         } else if (method === 'POST' && url === 'https://api.openai.com/v1/chat/completions') {
-            order.push('plan');
             for (const text of [description, 'After your ACK', 'Original text absent', 'Done', 'return n + 1;', 'T1.2']) {
                 if (!data.includes(text)) errors.push('Missing planner evidence ' + text);
             }
             if (data.includes('unpublished draft')) errors.push('Sent a pending comment');
             const delta = { content: JSON.stringify(plan) };
-            reply('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+            const respond = () => reply('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+            const planner = window.fixture.planner;
+            if (planner.hold) {
+                planner.release = respond;
+                return { abort() { planner.aborted++; } };
+            }
+            order.push('plan');
+            respond();
         } else if (method === 'POST' && url === 'https://api.openai.com/v1/live/sessions') {
             order.push('live');
             const { session, transport } = JSON.parse(data);
@@ -341,6 +348,26 @@ try {
     assert.deepEqual(await page.evaluate(() => window.fixture.order), []);
     await page.evaluate(() => { window.fixture.failLoad = false; });
     await click('Retry');
+    const taskInput = guide.getByRole('textbox', { name: 'Review task' });
+    await click('+ TODO');
+    await taskInput.fill('Unfinished during preparation');
+    for (const attempt of [1, 2]) {
+        await page.evaluate(() => { window.fixture.planner.hold = true; delete window.fixture.planner.release; });
+        await click('Prepare & talk');
+        await page.waitForFunction(() => !!window.fixture.planner.release);
+        await click('Read aloud · Current view');
+        await page.getByRole('status').filter({ hasText: 'guide preparation to finish' }).waitFor();
+        assert.equal(await button('Read aloud · Current view').getAttribute('aria-pressed'), 'false');
+        if (attempt === 1) await click('Cancel preparation');
+        else await taskInput.press('Escape');
+        assert.equal(await page.evaluate(() => window.fixture.planner.aborted), attempt);
+        await page.evaluate(() => window.fixture.planner.release!());
+        await button('Prepare & talk').waitFor();
+        assert.equal(await taskInput.inputValue(), 'Unfinished during preparation');
+        assert.deepEqual(await page.evaluate(() => window.fixture.order), [], 'a late result cannot connect a microphone');
+    }
+    await click('Cancel');
+    await page.evaluate(() => { window.fixture.planner.hold = false; });
     await click('Guide only');
     await button('Start voice').waitFor();
     assert.deepEqual(await page.evaluate(() => window.fixture.order), ['plan']);
@@ -452,7 +479,6 @@ try {
     assert.equal(await page.locator('.ack-voice-card').count(), 1);
     await page.waitForFunction(() => window.fixture.messages.some((m) => m.includes('response.create')));
     await click('+ TODO');
-    const taskInput = guide.getByRole('textbox', { name: 'Review task' });
     await taskInput.fill('A half-written question.');
     await page.evaluate(() => window.fixture.send('show', '2.1', 'R4'));
     await page.waitForFunction(() => window.fixture.messages.some(m => m.includes('reviewer is typing')));

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.477
+// @version      1.478
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14147,7 +14147,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         if (!button.isConnected || document.hidden) return;
         document.querySelector('.ack-speech-status')?.remove();
         if (!text.trim()) return readingNotice('There is no text to read here.');
-        if (voiceReview?.busy || (voiceReview?.call && !voiceReview.call.ready)) {
+        if (voiceReview?.cancelPreparation) return readingNotice('Wait for guide preparation to finish or cancel it first.');
+        if (voiceReview?.call && !voiceReview.call.ready) {
             return readingNotice('Wait for the voice call to connect or cancel it first.');
         }
         const key = voice ? GM_getValue(providerKeyStorageKey('gemini'), '') : '';
@@ -15238,8 +15239,9 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
             throw new Error('Possible credential in this review. Voice preparation stopped before sending it to OpenAI.');
         }
         stage(3, 'Checking references to earlier work on GitHub…');
-        review.related = await voiceRelatedWork(review);
+        const related = await voiceRelatedWork(review);
         signal.throwIfAborted();
+        review.related = related;
         stage(3, 'Planning the example, review order and test checks with OpenAI…');
         const prompt = voiceTeaching(review) + `
 Prepare an interactive walkthrough. For each supplied test ID, explain the ordinary problem to someone who knows nothing about this project. Start with what a person is trying to do, what could go wrong, the starting state and a small concrete example. Avoid project names, identifiers, acronyms and specialist terms at this level. Explain every assumption, the old rule and why it matters before predicting the result. Define unfamiliar terms when zooming in. Ground any history in the evidence or say what is unknown.
@@ -17193,8 +17195,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
     function voiceCallControls(deck: VoiceDeck, bar: HTMLElement) {
         const call = deck.call;
         bar.replaceChildren();
-        if (deck.busy) {
-            bar.append(voiceButton('Cancel', deck.close));
+        if (deck.cancelPreparation) {
+            bar.append(voiceButton('Cancel preparation', deck.cancelPreparation));
         } else if (call) {
             const { track } = call;
             if (call.ready && track) {
@@ -17669,6 +17671,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         function close() {
             if (signal.aborted) return;
             lifetime.abort();
+            deck.cancelPreparation?.();
             if (reading && (panel.contains(reading.button) || reading.button.closest('.ack-voice-card') || deck.call)) reading.stop();
             deck.page?.close();
             progress.stage(0);
@@ -17695,17 +17698,30 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             focusTimer = setTimeout(updateFocus, 360);
         }
         async function prepare(event: Event, talk: boolean) {
-            if (!event.isTrusted || !current() || !deck.review || deck.busy || deck.call) return;
+            if (!event.isTrusted || !current() || !deck.review || deck.cancelPreparation || deck.call) return;
             reading?.stop();
             if (talk && (!window.RTCPeerConnection || !window.navigator.mediaDevices?.getUserMedia)) {
                 return deck.status('This browser does not support a WebRTC microphone. Guide only is available.');
             }
-            deck.busy = true;
+            // Cancelling the planner leaves the local guide and notebook open.
+            // A shared GitHub read can finish after the reviewer starts over.
+            const planner = new window.AbortController();
+            function cancel() {
+                planner.abort();
+                deck.stage(3, 'Preparation cancelled. Your review stays open.', true);
+                finish();
+            }
+            function finish() {
+                if (deck.cancelPreparation !== cancel) return;
+                deck.cancelPreparation = undefined;
+                if (current()) deck.controls();
+            }
+            deck.cancelPreparation = cancel;
             deck.controls();
             try {
                 if (!deck.review.opening) {
-                    await prepareVoiceReview(deck.review, signal, deck.stage);
-                    if (!current()) return;
+                    await prepareVoiceReview(deck.review, planner.signal, deck.stage);
+                    if (!current() || planner.signal.aborted) return;
                     deck.trail = voiceTrail(deck.review, deck.trail?.seen);
                     deck.show(deck.position, '', { remember: false });
                     deck.stage(4, (deck.review.sampled ? 'Guide prepared from excerpts.' : 'Guide ready.') + ' Choose Start voice to use your microphone.', true);
@@ -17716,10 +17732,9 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                     void deck.call.connect();
                 }
             } catch (e) {
-                if (current()) deck.stage(0, 'Could not start. ' + voiceExcerpt(errorMessage(e), 240));
+                if (current() && !planner.signal.aborted) deck.stage(0, 'Could not start. ' + voiceExcerpt(errorMessage(e), 240));
             } finally {
-                deck.busy = false;
-                if (current()) deck.controls();
+                finish();
             }
         }
         function search(text: string, callers?: boolean) {
@@ -17791,8 +17806,9 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             if (event.key !== 'Escape' || event.isComposing) return;
             event.preventDefault();
             if (deck.call) return deck.call.end();
+            if (deck.cancelPreparation) return deck.cancelPreparation();
             if (keepOpenEdit()) return;
-            if (!deck.review || deck.busy) return close();
+            if (!deck.review) return close();
             deck.page?.showPanel();
             panel.classList.add('mini');
         }

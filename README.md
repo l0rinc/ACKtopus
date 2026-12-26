@@ -223,6 +223,8 @@ When the walkthrough finds a likely move, it links the two blocks and marks edit
 
 **Guide only** uses the saved OpenAI key to prepare a spoken introduction, before and after summary, definitions, commit pitches and a suggested reading order. Where the evidence supports one, a clickable flow chart traces an example through the code. The guide sends PR details, messages, patches and related work to OpenAI, including private code when you start it on a private repository. Large inputs use excerpts. The panel identifies missing patches. It keeps the prepared revision until you close the guide.
 
+While the guide is being prepared, **Cancel preparation** or **Esc** in the walkthrough stops preparation and keeps your notes, edits and pending proposals open.
+
 Use the **speaker** beside a PR description, comment, reply, commit message, selection explanation or Robot answer to read it aloud. A collapsed commit includes its full message when available from the page or cache. **Read all** reads the open walkthrough sections in order. Press the speaker again or **Esc** to stop. Reading needs no microphone. During a live call it temporarily silences both sides, restores your previous mute setting afterwards and leaves the call timer running.
 
 **Shift-click a speaker** to try a different voice. Choose **Read once** or check **Use by default** to keep it. You can also set the default in **Settings → Options → Read aloud**. The initial choice uses an installed English voice and keeps the text on your device. For AI narration, save a Gemini key and try **Sulafat** for a warm reading or **Charon** for a more matter-of-fact delivery. Your chat provider can stay the same.
