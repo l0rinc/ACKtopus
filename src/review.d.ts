@@ -224,6 +224,7 @@ interface VoiceEntry {
     sha: string;
     path: string;
     text: string;
+    previous?: string; // Local undo point, never part of the model's notebook
 }
 
 interface VoiceNote extends VoiceEntry {

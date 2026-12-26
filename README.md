@@ -235,7 +235,9 @@ The guide prioritizes your own comments and replies claiming a fix, with up to 1
 
 **Prepare & talk** prepares that same guide before requesting the microphone. [OpenAI Live](https://developers.openai.com/api/docs/guides/voice-webrtc) receives the initial review context including the patches that fit. The status shows how many were included. Ask the AI guide to go deeper, show the caller, compare a move, explain a test or return to the previous stop. The guide can retrieve more of the loaded changes and check surrounding source at the selected revision. Selections, pointed-at code, commit text and posted comment context follow your view automatically. **Discuss** directs the conversation to that focus.
 
-Ask the guide to keep track of work to investigate or use **+ TODO** to add a task yourself. **TODOs** lets you jump to a task, edit it and mark it done. With a signed-in GitHub account, tasks are saved in local userscript storage for this account, review, base and head. Without a login or fixed head, keep a copy before closing the guide.
+Ask the guide to keep track of work to investigate or use **+ TODO** to add a task yourself. **TODOs** lets you jump to a task, edit it and mark it done. **Undo edit** restores your wording after the guide rewrites a task or local draft.
+
+With a signed-in GitHub account, tasks and drafts are saved in local userscript storage for this account, review, base and head. After a push, open **TODOs → Earlier notes** to read or copy work from previous revisions. Those locations stay pinned to their original commits. Without a login or fixed head, keep a copy before closing the guide.
 
 **Copy TODOs** puts a Markdown checklist with code locations on the clipboard. **Copy review** includes that list, the full conversation received so far, line annotations, the prepared explanations, alternatives, test outlines and prior review evidence. It can include private code. The transcript stays in memory across calls in this walkthrough. You can copy after **End**. Closing the walkthrough or reloading discards the transcript.
 

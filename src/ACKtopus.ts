@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.462
+// @version      1.463
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -15204,10 +15204,11 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
 
     // Only the checklist and explicitly staged work survive closing the guide.
     // Captions and the model's notes stay with this walkthrough.
+    const VOICE_WORK_PREFIX = 'ack_review_work:v1:';
     function voiceWorkKey(review: VoiceReview) {
         const user = getCurrentGitHubLogin().toLowerCase();
         if (!user || !isFullSha(review.head)) return '';
-        return 'ack_review_work:v1:' + JSON.stringify([user, review.scope, review.base, review.head]);
+        return VOICE_WORK_PREFIX + JSON.stringify([user, review.scope, review.base, review.head]);
     }
 
     function voiceNotebook(review: VoiceReview): VoiceNotebook {
@@ -15249,6 +15250,17 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
 
     function voiceDrafts(book: VoiceNotebook) {
         return [...book.work.drafts || [], ...book.imported || []];
+    }
+
+    function reviseVoiceEntry(entry: VoiceEntry, text: string, manual: boolean) {
+        // Keep the reviewer's wording through consecutive agent rewrites.
+        if (manual || entry.previous === text) delete entry.previous;
+        else if (text !== entry.text) entry.previous ??= entry.text;
+        entry.text = text;
+    }
+
+    function voiceTaskForAgent({ previous: _previous, ...note }: VoiceNote) {
+        return note;
     }
 
     // The agent has no GitHub writer. Existing comments are snapshots and
@@ -15300,7 +15312,12 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 draft.removed = false;
                 if (draft.remote && !current.removed) draft.text = draft.remote.original;
             } else if (action === 'delete_draft') draft.removed = true;
-            else if (action === 'revise_draft' && !current.removed) draft.text = text;
+            else if (action === 'revise_draft' && !current.removed) {
+                if (draft.remote) draft.text = text;
+                else reviseVoiceEntry(draft, text, manual);
+            } else if (manual && action === 'undo_draft' && draft.previous && !draft.removed) {
+                reviseVoiceEntry(draft, draft.previous, true);
+            }
             else if (!manual || action !== 'discard_draft' || draft.remote) return { error: 'Unknown operation or removed draft.' };
         }
         if (draft.remote) {
@@ -15420,7 +15437,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         }
         const { notes, next } = book.work;
         const current = notes.find(n => n.id === id);
-        if (action === 'list') return { notes: id ? notes.filter(n => n.id === id) : notes };
+        if (action === 'list') return { notes: notes.filter(n => !id || n.id === id).map(voiceTaskForAgent) };
         if ((action === 'todo' || action === 'revise') && (!text.trim() || text.length > 12000 || JEV_SECRET_RE.test(text))) {
             return { error: 'Supply a nonempty note of up to 12,000 characters without credentials.' };
         }
@@ -15431,11 +15448,12 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             note = { id: 'W' + next, text: text.trim(), done: false, sha: at.commit?.sha || '', path: at.stop?.path || '',
                 target: at.stop?.id || String(at.commit?.number || ''), line: at.row?.key || '' };
             const duplicate = notes.find(n => n.target === note.target && n.line === note.line && n.text === note.text && !n.done);
-            if (duplicate) return { note: duplicate, existing: true };
+            if (duplicate) return { note: voiceTaskForAgent(duplicate), existing: true };
         } else {
             if (!current || !id || target || line) return { error: 'Use an existing note ID without changing its location.' };
             note = { ...current };
-            if (action === 'revise') note.text = text.trim();
+            if (action === 'revise') reviseVoiceEntry(note, text.trim(), manual);
+            else if (manual && action === 'undo' && note.previous) reviseVoiceEntry(note, note.previous, true);
             else if (action === 'complete' || action === 'reopen') note.done = action === 'complete';
             else if (!manual || action !== 'remove') return { error: 'Unknown notebook action.' };
         }
@@ -15444,7 +15462,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         const error = saveVoiceWork(deck, updated, next + Number(!current));
         if (error) return { error };
         deck.status(`${note.id} · ${action === 'remove' ? 'Removed' : note.done ? 'Done' : 'TODO'} · ${voiceExcerpt(note.text, 105)}`);
-        return { note, saved: book.key ? 'local' : 'until the guide closes' };
+        return { note: voiceTaskForAgent(note), saved: book.key ? 'local' : 'until the guide closes' };
     }
 
     function voiceLocationLabel(position: VoicePosition) {
@@ -15505,7 +15523,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         return parts.filter(Boolean).join('\n\n');
     }
 
-    async function voiceMarkdown(review: VoiceReview, book: VoiceNotebook, todosOnly = false) {
+    async function voiceMarkdown(review: VoiceReview, book: VoiceNotebook, mode: 'review' | 'tasks' | 'earlier' = 'review') {
         const { notes } = book.work;
         const output = ['# ' + review.scope + ' · ' + review.title, hasConcretePullRequest(review.repo) ?
             `https://github.com/${review.repo.owner}/${review.repo.repo}/pull/${review.repo.pr}` : '',
@@ -15525,7 +15543,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             const where = at ? voiceLocationLabel(at) : [note.sha, note.path, note.line].filter(Boolean).join(' · ');
             output.push(`- [${note.done ? 'x' : ' '}] ${note.id} · ${note.text.replace(/\n/g, '\n  ')}\n  ${where}${url ? '\n  ' + url : ''}`);
         }
-        if (!todosOnly) {
+        if (mode !== 'tasks') {
             const drafts = voiceDrafts(book).filter(d => !d.removed || d.remote);
             if (drafts.length) output.push('## Pending review · local proposals only');
             for (const d of drafts) {
@@ -15537,6 +15555,8 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 if (d.remote && (d.removed || d.text !== d.remote.original)) output.push('Original', fencedBlock(d.remote.original, 'markdown'));
                 if (!d.removed) output.push(fencedBlock(d.text, 'markdown'));
             }
+        }
+        if (mode === 'review') {
             const turns = (title: string, items: VoiceTurn[]) => {
                 if (items.length) output.push('## ' + title, ...items.map(t => `**${t.speaker}** · ${t.at}\n\n${fencedBlock(t.text)}`));
             };
@@ -15545,6 +15565,30 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             output.push(voiceGuideMarkdown(review));
         }
         return output.filter(Boolean).join('\n\n').replace(new RegExp(JEV_SECRET_RE.source, 'gi'), '[credential withheld]');
+    }
+
+    // Look up older revisions only on request. Their ordinals and line
+    // numbers belong to a different patch and cannot drive the current guide.
+    async function voiceEarlierNotes(review: VoiceReview) {
+        const current = voiceWorkKey(review);
+        if (!current || typeof GM_listValues !== 'function') return '';
+        const [login] = JSON.parse(current.slice(VOICE_WORK_PREFIX.length));
+        const groups = [];
+        for (const key of GM_listValues()) {
+            if (key === current || !key.startsWith(VOICE_WORK_PREFIX)) continue;
+            let parts;
+            try { parts = JSON.parse(key.slice(VOICE_WORK_PREFIX.length)); } catch (_) { continue; }
+            if (!Array.isArray(parts) || parts.length !== 4 || parts[0] !== login || parts[1] !== review.scope) continue;
+            const [, , base, head] = parts;
+            if (typeof base !== 'string' || typeof head !== 'string' || !isFullSha(head)) continue;
+            const prior = { ...review, title: 'Earlier review notes', base, head, commits: [] };
+            if (key !== voiceWorkKey(prior)) continue;
+            const book = voiceNotebook(prior);
+            if (book.work.notes.length || book.work.drafts?.some(d => !d.removed)) {
+                groups.push(await voiceMarkdown(prior, book, 'earlier'));
+            }
+        }
+        return groups.join('\n\n---\n\n');
     }
 
     function voiceTranscript(deck: VoiceDeck) {
@@ -15709,7 +15753,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             const button = event.currentTarget as HTMLButtonElement;
             button.disabled = true;
             try {
-                const text = await voiceMarkdown(review, book, tasks);
+                const text = await voiceMarkdown(review, book, tasks ? 'tasks' : 'review');
                 if (deck.current() && book.key === voiceWorkKey(review)) {
                     GM_setClipboard(text);
                     deck.status(tasks ? 'Copied tasks with locations.' : 'Copied the review, conversation and tasks as Markdown.');
@@ -15718,11 +15762,36 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             finally { button.disabled = false; }
         }, 'quiet', tasks ? 'Copy a checklist for local investigation' : 'Copy the conversation, TODOs, complete guide, alternatives and citations as Markdown');
         const copyTasks = copy('Copy TODOs', true);
+        const earlier = voiceNode('div');
+        const previous = voiceButton('Earlier notes', async event => {
+            if (!event.isTrusted || test || _ackTesting || !deck.current() || book.key !== voiceWorkKey(review)) return;
+            if (earlier.childElementCount) {
+                earlier.replaceChildren();
+                previous.textContent = 'Earlier notes';
+                return;
+            }
+            previous.disabled = true;
+            try {
+                const text = await voiceEarlierNotes(review);
+                if (!deck.current() || book.key !== voiceWorkKey(review)) return;
+                previous.textContent = 'Hide earlier notes';
+                if (text) earlier.append(voiceButton('Copy earlier notes', e => {
+                    if (e.isTrusted && deck.current() && book.key === voiceWorkKey(review)) copyTextWithFeedback(e.currentTarget as HTMLButtonElement, text);
+                }, 'quiet'), voicePassage('Earlier notes', text, 'pre'));
+                else earlier.append(voiceNode('div', 'sub', 'No notes found on other revisions.'));
+            } catch (_) { deck.status('Could not load earlier notes.'); }
+            finally { previous.disabled = false; }
+        }, 'quiet', 'Read saved tasks and local drafts from other revisions of this review');
         let pending: Record<string, string> | undefined;
         function act(args: Record<string, unknown>) {
             const result = voiceNoteAction(deck, args, true);
             if (result.error) deck.status(result.error);
             return !result.error;
+        }
+        function undoButton(id: string, action: string) {
+            return voiceButton('Undo edit', () => {
+                if (id !== book.editing) act({ id, action });
+            }, 'quiet', 'Restore the wording before the guide edited it');
         }
         function cancel() {
             editor.hidden = true;
@@ -15812,6 +15881,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 }, 'quiet'));
                 if (!removed) {
                     if (remote?.conflict !== 'unconfirmed') line.append(voiceButton('Edit', () => edit(draft, true), 'quiet'));
+                    if (draft.previous) line.append(undoButton(id, 'undo_draft'));
                     if (!remote?.conflict) line.append(voiceButton(remote ? 'Propose deletion' : 'Delete draft', () => {
                         if (id !== book.editing) act({ action: 'delete_draft', id });
                     }, 'quiet'));
@@ -15848,9 +15918,11 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 voiceButton('Edit', () => edit(note), 'quiet'), voiceButton('Remove', () => {
                     if (book.editing !== note.id) act({ action: 'remove', id: note.id });
                 }, 'quiet'));
+                if (note.previous) line.append(undoButton(note.id, 'undo'));
                 item.append(voicePassage(note.id, note.text, 'pre' + (note.done ? ' finished' : '')), line);
                 list.append(item);
             }
+            if (book.key) list.append(previous, earlier);
         };
         book.render();
         return root;
@@ -38704,7 +38776,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(voiceNoteAction(deck, { action: 'reopen', id: 'W1' }).note?.done, false);
             ackAssert(voiceNoteAction(deck, { action: 'remove', id: 'W1' }).error, 'model cannot erase tasks');
             ackAssert(voiceNoteAction(deck, { action: 'publish', id: 'W1' }).error);
-            const text = await voiceMarkdown(review, deck.notebook!, true);
+            const text = await voiceMarkdown(review, deck.notebook!, 'tasks');
             ackAssert(text.includes('- [ ] W1') && text.includes('Test both cases.') && text.includes('L41'));
             ackEq(voiceNotebook({ ...review, head: review.base }).work.notes.length, 0);
             ackEq(voiceNotebook({ ...review, base: review.head }).work.notes.length, 0);
@@ -38714,6 +38786,47 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         } finally {
             GM_getValue = get;
             GM_setValue = put;
+            getCurrentGitHubLogin = login;
+        }
+    });
+
+    ackTest('Agent rewrites are reversible and past revisions stay read-only for the same viewer and PR', async () => {
+        const saved: Record<string, unknown> = {};
+        const get = GM_getValue, put = GM_setValue, list = GM_listValues, login = getCurrentGitHubLogin;
+        GM_getValue = fixtureSettings(saved);
+        GM_listValues = () => [VOICE_WORK_PREFIX + 'invalid', ...Object.keys(saved)];
+        GM_setValue = (key, value) => { saved[key] = value; };
+        getCurrentGitHubLogin = () => 'viewer';
+        try {
+            const review = voiceFixture();
+            const deck = testDouble<VoiceDeck>({ review, notebook: voiceNotebook(review), current: () => true,
+                position: voicePosition(review, '2.1', 'R42')!, status() {} });
+            const run = (action: string, id = '', text = '', manual = false) => voiceNoteAction(deck, { action, id, text }, manual);
+            run('todo', '', 'My own words.', true);
+            run('draft', '', 'My own draft.', true);
+            run('revise', 'W1', 'Shorter');
+            run('revise_draft', 'D2', 'Draft changed');
+            run('revise', 'W1', 'Shortest');
+            run('revise_draft', 'D2', 'Draft changed again');
+            deck.notebook = voiceNotebook(review);
+            ackAssert(!JSON.stringify([run('list'), run('list_drafts')]).includes('My own'), 'undo text is local');
+            ackAssert(!(await voiceMarkdown(review, deck.notebook)).includes('My own'), 'no undo history in handoff');
+            ackAssert(run('undo', 'W1').error && run('undo_draft', 'D2').error, 'only the reviewer can restore wording');
+            ackEq(run('undo', 'W1', '', true).note?.text, 'My own words.');
+            run('undo_draft', 'D2', '', true);
+            ackEq(run('list_drafts').drafts?.[0]?.text, 'My own draft.');
+            ackEq(await voiceEarlierNotes(review), '', 'current notes are separate');
+            const updated = { ...review, head: review.base };
+            const earlier = await voiceEarlierNotes(updated);
+            for (const term of [review.head, 'My own words.', 'My own draft.', 'test.cc', 'R42']) ackAssert(earlier.includes(term), term);
+            ackEq(voiceNotebook(updated).work.notes.length, 0);
+            ackEq(await voiceEarlierNotes({ ...updated, scope: 'org/other#12' }), '');
+            getCurrentGitHubLogin = () => 'someone-else';
+            ackEq(await voiceEarlierNotes(updated), '');
+        } finally {
+            GM_getValue = get;
+            GM_setValue = put;
+            GM_listValues = list;
             getCurrentGitHubLogin = login;
         }
     });
@@ -38754,7 +38867,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const markdown = await voiceMarkdown(review, notebook);
             ackAssert(markdown.includes('P1 · Proposed deletion') && markdown.includes('P2 · Proposed edit'));
             ackAssert(markdown.includes('Proposed change') && markdown.includes('#discussion_r2'));
-            ackAssert(!(await voiceMarkdown(review, notebook, true)).includes('Same question'));
+            ackAssert(!(await voiceMarkdown(review, notebook, 'tasks')).includes('Same question'));
             ackEq(run('restore_draft', 'P1').state, 'Original');
             ackEq(run('restore_draft', 'P2').state, 'Original');
             ackEq(nodes[1].body, 'Same question');

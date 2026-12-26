@@ -375,6 +375,10 @@ try {
     await draft.getByText('Does this cover zero?', { exact: true }).waitFor();
     await page.evaluate(() => window.fixture.note('revise_draft', 'Could we try zero too?', 'D2'));
     await draft.getByText('Could we try zero too?', { exact: true }).waitFor();
+    await draft.getByRole('button', { name: 'Undo edit' }).click();
+    await draft.getByText('Does this cover zero?', { exact: true }).waitFor();
+    await page.evaluate(() => window.fixture.note('revise_draft', 'Could we try zero too?', 'D2'));
+    await draft.getByText('Could we try zero too?', { exact: true }).waitFor();
     await page.evaluate(() => window.fixture.note('delete_draft', '', 'D2'));
     await draft.getByText('Removed locally', { exact: false }).waitFor();
     await draft.getByRole('button', { name: 'Undo' }).click();
