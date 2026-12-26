@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.507
+// @version      1.508
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -16568,9 +16568,15 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         deck.status(`${note.id} · ${action === 'remove' ? 'Removed' : note.done ? 'Done' : 'TODO'} · ${voiceExcerpt(note.text, 105)}`);
         return { note: voiceTaskForAgent(note), saved: book.key ? 'local' : 'until the guide closes' };
     }
-    function voiceLocationLabel(position) {
+    function voiceLocationLabel(position, code = (text) => text) {
         const { commit, stop, row } = position;
-        return [voiceStopId(position), commit?.sha.slice(0, 10), stop?.path, row && voiceRowLabel(row)].filter(Boolean).join(' · ') || 'Overview';
+        return [voiceStopId(position), commit?.sha.slice(0, 10), stop?.path, row && code(voiceRowLabel(row))].filter(Boolean).join(' · ') || 'Overview';
+    }
+    // Keep template arguments and pointers readable when the copied text is rendered
+    function inlineCode(text) {
+        const fence = codeFenceForText(text, 1);
+        const pad = text.includes('`') ? ' ' : '';
+        return fence + pad + text + pad + fence;
     }
     function voiceGuideMarkdown(review) {
         const parts = [];
@@ -16581,12 +16587,12 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         const label = (name, value) => value ? '**' + name + '** · ' + value : '';
         const citation = (name, ref) => {
             const pos = ref && voicePosition(review, ref.id, ref.line);
-            return pos ? label(name, voiceLocationLabel(pos)) : '';
+            return pos ? label(name, voiceLocationLabel(pos, inlineCode)) : '';
         };
         section('Overview', review.opening, label('Before', review.before), label('After', review.after), review.sampled ? 'The guide used excerpts.' : '', ...review.terms || []);
         section('PR description', review.description && fencedBlock(review.description, 'markdown'));
         section('Related work', ...review.related.map(item => fencedBlock(item, 'markdown')));
-        section('Trace', ...review.flow?.map((s, i) => `${i + 1}. ${s.label} · ${voiceLocationLabel(s.position)}`) || []);
+        section('Trace', ...review.flow?.map((s, i) => `${i + 1}. ${s.label} · ${voiceLocationLabel(s.position, inlineCode)}`) || []);
         for (const c of review.commits) {
             const check = c.check;
             section(`Commit ${c.number}${c.historical ? ' (historical)' : ''} · ${c.sha}`, voiceCommitUrl(review, c), fencedBlock(c.message), c.pitch, c.patch ? '' : 'Patch unavailable.', label('Example', check?.example), label('Prediction', check?.expect), label('Probe', check?.probe), label('Alternative', check?.alternative), citation('Key line', check?.change), citation('Test', check?.test));
@@ -16594,7 +16600,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 const moves = new Set([voiceMoveEvidence(c, stop)]);
                 for (const row of stop.changes)
                     moves.add(voiceMoveEvidence(c, stop, row));
-                const notes = [stop.id, stop.path, stop.heading, stop.why].filter(Boolean);
+                const notes = [stop.id, stop.path, stop.heading && inlineCode(stop.heading), stop.why].filter(Boolean);
                 for (const m of moves)
                     if (m)
                         notes.push(voiceMoveLabel(m), m.id + ' ' + m.line, m.differing.join(', '));
@@ -16608,7 +16614,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 parts.push('### ' + step.label + summary);
                 for (const op of step.operations) {
                     const lines = [...new Set([op.rows[0]?.key, op.rows.at(-1)?.key])].filter(Boolean).join('–');
-                    parts.push('- ' + [op.id, op.stop.id + ' ' + lines, op.summary || op.rows[0]?.text.trim(), op.why].filter(Boolean).join(' · '));
+                    parts.push('- ' + [op.id, op.stop.id + ' ' + lines, op.summary || (op.rows[0] && inlineCode(op.rows[0].text.trim())), op.why].filter(Boolean).join(' · '));
                 }
             }
         }
@@ -16641,7 +16647,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         for (const note of notes) {
             const at = voiceNotePosition(review, note);
             const url = at && await link(at);
-            const where = at ? voiceLocationLabel(at) : [note.sha, note.path, note.line].filter(Boolean).join(' · ');
+            const where = at ? voiceLocationLabel(at, inlineCode) : [note.sha, note.path, note.line].filter(Boolean).join(' · ');
             output.push(`- [${note.done ? 'x' : ' '}] ${note.id} · ${note.text.replace(/\n/g, '\n  ')}\n  ${where}${url ? '\n  ' + url : ''}`);
         }
         if (mode !== 'tasks') {
@@ -40679,6 +40685,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackAssert(text.includes('Matched · L3\n\n' + fencedBlock(source)));
         const moves = first.moves;
         ackEq(text, await voiceMarkdown(review, book));
+        const { row } = voicePosition(review, '2.1', 'R41');
+        row.text = '    std::vector<int*> seats; // `all` *';
+        const deck = testDouble({ review, notebook: book, position: {}, current: () => true, status() { } });
+        voiceNoteAction(deck, { action: 'todo', text: 'Check the type', target: '2.1', line: 'R41' }, true);
+        ackAssert((await voiceMarkdown(review, book, 'tasks')).includes('· `` R41 +    std::vector<int*> seats; // `all` * ``\n'), 'Markdown cannot hide a template argument or restyle a comment');
         ackAssert(!!moves && moves === first.moves, 'reuses the matches on the next export');
     });
     ackTest('Voice transcript preserves pauses, repeated words, interruptions and full generated text', async () => {
