@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.485
+// @version      1.486
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -15648,7 +15648,10 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
         return [brief, ...patches].join('\n\n');
     }
 
-    async function prepareVoiceReview(review: VoiceReview, signal: AbortSignal, stage: VoiceDeck['stage']) {
+    async function prepareVoiceReview(review: VoiceReview, signal: AbortSignal, stage: VoiceDeck['stage'], restoreKey?: string) {
+        const model = LLM_MODELS.openai, maxTokens = 8192;
+        const cache = isProviderAvailable('openai') && GM_getValue('llm_cache_enabled', true);
+        if (restoreKey && (!cache || !GM_getValue(restoreKey, ''))) return;
         if (JEV_SECRET_RE.test([review.description, review.title, ...review.commits.flatMap((c) => [c.message, c.patch])].join('\n'))) {
             throw new Error('Possible credential in this review. Voice preparation stopped before sending it to OpenAI.');
         }
@@ -15656,7 +15659,7 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
         const related = await voiceRelatedWork(review);
         signal.throwIfAborted();
         review.related = related;
-        stage(3, 'Planning the example, review order and test checks with OpenAI…');
+        if (!restoreKey) stage(3, 'Planning the example, review order and test checks with OpenAI…');
         const prompt = voiceTeaching(review) + `
 Prepare an interactive walkthrough. For each supplied test ID, explain the ordinary problem to someone who knows nothing about this project. Start with what a person is trying to do, what could go wrong, the starting state and a small concrete example. Avoid project names, identifiers, acronyms and specialist terms at this level. Explain every assumption, the old rule and why it matters before predicting the result. Define unfamiliar terms when zooming in. Ground any history in the evidence or say what is unknown.
 Return ONLY JSON like
@@ -15666,11 +15669,22 @@ For follow-up reviews, recap exactly what the viewer ACKed, including scope and 
 Use only test and operation IDs provided. Label operations setup, act or check and summarize them in everyday language. Preserve execution order, especially checks of the starting state before an action and repeated actions with different results. Leave missing postconditions or historical reasons open. Prioritize the plain problem and phase outline for every test before detailed operations.
 Use a brief check per commit when the patch supports it. Cite a changed decision line in this commit and a relevant changed assertion from any supplied commit when present. Leave absent anchors out. Do not invent a test. For test-only changes identify the regression that the assertion would catch.
 Use exact bracketed hunk IDs. Put the steps into a causal reading order within their original commit. Keep why short enough for a diagram. Optionally list changed line IDs to lead with the decisive lines or test assertion (L = removed, R = added). Remaining lines are supplied automatically. Keep commits distinct. Prioritize all pitches over details on large changes. Keep the result under 6500 tokens.`;
-        const result = await callLLM('openai', prompt, voicePlanInput(review), {
-            modelOverride: LLM_MODELS.openai, maxTokens: 8192, requestLabel: 'Voice review guide', signal, logContent: false,
+        const input = voicePlanInput(review);
+        const key = cache && buildPromptCacheKey('openai', model, prompt, input, '', maxTokens);
+        // Reopening a guide can revalidate GitHub evidence. It must never
+        // regenerate a paid plan or reconnect a microphone on a cache miss.
+        if (restoreKey && (key !== restoreKey || !GM_getValue('llm_cache_enabled', true))) return;
+        const result = restoreKey ? GM_getValue(restoreKey, '') : await callLLM('openai', prompt, input, {
+            modelOverride: model, maxTokens, requestLabel: 'Voice review guide', signal, logContent: false,
         });
         signal.throwIfAborted();
-        applyVoicePlan(review, parseLLMJsonObject(result));
+        try {
+            applyVoicePlan(review, parseLLMJsonObject(result));
+            if (key) review.planCacheKey = key;
+        } catch (error) {
+            if (key && GM_getValue(key, null) === result) GM_deleteValue(key);
+            throw error;
+        }
     }
 
     function voicePosition(review: VoiceReview, id: string, line = ''): VoicePosition | null {
@@ -15977,10 +15991,67 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
     // Only the checklist and explicitly staged work survive closing the guide.
     // Captions and the model's notes stay with this walkthrough.
     const VOICE_WORK_PREFIX = 'ack_review_work:v1:';
-    function voiceWorkKey(review: VoiceReview) {
+    function voiceWorkKey(review: VoiceReview, prefix = VOICE_WORK_PREFIX) {
         const user = getCurrentGitHubLogin().toLowerCase();
         if (!user || !isFullSha(review.head)) return '';
-        return VOICE_WORK_PREFIX + JSON.stringify([user, review.scope, review.base, review.head]);
+        return prefix + JSON.stringify([user, review.scope, review.base, review.head]);
+    }
+
+    // Store only positions and an exact cache reference. Never persist the
+    // transcript, raw code, unpublished replies or a microphone session here.
+    function voiceProgress(review: VoiceReview) {
+        const key = voiceWorkKey(review, 'ack_review_progress:v1:');
+        if (!key) return;
+        const stack = hashPrompt(JSON.stringify(review.commits.map(c => [c.sha, c.parent, hashPrompt(c.patch)])));
+        const prior = GM_getValue<VoiceProgress | null>(key, null);
+        const saved = prior?.stack === stack && Array.isArray(prior.seen) && typeof prior.location === 'string' ? prior : null;
+        // Hunk IDs and side-specific row keys survive the planner's reordering.
+        // Recover coverage in one pass instead of searching the patch per visit.
+        const ids = new Set(saved?.seen);
+        const seen = new Set<VoiceRow>();
+        if (ids.size) for (const commit of review.commits) {
+            for (const stop of commit.stops) for (const row of stop.changes) {
+                if (ids.has(stop.id + ' ' + row.key)) seen.add(row);
+            }
+        }
+        function threadKey(followUp?: string) {
+            const item = followUp && review.history?.threads.find(t => t.id === followUp);
+            return item ? hashPrompt(JSON.stringify([item.url, item.thread])) : '';
+        }
+        function resume(viewed: string) {
+            if (!saved) return;
+            const [id, line] = saved.location.split(' ');
+            const route = voicePosition(review, id, line);
+            if (!route || (viewed && viewed !== saved.viewed && !route.commit?.sha.startsWith(viewed))) return;
+            const { outline, followUp } = saved;
+            if (outline && voiceOutline(review, outline)) return { outline, route };
+            if (followUp && review.history && (followUp === 'history' || (saved.thread && saved.thread === threadKey(followUp)))) {
+                return { followUp, route };
+            }
+            return route;
+        }
+        let pending: VoicePosition | undefined, timer: number | undefined, viewed = '';
+        function flush() {
+            clearTimeout(timer);
+            if (!pending) return;
+            const { followUp, outline, route } = pending;
+            const record: VoiceProgress = {
+                stack, viewed, location: voiceStopId(route || pending),
+                outline, followUp, thread: threadKey(followUp), seen: [...ids], planCacheKey: review.planCacheKey,
+            };
+            pending = undefined;
+            try { GM_setValue(key, record); }
+            catch (_) { ackLogEvent('Review progress could not be saved'); }
+        }
+        function record(position: VoicePosition, restart = false) {
+            if (restart) ids.clear();
+            if (position.row && position.row.sign !== ' ') ids.add(voiceStopId(position));
+            pending = position;
+            viewed = pathCommitSha();
+            clearTimeout(timer);
+            timer = window.setTimeout(flush, 650);
+        }
+        return { seen, resume, record, flush, plan: saved?.planCacheKey };
     }
 
     function voiceNotebook(review: VoiceReview): VoiceNotebook {
@@ -17981,6 +18052,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const controls = voiceNode('div', 'bar note');
         const extra = voiceNode('div', 'extra');
         const progress = voiceSetup(button);
+        let bookmark: ReturnType<typeof voiceProgress>;
         const status = voiceNode('div', 'status sub');
         status.setAttribute('role', 'status');
         const focus = voiceNode('div', 'focus sub grow');
@@ -18000,7 +18072,10 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const deck: VoiceDeck = {
             panel, current, close, interrupt, prepare, results, search, annotate, updateFocus, history: [], position: {},
             readFocus: () => settledFocus?.anchor?.isConnected ? settledFocus : voiceFocus(point),
-            show: (...args) => voiceVisit(deck, content, nav, ...args),
+            show: (...args) => {
+                voiceVisit(deck, content, nav, ...args);
+                if (args[0] && current()) bookmark?.record(deck.position);
+            },
             jump: (position, remember = true) => deck.show(position, '', { remember, speak: true }),
             map: () => deck.show({}),
             status: (text: string) => { status.textContent = text; },
@@ -18123,6 +18198,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         }
         function close() {
             if (signal.aborted) return;
+            bookmark?.flush();
             lifetime.abort();
             deck.cancelPreparation?.();
             if (reading && (panel.contains(reading.button) || reading.button.closest('.ack-voice-card') || deck.call)) reading.stop();
@@ -18229,10 +18305,20 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const history = voiceButton('Follow-up', () => deck.jump({ followUp: 'history' }), 'quiet', 'Your previous ACK and posted suggestions');
         history.hidden = true;
         const map = voiceButton('Map', () => deck.review && deck.map(), 'quiet');
+        const restart = voiceButton('Start over', event => {
+            if (!event.isTrusted || !current() || !deck.review) return;
+            deck.history.length = 0;
+            deck.trail = voiceTrail(deck.review);
+            deck.show({}, '', { remember: false });
+            bookmark?.record({}, true);
+            restart.hidden = true;
+            deck.status('At the overview. Your notes and drafts are unchanged.');
+        }, 'quiet', 'Return to the overview and clear visited lines. Keep the guide, TODOs and drafts.');
+        restart.hidden = true;
         map.dataset.guideView = 'map';
         tests.dataset.guideView = 'tests';
         history.dataset.guideView = 'history';
-        view.append(map, tests, history, readPanel, focus,
+        view.append(map, tests, history, restart, readPanel, focus,
             voiceButton('Discuss', () => {
                 if (!deck.call?.ready) return deck.status('Start voice to discuss this focus.');
                 const current = deck.readFocus();
@@ -18294,7 +18380,10 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         }, { passive: true, capture: true, signal });
         window.addEventListener('resize', scheduleLabel, { passive: true, signal });
         document.addEventListener('visibilitychange', () => {
-            if (document.hidden) deck.call?.end('Voice ended when you left the tab. The guide is still here.');
+            if (document.hidden) {
+                bookmark?.flush();
+                deck.call?.end('Voice ended when you left the tab. The guide is still here.');
+            }
             else deck.resume();
         }, { signal });
         window.addEventListener('pagehide', close, { signal });
@@ -18309,23 +18398,37 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 if (!current()) return;
                 history.hidden = !review.history;
             }
+            const saved = voiceProgress(review);
+            if (saved?.plan) {
+                await prepareVoiceReview(review, signal, deck.stage, saved.plan).catch(() => undefined);
+                if (!current()) return;
+            }
             deck.review = review;
             captions.before(voiceNotebookControls(deck));
             readPanel.hidden = false;
             tests.hidden = !voiceTests(review).length;
-            deck.trail = voiceTrail(review);
+            deck.trail = voiceTrail(review, saved?.seen);
             lookup.hidden = false;
+            const viewed = pathCommitSha();
+            const resumed = saved?.resume(viewed);
+            const where = resumed && voiceStopId(resumed);
+            restart.hidden = !where && !deck.trail.seen.size;
             const missing = review.commits.filter((c) => !c.patch).length;
             const unavailable = !review.history && hasConcretePullRequest(review.repo);
-            const summary = (missing ? `${missing === 1 ? '1 patch' : missing + ' patches'} unavailable. The commit messages are included. ` : '') +
+            const summary = (where ? `Resumed at ${where}. ` : '') +
+                (missing ? `${missing === 1 ? '1 patch' : missing + ' patches'} unavailable. The commit messages are included. ` : '') +
                 (unavailable ? 'Discussion unavailable. ' : '');
-            deck.stage(3, summary + (isProviderAvailable('openai')
+            deck.stage(review.opening ? 4 : 3, summary + (review.opening
+                ? 'Saved guide ready. Choose Start voice to use your microphone.'
+                : isProviderAvailable('openai')
                 ? 'Choose Prepare & talk for voice, or Guide only to read without a microphone.'
                 : 'Set an OpenAI key to prepare a guide or start voice.'), true);
             deck.controls();
-            const viewed = pathCommitSha();
             const commit = viewed && review.commits.find((c) => c.sha.startsWith(viewed));
-            deck.show(commit ? { commit } : {});
+            if (resumed?.route) deck.history.push(resumed.route);
+            deck.show(resumed || (commit ? { commit } : {}), '', { remember: false });
+            // Opening another tab without moving must not overwrite a later visit.
+            bookmark = saved;
         }).catch((e) => {
             if (!current()) return;
             deck.failed = true;
@@ -39749,6 +39852,66 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         } finally {
             gmFetch = originalFetch;
         }
+    });
+
+    ackTest('Walkthrough resumes exact side, visited lines and test detours across guide reordering', () => {
+        const saved: Record<string, unknown> = {};
+        const get = GM_getValue, put = GM_setValue, login = getCurrentGitHubLogin, path = pathCommitSha;
+        GM_getValue = fixtureSettings(saved);
+        GM_setValue = (key, value) => { saved[key] = value; };
+        getCurrentGitHubLogin = () => 'viewer';
+        pathCommitSha = () => '';
+        try {
+            const review = voiceFixture();
+            const bookmark = voiceProgress(review)!;
+            const route = voicePosition(review, '2.1', 'L41')!;
+            bookmark.record(voicePosition(review, '1.1', 'L2')!);
+            bookmark.record(route);
+            bookmark.record({ outline: 'T1', route });
+            bookmark.flush();
+            ackAssert(!JSON.stringify(saved).includes('CountItems'), 'stores coordinates only');
+            const current = voiceFixture();
+            const fresh = voiceProgress(current)!;
+            voiceTests(current);
+            applyVoicePlan(current, { opening: 'A plan.', commits: [{ number: 1, steps: [{ id: '1.2' }] }] });
+            const resumed = fresh.resume('')!;
+            ackEq(resumed.outline, 'T1');
+            ackEq(resumed.route?.row?.text, 'assert(n == 1);');
+            ackEq(fresh.seen.size, 2);
+            ackAssert(fresh.seen.has(resumed.route!.row!));
+            ackEq(fresh.resume(current.commits[0].sha), undefined, 'an explicitly opened other commit takes priority');
+            ackEq(voiceProgress({ ...review, head: 'e'.repeat(40) })!.seen.size, 0);
+            ackEq(voiceProgress({ ...review, base: 'f'.repeat(40) })!.seen.size, 0);
+            const unavailable = voiceFixture();
+            unavailable.commits[1].patch = '';
+            ackEq(voiceProgress(unavailable)!.resume(''), undefined, 'never assign visits to a different patch');
+            getCurrentGitHubLogin = () => 'other';
+            ackEq(voiceProgress(current)!.seen.size, 0);
+            getCurrentGitHubLogin = () => '';
+            ackEq(voiceProgress(current), undefined);
+        } finally { GM_getValue = get; GM_setValue = put; getCurrentGitHubLogin = login; pathCommitSha = path; }
+    });
+
+    ackTest('A refreshed discussion cannot move a saved visit to an unrelated follow-up', () => {
+        const saved: Record<string, unknown> = {};
+        const get = GM_getValue, put = GM_setValue, login = getCurrentGitHubLogin;
+        GM_getValue = fixtureSettings(saved);
+        GM_setValue = (key, value) => { saved[key] = value; };
+        getCurrentGitHubLogin = () => 'viewer';
+        try {
+            const review = voiceFixture();
+            const thread = { id: 'F1', url: '#r1', thread: 'Please test zero', mine: true, original: '' };
+            review.history = testDouble<VoiceHistory>({ threads: [thread] });
+            const bookmark = voiceProgress(review)!;
+            const route = voicePosition(review, '1.1', 'L2')!;
+            bookmark.record({ followUp: 'F1', route });
+            bookmark.flush();
+            ackEq(voiceProgress(review)!.resume('')?.followUp, 'F1');
+            thread.url = '#r2';
+            const resumed = voiceProgress(review)!.resume('');
+            ackEq(resumed?.followUp, undefined);
+            ackEq(resumed?.row, route.row);
+        } finally { GM_getValue = get; GM_setValue = put; getCurrentGitHubLogin = login; }
     });
 
     ackTest('Review tasks pin exact lines, deduplicate and protect local edits across tabs', async () => {

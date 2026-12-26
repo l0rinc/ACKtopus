@@ -129,6 +129,7 @@ interface VoiceReview {
     history?: VoiceHistory;
     related: string[];
     sampled?: boolean;
+    planCacheKey?: string;
     opening?: string;
     before?: string;
     after?: string;
@@ -241,6 +242,17 @@ interface VoiceWork {
     next: number;
     notes: VoiceNote[];
     drafts?: VoiceDraft[];
+}
+
+interface VoiceProgress {
+    stack: string;
+    viewed: string;
+    location: string;
+    outline?: string;
+    followUp?: string;
+    thread?: string;
+    seen: string[];
+    planCacheKey?: string;
 }
 
 interface VoiceTurn {

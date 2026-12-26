@@ -335,7 +335,11 @@ try {
     }
     async function reload() {
         assert.deepEqual([...errors, ...await page.evaluate(() => window.fixture.errors)], []);
-        const saved = await page.evaluate(() => window.fixture.saved());
+        const saved = await page.evaluate(() => {
+            // Snapshot the userscript store after pagehide flushes a recent visit.
+            window.dispatchEvent(new PageTransitionEvent('pagehide'));
+            return window.fixture.saved();
+        });
         await page.reload();
         await boot(saved);
     }
@@ -980,6 +984,35 @@ try {
     await click('Close walkthrough and stop voice');
     await page.waitForFunction(() => window.fixture.narration.aborted === 2);
     assert.equal((await requests()).length, 2, 'at most one background message and no queued work after closing');
+    await page.evaluate(() => window.fixture.configure('llm_review_audio', false));
+    await reload();
+    await robot.click({ delay: 620 });
+    await click('Guide only');
+    await button('Start voice').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.fixture.order), ['plan']);
+    await click('Tests');
+    for (const step of ['T1', 'T1.check', 'T1.2']) await guide.locator(`[data-branch="${step}"]`).click();
+    await guide.locator('.test-card .line').click();
+    const coverage = () => guide.getByText(/changed lines visited/).innerText();
+    const visited = await coverage();
+    assert.doesNotMatch(visited, /^0 /);
+    await reload();
+    await robot.click({ delay: 620 });
+    await button('Start voice').waitFor();
+    await guide.locator('.line.selected').filter({ hasText: 'assert(count(n) == 5)' }).waitFor({ state: 'attached' });
+    assert.equal(await coverage(), visited);
+    assert.deepEqual(await page.evaluate(() => window.fixture.order), [], 'resume loads a verified plan without a planner call or a microphone');
+    await click('Close walkthrough and stop voice');
+    await page.evaluate(() => { window.fixture.revisedDescription = 'Revised approach.'; });
+    await robot.click({ delay: 620 });
+    await button('Guide only').waitFor();
+    assert.equal(await coverage(), visited, 'the patch is unchanged even though the plan input changed');
+    assert.deepEqual(await page.evaluate(() => window.fixture.order), [], 'no paid refresh on changed evidence');
+    await click('Start over');
+    assert.match(await coverage(), /^0 /);
+    await click('Copy review');
+    await page.waitForFunction(() => window.fixture.clipboard.includes('Check the final assertion.'));
+    await click('Close walkthrough and stop voice');
     assert.deepEqual([...errors, ...await page.evaluate(() => window.fixture.errors)], []);
 
     console.log('Voice walkthrough passed in isolated Chrome with a local WebRTC peer.');
