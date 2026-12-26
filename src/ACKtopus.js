@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.516
+// @version      1.517
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -1029,7 +1029,7 @@
     // The heading that carries the commit subject on single-commit pages.
     const COMMIT_TITLE_SELECTOR = '.commit-title, [data-testid="commit-title"], .bgColor-inset h2, .tmp-p-3 h2';
     // ACKtopus's own panels and dialogs.
-    const ACK_OVERLAY_SELECTOR = '#acktopus-analysis, #acktopus-queue, #ack-voice-review, .ack-voice-card, .ack-config-overlay, .ack-diff-dialog-overlay';
+    const ACK_OVERLAY_SELECTOR = '#acktopus-analysis, #acktopus-queue, #ack-voice-review, .ack-voice-card, .ack-review-hint, .ack-config-overlay, .ack-diff-dialog-overlay';
     const NO_CHANGES_MSG = 'No changes needed; text is already correct';
     const OVERVIEW_DESCRIPTION_EDIT_SELECTOR = 'button[data-dd-action-name="pull_requests.description.edit"], ' +
         'button[data-telemetry-action="pull_requests.description.edit"], button[aria-label="Edit description" i]';
@@ -8399,6 +8399,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return null;
     }
     function clearCacheForPR() {
+        lastReviewLines = undefined;
         const identity = promptCachePageIdentity();
         if (!identity)
             return 0;
@@ -8492,6 +8493,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return count;
     }
     function resetInMemoryCaches() {
+        lastReviewLines = undefined;
         purgeNarration();
         modelChecks.clear();
         _llmCacheEpoch++;
@@ -16185,12 +16187,17 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
     }
     // A line number can refer to very different code in the combined PR diff.
     // Highlight only when the displayed revision, path, side and text agree.
-    function voiceNativeCell(review, { commit, stop, row }, root = document) {
-        if (!commit || !row || !stop?.path || !/^[LR]\d+$/.test(row.key))
-            return null;
+    function voicePageCommit(review) {
         const sha = pathCommitSha();
-        if (sha ? !commit.sha.startsWith(sha) :
-            review.commits.length !== 1 || review.head !== commit.sha || review.head !== readHeadShaFromSSR())
+        if (!sha) {
+            const [only] = review.commits;
+            return review.commits.length === 1 && review.head === only.sha && review.head === readHeadShaFromSSR() ? only : null;
+        }
+        const matches = review.commits.filter(c => c.sha.startsWith(sha));
+        return matches.length === 1 ? matches[0] : null;
+    }
+    function voiceNativeCell(review, { commit, stop, row }, root = document) {
+        if (!commit || !row || !stop?.path || !/^[LR]\d+$/.test(row.key) || voicePageCommit(review) !== commit)
             return null;
         // GitHub can stream just a cell. Its line number is often in a sibling.
         const scope = isElementNode(root) ? root.closest('tr') || root : root;
@@ -16202,7 +16209,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 continue;
             const tr = cell.closest('tr');
             for (const code of tr ? ownDiffCells(tr, DIFF_CODE_CELL_SELECTOR) : []) {
-                const meta = getDiffSelectionLineMeta(code);
+                const meta = getDiffSelectionLineMeta(code, stop.path);
                 if (meta && meta.side + meta.lineNum === row.key && readCleanCodeCellText(code, true) === row.text &&
                     isVisible(code))
                     return code;
@@ -16210,8 +16217,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         }
         return null;
     }
-    // Only the checklist and explicitly staged work survive closing the guide.
-    // Captions and the model's notes stay with this walkthrough.
+    // Only the checklist and explicitly staged work go in the notebook on disk.
     const VOICE_WORK_PREFIX = 'ack_review_work:v1:';
     function voiceWorkKey(review, prefix = VOICE_WORK_PREFIX) {
         const user = getCurrentGitHubLogin().toLowerCase();
@@ -16220,6 +16226,9 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         return prefix + JSON.stringify([user, review.scope, review.base, review.head]);
     }
     const VOICE_PROGRESS_PREFIX = 'ack_review_progress:v1:';
+    // Keep live line tips in this tab only. Never carry over a transcript,
+    // screen selection, draft, or a reference to the page or the call.
+    let lastReviewLines;
     // Store only positions and an exact cache reference. Never persist the
     // transcript, raw code, unpublished replies or a microphone session here.
     function voiceProgress(review) {
@@ -16313,7 +16322,24 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             clearTimeout(timer);
             timer = window.setTimeout(flush, 650);
         }
-        return { seen, resume, record, flush, plan: saved?.planCacheKey };
+        function rememberLines(book) {
+            if (!book?.key || !review.planCacheKey || !GM_getValue('llm_cache_enabled', true) || book.key !== voiceWorkKey(review))
+                return;
+            const notes = new Map();
+            for (const turn of book.annotations) {
+                if (turn.pinned)
+                    notes.set(turn.at, { ...turn, text: voiceExcerpt(turn.text, 180) });
+            }
+            lastReviewLines = { key, plan: review.planCacheKey, notes: [...notes.values()] };
+        }
+        function restoreLines(book) {
+            // prepareVoiceReview has already revalidated the saved plan and
+            // the bookmark key includes the viewer and all the pinned patches.
+            if (book && lastReviewLines?.key === key && lastReviewLines.plan === review.planCacheKey &&
+                GM_getValue('llm_cache_enabled', true))
+                book.annotations.push(...lastReviewLines.notes);
+        }
+        return { seen, resume, record, flush, plan: saved?.planCacheKey, rememberLines, restoreLines };
     }
     function voiceNotebook(review) {
         const key = voiceWorkKey(review);
@@ -17061,6 +17087,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             input.value = '';
             pending = undefined;
             delete book.editing;
+            deck.resume?.();
         }
         function edit(note, draft = false) {
             if (pending)
@@ -17292,9 +17319,9 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         if (!review)
             return { error: 'Review is still loading.' };
         const note = voiceExcerpt(detail, 180);
-        const record = (at) => {
+        const record = (at, pinned = false) => {
             if (note)
-                deck.notebook?.annotations.push({ speaker: 'Guide', at: at || 'Overview', text: detail });
+                deck.notebook?.annotations.push({ speaker: 'Guide', at: at || 'Overview', text: detail, pinned });
         };
         if (action === 'focus') {
             const { anchor, ...focus } = deck.readFocus();
@@ -17366,8 +17393,8 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         const data = voicePositionData(review, dest);
         if (action === 'read')
             return data;
-        record(voiceStopId(dest));
-        const native = deck.show(dest, note, { remember: action !== 'back' });
+        record(voiceStopId(dest), !!dest.row && !!dest.stop && dest.row.sign !== ' ');
+        const native = deck.show(dest, note, { remember: action !== 'back', scroll: true });
         if (action === 'open' && deck.page)
             return { ...data, shown: await deck.page.open() };
         return { ...data, shown: native ? 'Walkthrough and matching GitHub line' : 'Walkthrough' };
@@ -17840,6 +17867,18 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
     font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
 }
 .ack-voice-row > td { padding:0 !important; white-space:normal }
+.ack-review-hint-row > td { padding:0 !important }
+.ack-review-hint-list { grid-column:1 / -1; min-width:0 }
+.ack-review-hint {
+    display:block; box-sizing:border-box; cursor:pointer; user-select:none;
+    width:100%; min-width:0; border:0; border-inline-start:2px solid var(--fgColor-accent,#79dfce);
+    padding:4px 12px; text-align:start; white-space:normal; overflow-wrap:anywhere;
+    font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+    color:var(--fgColor-default,#e6edf3); background:var(--bgColor-accent-muted,#112b39);
+}
+.ack-review-hint-row .ack-review-hint { contain:inline-size; max-width:calc(100vw - 72px) }
+.ack-review-hint strong { margin-inline-end:10px; color:var(--fgColor-accent,#79dfce) }
+.ack-review-hint:hover strong, .ack-review-hint:focus-visible strong { text-decoration:underline }
 .ack-voice-card.in-diff { contain:inline-size; width:min(var(--ack-line-width,660px),calc(100vw - 72px)); margin:6px 12px; padding:10px 14px }
 .ack-voice-card.in-diff .native-copy { display:none }
 .ack-voice-card.in-diff.compact .secondary, .ack-voice-card.in-diff.compact .nav .bar:nth-child(3) { display:none }
@@ -18301,8 +18340,200 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             return parent;
         return host;
     }
+    function reviewLineHints(review, commit) {
+        const numbers = new Set();
+        const files = new Map();
+        function add(position, text) {
+            if (!position || position.commit !== commit || !text)
+                return;
+            const { row, stop } = position;
+            if (!stop || !row || row.sign === ' ')
+                return;
+            numbers.add(row.key.slice(1));
+            let sides = files.get(stop.path);
+            if (!sides)
+                files.set(stop.path, sides = new Map());
+            sides.set(row.key, { position, text: voiceExcerpt(text, 180) });
+        }
+        for (const source of review.commits) {
+            const check = source.check;
+            if (check?.change && source === commit)
+                add(voicePosition(review, check.change.id, check.change.line), check.expect);
+            if (check?.test && check.test.id.startsWith(commit.number + '.'))
+                add(voicePosition(review, check.test.id, check.test.line), check.probe);
+        }
+        for (const stop of commit.stops)
+            add({ commit, stop, row: stop.changes[0] }, stop.why);
+        for (const step of review.flow || [])
+            add(step.position, step.label);
+        for (const test of voiceTests(review)) {
+            if (test.commit !== commit)
+                continue;
+            for (const op of test.operations) {
+                const row = op.rows.find(line => line.sign !== ' ');
+                add({ commit, stop: op.stop, row }, op.summary);
+            }
+        }
+        return { numbers, files, add };
+    }
+    function voicePageHints(deck) {
+        const commitRows = '[data-testid="commit-row-item"], [data-testid="timeline-commit-row"], .js-commits-list-item, ol.commit-group li, .TimelineItem .js-details-container';
+        const commits = new Map();
+        let route = '', prepared = false, consumed = 0;
+        let lines;
+        const hosts = new Map();
+        // React can reuse a row or remove just the source, leaving its sibling
+        // intact. Watch annotated rows and their immediate parents only.
+        const observer = new MutationObserver(records => {
+            const changed = new Set();
+            for (const record of records) {
+                for (const child of record.removedNodes) {
+                    if (isElementNode(child) && hosts.has(child))
+                        remove(child);
+                }
+                const target = isElementNode(record.target) ? record.target : record.target.parentElement;
+                if (!target || isAckOwnedMutationRoot(target))
+                    continue;
+                const row = target.closest('tr, ' + commitRows);
+                if (row && row.isConnected)
+                    changed.add(row);
+            }
+            for (const row of changed)
+                scan(row);
+        });
+        function remove(anchor) {
+            hosts.get(anchor)?.node.remove();
+            hosts.delete(anchor);
+        }
+        function clear() {
+            observer.disconnect();
+            for (const { node } of hosts.values())
+                node.remove();
+            hosts.clear();
+            commits.clear();
+            lines = undefined;
+            route = '';
+            consumed = 0;
+        }
+        function display(anchor, hints) {
+            const prior = hosts.get(anchor);
+            if (prior?.node.isConnected && prior.hints.length === hints.length &&
+                hints.every((hint, i) => hint.text === prior.hints[i].text && voiceStopId(hint.position) === voiceStopId(prior.hints[i].position)))
+                return;
+            remove(anchor);
+            if (!hints.length || !anchor.parentElement)
+                return;
+            const row = isHtmlTag(anchor, 'tr') ? anchor : null;
+            const node = row ? voiceNode('tr', 'ack-review-hint-row') : voiceNode('div', 'ack-review-hint-list');
+            node.dataset.ackDecoration = 'true';
+            const container = isHtmlTag(node, 'tr') ? node.insertCell() : node;
+            if (row && isHtmlTag(container, 'td'))
+                container.colSpan = [...row.cells].reduce((n, c) => n + c.colSpan, 0) || 1;
+            for (const { position, text } of hints) {
+                const button = voiceButton('', () => deck.jump(position), 'ack-review-hint');
+                const label = position.row?.key || 'Commit ' + position.commit.number;
+                button.append(voiceNode('strong', '', label), document.createTextNode(' ' + text));
+                container.append(button);
+            }
+            if (row)
+                row.before(node);
+            else if (anchor.matches('li'))
+                anchor.append(node);
+            else
+                anchor.after(node);
+            hosts.set(anchor, { node, hints });
+            observer.observe(anchor.parentElement, { childList: true });
+            observer.observe(anchor, { childList: true, subtree: true, characterData: true,
+                attributeFilter: ['data-line-number', 'data-line-anchor', 'data-diff-side', 'data-commit-link', 'href'] });
+        }
+        function scan(root) {
+            if (!deck.review || !deck.current() || route !== location.pathname)
+                return;
+            if (commits.size) {
+                const scope = isElementNode(root) && root.closest(commitRows) || root;
+                for (const row of qsa(scope, commitRows)) {
+                    const link = row.querySelector(row.matches('.js-details-container') ? 'code > a.markdown-title' : 'a[href*="/commit"], a[href*="/changes/"]');
+                    const href = row.getAttribute('data-commit-link') || (link?.closest(commitRows) === row && link.getAttribute('href'));
+                    const commit = href ? commits.get(pathCommitSha(href)) : undefined;
+                    display(row, commit?.pitch && !row.closest('form, a, [contenteditable=true]') ?
+                        [{ position: { commit }, text: commit.pitch }] : []);
+                }
+            }
+            if (!lines?.numbers.size)
+                return;
+            // Scan a fresh diff once. For streamed content resolve only the
+            // new rows, skipping uncited numbers before looking up file paths.
+            const rows = new Set();
+            const single = isElementNode(root) && root.closest('tr');
+            if (single)
+                rows.add(single);
+            else
+                for (const cell of qsa(root, '[data-line-number], [data-line-anchor]')) {
+                    const number = cell.dataset.lineNumber || cell.dataset.lineAnchor?.match(/[LR](\d+)$/)?.[1];
+                    const row = number && lines.numbers.has(number) && cell.closest('tr');
+                    if (row)
+                        rows.add(row);
+                }
+            const paths = new Map();
+            const pending = new Map();
+            for (const tr of rows) {
+                const file = tr.closest(DIFF_FILE_SELECTOR);
+                if (!file || file.closest('[hidden], [data-ack-compare-hidden="1"]'))
+                    continue;
+                if (!paths.has(file))
+                    paths.set(file, readDiffFilePath(file));
+                const path = paths.get(file);
+                const sides = lines.files.get(path);
+                const hints = [];
+                if (sides)
+                    for (const code of ownDiffCells(tr, DIFF_CODE_CELL_SELECTOR)) {
+                        const meta = getDiffSelectionLineMeta(code, path);
+                        const hint = meta && sides.get(meta.side + meta.lineNum);
+                        // Split view may repeat the same right-side anchor twice.
+                        if (hint && !hints.includes(hint) && hint.position.row?.text === readCleanCodeCellText(code, true) && isVisible(code))
+                            hints.push(hint);
+                    }
+                if (hints.length || hosts.has(tr))
+                    pending.set(tr, hints);
+            }
+            // Finish all visibility reads before inserting any extra rows.
+            for (const [tr, hints] of pending)
+                display(tr, hints);
+        }
+        function sync(review, native) {
+            const initial = route !== location.pathname || prepared !== !!review.opening;
+            if (initial) {
+                clear();
+                route = location.pathname;
+                prepared = !!review.opening;
+                if (!prepared)
+                    return;
+                if (!pathCommitSha())
+                    for (const c of review.commits)
+                        if (c.pitch)
+                            commits.set(c.sha, c);
+                const commit = voicePageCommit(review);
+                if (commit)
+                    lines = reviewLineHints(review, commit);
+            }
+            const notes = deck.notebook?.annotations || [];
+            while (lines && consumed < notes.length) {
+                const turn = notes[consumed++];
+                if (!turn.pinned)
+                    continue;
+                const [id, line] = turn.at.split(' ');
+                lines.add(voicePosition(review, id, line), turn.text);
+            }
+            if (initial)
+                scan(document);
+            else if (native)
+                scan(native);
+        }
+        return { sync, scan, clear };
+    }
     function voicePage(deck, view) {
         const card = deck.panel;
+        const hints = voicePageHints(deck);
         const row = voiceNode('tr', 'ack-voice-row');
         row.dataset.ackDecoration = 'true';
         const cell = row.insertCell();
@@ -18325,12 +18556,14 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         setCompact(true);
         view.append(expand, follow, link);
         let following = false, atThread = false;
+        let attachedCode = null;
         let destination;
         let waitingForLine;
         let href = Promise.resolve('');
         let retry;
         let sequence = 0;
         function detach() {
+            hints.clear();
             card.remove();
             row.remove();
         }
@@ -18364,7 +18597,10 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         // A manual Turbo visit can finish before the target row exists.
         // Inspect only the newly rendered subtree and leave scrolling to the reviewer.
         function restoreLine(root) {
-            if (!waitingForLine || root === document || !deck.review || !deck.panel.isConnected)
+            if (root === document || !deck.review)
+                return;
+            hints.scan(root);
+            if (!waitingForLine || !deck.panel.isConnected)
                 return;
             const target = waitingForLine;
             const native = voiceNativeCell(deck.review, target, root);
@@ -18414,6 +18650,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             const container = id && findReviewCommentHashTarget(id)?.closest(COMMENT_CONTAINER_SELECTOR);
             const comment = container ? reviewInsertionPoint(container) : null;
             const line = !comment && tr && !tr.closest('form, [hidden], [contenteditable=true]') ? tr : null;
+            hints.sync(review, native);
             waitingForLine = !line && !comment && code.row && commit &&
                 (viewed ? commit.sha.startsWith(viewed) : review.commits.length === 1) ? code : undefined;
             if (line) {
@@ -18432,13 +18669,15 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 place(comment || reviewInsertionPoint(reviewPageAnchor()));
             }
             const target = line ? native : card;
-            if (scroll && (!isInViewport(target) || target.getBoundingClientRect().top < 96)) {
+            if ((scroll === true || (scroll === 'line' && line)) && (!isInViewport(target) || target.getBoundingClientRect().top < 96)) {
                 target.scrollIntoView({ block: line ? 'center' : 'start', inline: 'nearest' });
             }
             if (editing && field.isConnected && field !== document.activeElement)
                 field.focus({ preventScroll: true });
-            if (changed || scroll || restored)
-                deck.annotate(line ? native : null);
+            const source = line ? native : null;
+            if (changed || scroll || restored || attachedCode !== source)
+                deck.annotate(source);
+            attachedCode = source;
             // A follow-up may cite a different commit. Keep the discussion on
             // screen until the reviewer explicitly asks to inspect the citation.
             atThread = !!comment;
@@ -18448,7 +18687,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 queueMicrotask(() => { if (serial === sequence)
                     void open(); });
             }
-            return native;
+            return source;
         }
         async function open() {
             const { review, position } = deck;
@@ -18483,7 +18722,9 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 if (!valid())
                     return 'Destination changed.';
                 if (matches()) {
-                    const native = render(true);
+                    // Never pull the reviewer back to the guide while a lazy
+                    // file needs to stay in view for its rows to arrive.
+                    const native = render('line');
                     if (native) {
                         deck.updateFocus();
                         deck.status(`GitHub · ${code.stop.path} · ${code.row.key}`);
@@ -18519,11 +18760,13 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             };
             return locate(0);
         }
-        return { render, restoreLine, open, detach, close, expand: () => setCompact(false) };
+        return { render, restoreLine, open, detach, close, expand: () => setCompact(false),
+            lostSource: () => !!attachedCode && (!attachedCode.isConnected || attachedCode.closest('tr') !== row.previousElementSibling) };
     }
-    function voiceVisit(deck, body, nav, position, note, { remember = true, speak = false } = {}) {
+    function voiceVisit(deck, body, nav, position, note, options = {}) {
         if (!position || !deck.review || !deck.current())
             return;
+        const { remember = true, speak = false, scroll = remember || speak } = options;
         if (reading && !reading.button.closest('.ack-review-audio') && deck.panel.contains(reading.button))
             reading.stop();
         const previous = deck.position;
@@ -18555,9 +18798,9 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             voiceShowMap(deck, body);
         voiceNavigation(deck, nav);
         const { commit, stop, row } = position;
-        const cell = deck.page?.render(previous !== position && (remember || !!position.stop || speak));
+        const cell = deck.page?.render(previous !== position && scroll);
         const target = position.followUp || position.outline;
-        if (target && (remember || speak)) {
+        if (target && scroll) {
             const branch = body.querySelector('[aria-expanded="true"][data-branch=' + CSS.escape(target) + ']');
             if (branch && !isInViewport(branch))
                 branch.scrollIntoView({ block: 'center' });
@@ -18672,9 +18915,13 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                     return interrupt();
                 suspended = false;
                 const viewed = pathCommitSha();
-                const next = viewed && viewed !== lastViewed && deck.review?.commits.find(c => c.sha.startsWith(viewed));
-                lastViewed = viewed;
-                if (next && deck.review && !openEdit() && voiceCodePosition(deck.review, deck.position).commit !== next) {
+                const next = viewed && viewed !== lastViewed && deck.review && voicePageCommit(deck.review);
+                // Keep the editor on its original citation. Save and Cancel
+                // resume here once the in-progress note is safe.
+                const deferred = next && openEdit();
+                if (!deferred)
+                    lastViewed = viewed;
+                if (next && deck.review && !deferred && voiceCodePosition(deck.review, deck.position).commit !== next) {
                     deck.show({ commit: next }, '', { remember: false });
                 }
                 else
@@ -18706,7 +18953,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             if (suspended || document.hidden)
                 return;
             // GitHub can remove the inline card or fold its file or thread
-            if (!isVisible(panel))
+            if (!isVisible(panel) || deck.page?.lostSource())
                 deck.page?.render();
             updateClock();
         }, 1000);
@@ -18768,6 +19015,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             if (signal.aborted)
                 return;
             bookmark?.flush();
+            bookmark?.rememberLines(deck.notebook);
             lifetime.abort();
             deck.cancelPreparation?.();
             if (reading && (panel.contains(reading.button) || deck.call))
@@ -18834,6 +19082,10 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                     deck.stage(0, deck.review.sampled ? 'Guide prepared from excerpts.' : 'Guide ready.');
                 }
                 if (talk && current() && !document.hidden) {
+                    if (openEdit() && pathCommitSha() !== lastViewed) {
+                        deck.stage(0, 'Save or cancel the open note to discuss the new commit.');
+                        return;
+                    }
                     reading?.stop();
                     const start = voiceStartPosition(deck.review, deck.position, pathCommitSha() || deck.readFocus().sha);
                     if (start !== deck.position)
@@ -19008,6 +19260,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             }
             deck.review = review;
             captions.before(voiceNotebookControls(deck));
+            saved?.restoreLines(deck.notebook);
             readPanel.hidden = false;
             tests.hidden = !voiceTests(review).length;
             deck.trail = voiceTrail(review, saved?.seen);
@@ -35633,7 +35886,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             .replace(/\r\n/g, '\n')
             .trim();
     }
-    function getDiffSelectionLineMeta(node) {
+    function getDiffSelectionLineMeta(node, knownPath = '') {
         const el = isElementNode(node) ? node : node?.parentElement;
         if (!el)
             return null;
@@ -35679,13 +35932,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const diffFile = codeCell.closest('[data-path], .diff-table, table[data-diff-anchor], table[aria-label^="Diff for:"], ' + DIFF_FILE_SELECTOR);
         const previewThread = codeCell.closest('[data-testid="review-thread"]');
         const inlineFileLink = previewThread?.querySelector('a.file-name-overflow');
-        const fileName = readDiffFilePath(diffFile) || (previewThread && overviewThreadLocation(previewThread)?.file) ||
+        const fileName = knownPath || readDiffFilePath(diffFile) || (previewThread && overviewThreadLocation(previewThread)?.file) ||
             inlineFileLink?.getAttribute('title') || inlineFileLink?.textContent?.trim() || '';
         return { codeCell, row, fileName, lineNum, side, anchorId, lineEl };
     }
     // Diff tables include whole discussion threads between code rows. A
     // selection can cross one even when both endpoints are ordinary code.
-    const PRIVATE_SELECTION_SELECTOR = `textarea, input:not([type="checkbox"]), [contenteditable="true"], .js-pending-review-comment, [data-testid="pending-badge"], .ack-voice-card, #ack-voice-review, ${COMMENT_DRAFT_SELECTOR}`;
+    const PRIVATE_SELECTION_SELECTOR = `textarea, input:not([type="checkbox"]), [contenteditable="true"], .js-pending-review-comment, [data-testid="pending-badge"], .ack-voice-card, .ack-review-hint, #ack-voice-review, ${COMMENT_DRAFT_SELECTOR}`;
     const MIXED_SELECTION_SELECTOR = `${PRIVATE_SELECTION_SELECTOR}, ${MARKDOWN_BODY_SELECTOR}, ${COMMENT_CONTAINER_SELECTOR}`;
     // A triple-click ends at the start of the next block, often in another
     // comment. Move that end back to the last text that is actually selected.
@@ -36343,6 +36596,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         if (commits.length === 0)
             return;
         for (const c of commits) {
+            // GitHub can mount or replace the expanded message long after
+            // the title and its lightbulb. Check the two targets separately.
+            const msgLink = c.el.querySelector('a[href*="/changes/"], a[href*="/commits/"], a.markdown-title, a[href*="/commit/"]');
+            if (!c.el.querySelector('.ack-read-aloud'))
+                addCommitRowReader(c.el, msgLink, c.msg);
             // Guard: check the entire commit row element for existing button
             if (c.el.querySelector('.ack-commit-explain'))
                 continue;
@@ -36453,12 +36711,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 }
             });
             // Insert before the commit message link for consistent positioning
-            const msgLink = c.el.querySelector('a[href*="/changes/"], a[href*="/commits/"], a.markdown-title, a[href*="/commit/"]');
             if (msgLink)
                 msgLink.before(btn);
             else
                 c.el.prepend(btn);
-            addCommitRowReader(c.el, msgLink, c.msg);
         }
     }
     function addSingleCommitExplainButton(root = document) {
@@ -40395,6 +40651,43 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             gmFetch = originalFetch;
         }
     });
+    ackTest('Voice line notes reopen only in this tab for the same account, plan and complete patches', () => {
+        const login = getCurrentGitHubLogin, get = GM_getValue, prior = lastReviewLines;
+        const prefs = {};
+        getCurrentGitHubLogin = () => 'viewer';
+        GM_getValue = fixtureSettings(prefs);
+        try {
+            const review = voiceFixture();
+            review.planCacheKey = 'prepared';
+            const book = voiceNotebook(review);
+            book.annotations.push({ at: '1.1 L2', speaker: 'Guide', text: 'Before', pinned: true }, { at: '1.1 L2', speaker: 'Guide', text: 'Latest', pinned: true }, { at: 'Selection', speaker: 'Guide', text: 'Do not cache' });
+            book.turns.push({ at: '1.1 L2', speaker: 'Me', text: 'Private' });
+            voiceProgress(review).rememberLines(book);
+            const restored = (current = review) => {
+                const next = voiceNotebook(current);
+                voiceProgress(current).restoreLines(next);
+                ackEq(next.turns.length, 0);
+                return next.annotations.map(t => t.text);
+            };
+            ackDeepEq(restored(), ['Latest']);
+            ackDeepEq(restored({ ...review, planCacheKey: 'edited' }), []);
+            ackDeepEq(restored({ ...review, planCacheKey: undefined }), []);
+            const partial = voiceFixture();
+            partial.planCacheKey = review.planCacheKey;
+            partial.commits[0].patch = '';
+            ackDeepEq(restored(partial), []);
+            getCurrentGitHubLogin = () => 'another';
+            ackDeepEq(restored(), []);
+            getCurrentGitHubLogin = () => 'viewer';
+            prefs.llm_cache_enabled = false;
+            ackDeepEq(restored(), []);
+        }
+        finally {
+            GM_getValue = get;
+            getCurrentGitHubLogin = login;
+            lastReviewLines = prior;
+        }
+    });
     ackTest('Walkthrough resumes exact side, visited lines and test detours across guide reordering', () => {
         const saved = {};
         const get = GM_getValue, put = GM_setValue, login = getCurrentGitHubLogin, path = pathCommitSha;
@@ -40925,6 +41218,95 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         }
         finally {
             host.remove();
+        }
+    });
+    ackTest('Inline guide tips follow split diff replacements, keep source intact and detach cleanly', async () => {
+        const review = voiceFixture();
+        const oldUrl = location.href;
+        const host = document.createElement('div');
+        const book = voiceNotebook(review);
+        const deck = testDouble({ review, notebook: book, current: () => true });
+        const hints = voicePageHints(deck);
+        setMarkup(host, '<div data-testid="diff-file" data-path="test.cc"><table><tr>' +
+            '<td id="diff-1aL41" data-line-number="41"></td><td class="blob-code">assert(n == 1);</td>' +
+            '<td id="diff-1aR42" data-line-number="42"></td><td class="blob-code">assert(count == 2);</td></tr></table></div>');
+        const source = host.querySelector('tr');
+        const layout = (tr) => {
+            for (const cell of tr.querySelectorAll('td'))
+                cell.getBoundingClientRect = () => new DOMRect(0, 0, 100, 24);
+        };
+        const tips = () => qsa(host, '.ack-review-hint').map(el => el.textContent);
+        layout(source);
+        document.body.append(host);
+        try {
+            history.replaceState(null, '', '/org/demo/pull/12/changes/' + review.head);
+            hints.sync(review);
+            ackDeepEq(tips(), []);
+            applyVoicePlan(review, { opening: 'Overview', flow: [
+                    { id: '2.1', line: 'L41', label: 'Before' }, { id: '2.1', line: 'R42', label: 'After' },
+                ] });
+            hints.sync(review);
+            const tip = host.querySelector('.ack-review-hint-row');
+            for (let n = 0; n < 5; n++)
+                hints.scan(source);
+            ackAssert(tip && tip === host.querySelector('.ack-review-hint-row'), 'no repeated writes');
+            ackDeepEq(tips(), ['L41 Before', 'R42 After']);
+            ackEq(source.textContent, 'assert(n == 1);assert(count == 2);');
+            source.cells[1].textContent = 'changed';
+            await Promise.resolve();
+            ackDeepEq(tips(), ['R42 After']);
+            const replacement = source.cloneNode(true);
+            source.replaceWith(replacement);
+            await Promise.resolve();
+            ackDeepEq(tips(), [], 'GitHub removed only the source row');
+            replacement.append(replacement.cells[2].cloneNode(true), replacement.cells[3].cloneNode(true));
+            layout(replacement);
+            hints.scan(replacement.querySelector('.blob-code'));
+            ackDeepEq(tips(), ['R42 After'], 'split cells can share a single right-side anchor');
+            hints.clear();
+            ackEq(host.querySelector('.ack-review-hint-row'), null);
+            history.replaceState(null, '', '/org/demo/pull/12/changes');
+            hints.sync(review);
+            ackDeepEq(tips(), [], 'no commit-specific hints in a multi-commit aggregate diff');
+        }
+        finally {
+            hints.clear();
+            host.remove();
+            history.replaceState(null, '', oldUrl);
+        }
+    });
+    ackTest('A prepared review puts each commit pitch by its own GitHub title and clears reused rows', async () => {
+        const review = voiceFixture();
+        applyVoicePlan(review, { opening: 'Overview', commits: [{ number: 1, pitch: 'Keep the helper.' }] });
+        const oldUrl = location.href;
+        const host = document.createElement('ul');
+        const link = '/org/demo/pull/12/changes/' + review.commits[0].sha;
+        setMarkup(host, `<li data-testid="commit-row-item" data-commit-link="${link}"><h4><a href="${link}">Title</a></h4></li>` +
+            `<li data-testid="timeline-commit-row"><a href="${link}">Title</a></li>` +
+            `<li class="TimelineItem"><div class="js-details-container"><code><a class="markdown-title" href="${link}">Title</a></code></div></li>`);
+        let jump;
+        const deck = testDouble({ review, current: () => true, jump: (pos) => { jump = pos; } });
+        const hints = voicePageHints(deck);
+        try {
+            history.replaceState(null, '', '/org/demo/pull/12/commits');
+            document.body.append(host);
+            hints.sync(review);
+            hints.scan(host);
+            const buttons = qsa(host, '.ack-review-hint');
+            ackEq(buttons.length, 3);
+            ackEq(textWithoutAcktopusDecorations(host), 'TitleTitleTitle');
+            buttons[0].click();
+            ackAssert(jump?.commit === review.commits[0], 'jumps to the cited commit');
+            host.firstElementChild.setAttribute('data-commit-link', '/org/demo/pull/12/changes/' + review.head);
+            await Promise.resolve();
+            ackEq(host.querySelectorAll('.ack-review-hint').length, 2);
+            hints.clear();
+            ackEq(host.querySelectorAll('.ack-review-hint').length, 0);
+        }
+        finally {
+            hints.clear();
+            host.remove();
+            history.replaceState(null, '', oldUrl);
         }
     });
     ackTest('Voice highlights a GitHub line only on the exact commit, side and text', () => {
@@ -51927,6 +52309,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             }
             ackEq(rows[0].el.querySelector('.ack-read-aloud'), null);
             ackEq(rows[1].el.querySelectorAll(':scope > .ack-read-aloud').length, 1);
+            const description = voiceNode('div', 'commit-desc', 'Why we moved it.');
+            rows[0].el.append(description);
+            addCommitListExplainButtons();
+            addCommitListExplainButtons();
+            ackEq(description.querySelectorAll('.ack-read-aloud').length, 1);
+            ackEq(rows[0].el.querySelectorAll('.ack-commit-explain').length, 1);
         }
         finally {
             parseCommitsFromPage = parse;

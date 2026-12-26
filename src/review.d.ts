@@ -258,6 +258,7 @@ interface VoiceTurn {
     speaker: string;
     at: string;
     text: string;
+    pinned?: boolean;
 }
 
 interface VoiceNotebook {
@@ -284,6 +285,12 @@ interface VoiceNoteResult {
     drafts?: (VoiceEntry & { removed: boolean; fromGitHub: boolean; conflict?: string })[];
 }
 
+interface VoiceVisitOptions {
+    remember?: boolean;
+    speak?: boolean;
+    scroll?: boolean;
+}
+
 interface VoiceDeck {
     panel: HTMLElement;
     results: HTMLElement;
@@ -297,6 +304,7 @@ interface VoiceDeck {
         render(scroll?: boolean): Element | null;
         collapse(hidden: boolean): void;
         restoreLine(root: Document | Element): void;
+        lostSource(): boolean;
         open(): Promise<string>;
         detach(): void;
         close(): void;
@@ -317,7 +325,7 @@ interface VoiceDeck {
     annotate(element?: Element | null, text?: string): void;
     readFocus(): VoiceFocus;
     updateFocus(): void;
-    show(position: VoicePosition | null | undefined, note?: string, options?: { remember?: boolean; speak?: boolean }): boolean | undefined;
+    show(position: VoicePosition | null | undefined, note?: string, options?: VoiceVisitOptions): boolean | undefined;
     jump(position: VoicePosition | null | undefined, remember?: boolean): void;
     map(): void;
     status(message: string): void;

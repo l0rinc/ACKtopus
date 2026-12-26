@@ -81,7 +81,7 @@ function installFixture() {
         opening: 'Seat four is the fifth seat.',
         before: 'We numbered the seats starting at zero. '.repeat(10) + 'The old count missed the last seat.',
         after: 'Count the last seat too.',
-        commits: [{ number: 1, pitch: 'Count from zero.', check: {
+        commits: [{ number: 1, pitch: 'Count from zero.', steps: [{ id: '1.1', why: 'Include the last seat.', lines: ['R2'] }], check: {
             example: 'Stand at the fourth index.', expect: 'There are five seats.', probe: 'Check the first index.',
             alternative: 'Store the size instead.', change: { id: '1.1', line: 'R2' }, test: { id: '2.1', line: 'R4' },
         } }],
@@ -440,6 +440,44 @@ try {
     await click('Guide only');
     await button('Start voice').waitFor();
     assert.deepEqual(await page.evaluate(() => window.fixture.order), ['plan']);
+    const lineTip = page.locator('tr.ack-review-hint-row .ack-review-hint');
+    await lineTip.filter({ hasText: 'Include the last seat.' }).waitFor();
+    await lineTip.click();
+    assert.equal(await page.locator('[data-ack-voice-line]').textContent(), '    return n + 1;');
+    await exitReview.click();
+    assert.equal(await page.locator('.ack-review-hint, .ack-voice-card, [data-ack-voice-line]').count(), 0);
+    await page.locator('.blob-code').evaluate((el: HTMLElement) => {
+        el.closest('table')!.style.marginTop = '200vh';
+        el.scrollIntoView = () => window.fixture.errors.push('Scrolled on a saved line restore');
+    });
+    await robot.click({ delay: 620, modifiers: ['Shift'] });
+    await lineTip.filter({ hasText: 'Include the last seat.' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.fixture.order), ['plan'], 'tips restored without replanning or microphone access');
+    assert.equal(await page.locator('tr.ack-review-hint-row').count(), 1);
+    await page.locator('.blob-code').evaluate((el: HTMLElement) => {
+        el.closest('table')!.style.marginTop = '';
+        Reflect.deleteProperty(el, 'scrollIntoView');
+    });
+    // React can keep the URL and swap just the table or the selected row.
+    // Replace only native markup, as React would on a split-view change.
+    await page.locator('.blob-code').evaluate(cell => {
+        const table = cell.closest('table')!;
+        const next = document.createElement('table');
+        next.insertRow().replaceWith(cell.closest('tr')!.cloneNode(true));
+        next.querySelector('[data-ack-voice-line]')!.removeAttribute('data-ack-voice-line');
+        table.replaceWith(next);
+    });
+    await page.locator('tr:has([data-ack-voice-line]) + .ack-voice-row .ack-voice-card').waitFor();
+    await lineTip.filter({ hasText: 'Include the last seat.' }).waitFor();
+    await page.locator('.blob-code').evaluate(cell => {
+        const row = cell.closest('tr')!;
+        const fresh = row.cloneNode(true) as HTMLElement;
+        fresh.querySelector('[data-ack-voice-line]')!.removeAttribute('data-ack-voice-line');
+        row.replaceWith(fresh);
+    });
+    await page.locator('tr:has([data-ack-voice-line]) + .ack-voice-row .ack-voice-card').waitFor();
+    await lineTip.filter({ hasText: 'Include the last seat.' }).waitFor();
+    assert.equal(await page.locator('.blob-code').textContent(), '    return n + 1;');
     await click('Map');
     const panelReader = button('Read aloud · Current view');
     const enable = page.getByRole('dialog', { name: 'Enable Gemini narration' });
@@ -553,6 +591,7 @@ try {
     await button('TODOs (1)').waitFor();
     await guide.locator('.line.selected').filter({ hasText: 'return n + 1' }).waitFor({ state: 'attached' });
     await page.locator('tr:has([data-ack-voice-line]) + .ack-voice-row .ack-voice-card').waitFor();
+    await lineTip.filter({ hasText: 'Keep both endpoints.' }).waitFor();
     assert.equal(await page.locator('.ack-voice-card').count(), 1);
     await page.waitForFunction(() => window.fixture.messages.some((m) => m.includes('response.create')));
     await click('+ TODO');
@@ -652,7 +691,10 @@ try {
                 const observer = new IntersectionObserver(entries => {
                     if (!entries.some(e => e.isIntersecting)) return;
                     observer.disconnect();
-                    file.append(table);
+                    setTimeout(() => {
+                        if (file.getBoundingClientRect().top > innerHeight) window.fixture.errors.push('Lost lazy file while retrying');
+                        file.append(table);
+                    }, 540);
                 });
                 observer.observe(file);
                 main.append(file);
@@ -870,7 +912,7 @@ try {
     assert.deepEqual([...errors, ...await page.evaluate(() => window.fixture.errors)], []);
     assert.deepEqual(await page.evaluate(() => window.fixture.order), ['plan', 'mic', 'live']);
     await click('Close walkthrough and stop voice');
-    assert.equal(await page.locator('.ack-voice-row, .ack-voice-card, [data-ack-voice-line]').count(), 0);
+    assert.equal(await page.locator('.ack-voice-row, .ack-voice-card, .ack-review-hint, [data-ack-voice-line]').count(), 0);
     const passage = 'Use std::optional<int>. Keep both branches.';
     const previous = (await requests()).length;
     const mountComment = (value: string, tab = page) => tab.evaluate(text => {
@@ -1163,13 +1205,35 @@ try {
     await page.evaluate(() => window.fixture.allowMicrophone());
     await button('Mute').waitFor();
     assert.match(await page.evaluate(() => window.fixture.start), /Resume at review stop 1\..*purpose of this commit.*Do not repeat the PR description/);
+    await page.evaluate(() => window.fixture.send('show', '1.1', 'R2', 'Check one more seat.'));
+    await lineTip.filter({ hasText: 'Check one more seat.' }).waitFor();
     await click('End');
+    await click('Close walkthrough and stop voice');
+    await robot.click({ delay: 620, modifiers: ['Shift'] });
+    await lineTip.filter({ hasText: 'Check one more seat.' }).waitFor();
+    assert.doesNotMatch(await page.evaluate(() => window.fixture.saved()), /Check one more seat/);
+    assert.deepEqual(await page.evaluate(() => window.fixture.order), ['mic', 'live']);
+    await click('+ TODO');
+    await taskInput.fill('An edit tied to the first commit');
+    await visit(second, 'viewer');
+    assert.equal(await taskInput.inputValue(), 'An edit tied to the first commit');
+    await click('Cancel');
+    assert.equal(await guide.getByLabel('Review commit', { exact: true }).evaluate((el: HTMLSelectElement) => el.selectedIndex), 2,
+        'after cancelling the note, use the commit that was opened during the edit');
+    await click('Start voice');
+    await page.waitForFunction(() => window.fixture.order.filter(x => x === 'mic').length === 2);
+    await page.evaluate(() => window.fixture.allowMicrophone());
+    await button('Mute').waitFor();
+    assert.match(await page.evaluate(() => window.fixture.start), /Resume at review stop 2\..*purpose of this commit/);
+    await click('End');
+    const nowVisited = await coverage();
     await click('Close walkthrough and stop voice');
     await reload(url);
     await page.evaluate(() => { window.fixture.revisedDescription = 'Revised approach.'; });
     await robot.click({ delay: 620 });
     await button('Guide only').waitFor();
-    assert.equal(await coverage(), visited, 'the patch is unchanged even though the plan input changed');
+    assert.equal(await coverage(), nowVisited, 'the patch is unchanged even though the plan input changed');
+    assert.equal(await lineTip.count(), 0, 'no stale guide after a description edit');
     assert.deepEqual(await page.evaluate(() => window.fixture.order), [], 'no paid refresh on changed evidence');
     await click('Start over');
     assert.match(await coverage(), /^0 /);
