@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.476
+// @version      1.477
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14936,6 +14936,11 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
         return link;
     }
 
+    function voicePinnedEvidence(thread: FollowUp) {
+        const [reason, ...lines] = (thread.evidence || 'No verified source excerpt.').split('\n');
+        return { reason, source: lines.join('\n') };
+    }
+
     function voiceShowHistory(deck: VoiceDeck, body: HTMLElement, id: string) {
         const review = deck.review!;
         const history = review.history;
@@ -14975,9 +14980,9 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
             if (t.assessment) card.append(voicePassage('Assessment', 'AI assessment · ' + t.assessment, 'hint'));
             if (open) {
                 if (t.original) card.append(voiceNode('div', 'tag note', 'Original context'), voiceReviewCode(t.original));
-                const [reason, ...source] = (t.evidence || 'No verified source excerpt.').split('\n');
+                const { reason, source } = voicePinnedEvidence(t);
                 card.append(voiceNode('div', 'tag note', 'Pinned head'), voicePassage('Pinned head', reason, 'pre'));
-                if (source.length) card.append(voiceReviewCode(source.join('\n'), false));
+                if (source) card.append(voiceReviewCode(source, false));
                 const actions = voiceNode('div', 'bar note');
                 actions.append(voiceReference('Thread ↗', t.url));
                 if (t.currentLine && t.path) actions.append(voiceReference('Source ↗',
@@ -15845,7 +15850,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         section('Overview', review.opening, label('Before', review.before), label('After', review.after),
             review.sampled ? 'The guide used excerpts.' : '', ...review.terms || []);
         section('PR description', review.description && fencedBlock(review.description, 'markdown'));
-        section('Related work', ...review.related);
+        section('Related work', ...review.related.map(item => fencedBlock(item, 'markdown')));
         section('Trace', ...review.flow?.map((s, i) => `${i + 1}. ${s.label} · ${voiceLocationLabel(s.position)}`) || []);
         for (const c of review.commits) {
             const check = c.check;
@@ -15854,7 +15859,8 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 label('Example', check?.example), label('Prediction', check?.expect), label('Probe', check?.probe),
                 label('Alternative', check?.alternative), citation('Key line', check?.change), citation('Test', check?.test));
             for (const stop of c.stops) {
-                const moves = new Set([c.moves?.get(stop), ...stop.changes.map(r => c.moves?.get(r))]);
+                const moves = new Set([voiceMoveEvidence(c, stop)]);
+                for (const row of stop.changes) moves.add(voiceMoveEvidence(c, stop, row));
                 const notes = [stop.id, stop.path, stop.heading, stop.why].filter(Boolean);
                 for (const m of moves) if (m) notes.push(voiceMoveLabel(m), m.id + ' ' + m.line, m.differing.join(', '));
                 parts.push('- ' + notes.filter(Boolean).join(' · '));
@@ -15877,9 +15883,11 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             section('Prior review', voiceHistoryBrief(review), h.baseline, h.changes && fencedBlock(h.changes, 'diff'),
                 ...new Set([h.vote?.url, h.codeAck?.url, h.decision?.url, h.objection?.url]));
             for (const t of h.threads) {
+                const { reason, source } = voicePinnedEvidence(t);
                 parts.push('### ' + [t.id, t.mine && 'Your thread', t.path, t.line].filter(Boolean).join(' · '),
                     t.url, fencedBlock(t.thread, 'markdown'), t.original && fencedBlock(t.original, 'diff'),
-                    label('Current evidence', t.evidence), label('Guide assessment', t.assessment), citation('Citation', t.anchor) || '');
+                    label('Current evidence', reason), source && fencedBlock(source),
+                    label('Guide assessment', t.assessment), citation('Citation', t.anchor) || '');
             }
         }
         return parts.filter(Boolean).join('\n\n');
@@ -39500,6 +39508,26 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(run('todo').note?.id, 'W4');
             ackEq(run('draft').id, 'D5');
         } finally { GM_getValue = get; GM_setValue = put; }
+    });
+
+    ackTest('Copy review includes unvisited moves and quotes external Markdown and pinned source', async () => {
+        const review = voiceFixture();
+        const book = voiceNotebook(review);
+        const related = 'Referenced #8 (closed) Prior work\n## Example\n```cpp\nexample();\n```';
+        const source = '# if CONFIG\n// ```\n# endif';
+        review.related = [related];
+        review.history = { partial: false, threads: [{ id: 'F1', thread: 'Done', mine: true, original: '', url: '',
+            evidence: 'Matched · L3\n' + source }] };
+        const first = review.commits[0];
+        await voiceMarkdown(review, book, 'tasks');
+        ackAssert(!first.moves, 'copying just the checklist does not scan the patches');
+        const text = await voiceMarkdown(review, book);
+        ackAssert(text.includes('3 identical lines from source.cc'));
+        ackAssert(text.includes(fencedBlock(related, 'markdown')));
+        ackAssert(text.includes('Matched · L3\n\n' + fencedBlock(source)));
+        const moves = first.moves;
+        ackEq(text, await voiceMarkdown(review, book));
+        ackAssert(!!moves && moves === first.moves, 'reuses the matches on the next export');
     });
 
     ackTest('Voice transcript preserves pauses, repeated words, interruptions and full generated text', async () => {
