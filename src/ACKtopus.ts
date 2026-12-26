@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.453
+// @version      1.454
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -8584,6 +8584,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         repoDefaultBranchRequests.clear();
         for (const record of jevPublicChecks.values()) clearTimeout(record.timer);
         jevPublicChecks.clear();
+        refreshJevPublicStatus();
         pullRequestSizeQueue.length = 0;
         pendingPullRequestSizes.clear();
         if (pullRequestSizeDrainTimer) {
@@ -8908,9 +8909,15 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         jevToggle.checked = !!GM_getValue('jev_enabled', true);
         jevTitle.prepend(jevToggle);
         const jevDescription = document.createElement('div');
-        jevDescription.textContent = 'Advisory emoji categories for commits, PR-description sentences, visible diff hunks and lines, and comments. Saving a TypeSafe key enables them by default; uncheck this box to disable them. PR conversation and diff pages also have a quick Jev reading guide checkbox. ACKtopus sends bounded excerpts only after an anonymous GitHub check confirms the repository is public. Private repositories are skipped.';
+        jevDescription.textContent = 'Saving a TypeSafe key enables badges for commits, descriptions, diffs and comments. Jev checks public access without your GitHub token and skips private repositories. You can also toggle the reading guide on a PR or diff.';
         Object.assign(jevDescription.style, { fontSize: '11px', color: '#8b949e', marginBottom: '5px' });
         panel.appendChild(jevDescription);
+        const jevStatus = document.createElement('div');
+        jevStatus.id = 'ack-jev-public-status';
+        jevStatus.setAttribute('role', 'status');
+        Object.assign(jevStatus.style, { fontSize: '12px', color: '#e3b341', marginBottom: '6px' });
+        refreshJevPublicStatus(jevStatus);
+        panel.appendChild(jevStatus);
         const jevInput = document.createElement('input');
         jevInput.type = 'password';
         jevInput.id = 'ack-jev-api-key';
@@ -22550,11 +22557,27 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         queueVisibleJevComments();
     };
 
+    function jevCurrentRepositoryKey() {
+        const current = isPullRequestListPage() ? parseGitHubRepoPath(location.pathname) : jevReviewPageContext();
+        return current ? `${current.owner}/${current.repo}`.toLowerCase() : '';
+    }
+
+    // Opening Settings should never start a new public check or a paid request.
+    function refreshJevPublicStatus(status = document.getElementById('ack-jev-public-status')) {
+        if (!status) return;
+        const key = jevCurrentRepositoryKey();
+        const record = jevPublicChecks.get(key);
+        const reason = jevConfigured && record?.blockedReason;
+        const retry = record?.retryAt ? ` Automatic retry at ${new Date(record.retryAt).toLocaleTimeString()}.` : '';
+        status.hidden = !reason;
+        status.textContent = reason ? `${key} · ${reason}.${retry}` : '';
+    }
+
     function jevRetryPublicCheck(key: string, root: Document | Element = document) {
         clearTimeout(jevPublicChecks.get(key)?.timer);
         jevPublicChecks.delete(key);
-        const current = isPullRequestListPage() ? parseGitHubRepoPath(location.pathname) : jevReviewPageContext();
-        if (!current || `${current.owner}/${current.repo}`.toLowerCase() !== key || !jevEnabled()) return;
+        refreshJevPublicStatus();
+        if (jevCurrentRepositoryKey() !== key || !jevEnabled()) return;
         jevRequeueEmptyAnnotations(root);
     }
 
@@ -22594,7 +22617,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         if (previous?.check && (previous.status === 'waiting' || now < (previous.retryAt ?? previous.ts + JEV_PUBLIC_CHECK_TTL_MS))) {
             jevDiagnostic('public check reused', {
                 repository: key,
-                state: previous.status,
+                state: previous.blockedReason || previous.status,
                 ageMs: now - previous.ts,
                 ...(previous.retryAt && { retryAt: new Date(previous.retryAt).toISOString() }),
             }, { key, intervalMs: 2000 });
@@ -22614,9 +22637,11 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             if (jevPublicChecks.get(key) !== record) return false;
             const allowed = data?.private === false;
             record.status = allowed ? 'public' : 'blocked';
+            if (!allowed) record.blockedReason = 'GitHub did not confirm public access';
+            refreshJevPublicStatus();
             jevDiagnostic(allowed ? 'public check passed' : 'public content gate blocked', {
                 repository: key,
-                state: allowed ? 'public' : 'not confirmed public',
+                state: record.blockedReason || record.status,
                 action: allowed ? 'Jev requests may start' : 'no repository content sent to TypeSafe',
             }, { key, intervalMs: 0, repeatMs: JEV_PUBLIC_CHECK_TTL_MS, level: allowed ? 'log' : 'warn' });
             return allowed;
@@ -22626,6 +22651,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             const status = failure?.status;
             const limited = isGithubRateLimitedError(error);
             record.status = 'blocked';
+            record.blockedReason = jevPublicCheckFailure(failure);
             if (limited || !status || status === 403 || (status >= 500 && status < 600)) {
                 // The shared client may have skipped the request locally. Wait
                 // for the anonymous quota before rescanning the page.
@@ -22635,10 +22661,11 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                     if (jevPublicChecks.get(key) === record) jevRetryPublicCheck(key);
                 }, Math.max(0, record.retryAt - Date.now()));
             }
+            refreshJevPublicStatus();
             jevDiagnostic('public content gate blocked', {
                 repository: key,
                 access: 'anonymous',
-                state: jevPublicCheckFailure(failure),
+                state: record.blockedReason,
                 ...(status && { status }),
                 action: 'no repository content sent to TypeSafe',
                 retry: record.retryAt ? 'scheduled if this repository is still open' : 'not scheduled',
@@ -22648,6 +22675,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         });
         record.check = check;
         jevPublicChecks.set(key, record);
+        refreshJevPublicStatus();
         return check;
     };
 
@@ -40867,6 +40895,44 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ({ GM_xmlhttpRequest, jevDiagnostic, jevRequeueEmptyAnnotations, jevEnabled, parsePR } = original);
             jevPublicChecks.delete('acktopus-limit/first');
             jevPublicChecks.delete('acktopus-limit/second');
+        }
+    });
+
+    ackTest('Jev Settings shows a blocked check for the current repository without starting another read', async () => {
+        const original = { GM_xmlhttpRequest, jevConfigured, parsePR };
+        const pr = { owner: 'acktopus-status', repo: 'demo', pr: '1' };
+        const key = 'acktopus-status/demo';
+        const status = document.createElement('div');
+        status.id = 'ack-jev-public-status';
+        let calls = 0;
+        try {
+            jevConfigured = true;
+            parsePR = () => pr;
+            GM_xmlhttpRequest = (req) => {
+                if (++calls === 1) req.ontimeout!({});
+                else req.onload!({ status: 200, responseText: '{"private":false}' });
+            };
+            await jevPublicRepository(pr);
+            refreshJevPublicStatus(status);
+            ackAssert(!status.hidden && status.textContent?.includes('GitHub request timed out'));
+            const record = jevPublicChecks.get(key)!;
+            ackAssert(status.textContent?.includes(new Date(record.retryAt!).toLocaleTimeString()));
+            parsePR = () => ({ ...pr, repo: 'elsewhere' });
+            refreshJevPublicStatus(status);
+            ackAssert(status.hidden && !status.textContent, 'another repository has its own status');
+            ackEq(calls, 1, 'reading the status never starts a request');
+            parsePR = () => pr;
+            document.body.appendChild(status);
+            refreshJevPublicStatus();
+            ackAssert(!status.hidden);
+            record.retryAt = Date.now() - 1;
+            ackEq(await jevPublicRepository(pr), true);
+            ackAssert(status.hidden && !status.textContent, 'the warning clears after a successful check');
+        } finally {
+            status.remove();
+            clearTimeout(jevPublicChecks.get(key)?.timer);
+            jevPublicChecks.delete(key);
+            ({ GM_xmlhttpRequest, jevConfigured, parsePR } = original);
         }
     });
 

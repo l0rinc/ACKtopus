@@ -41,6 +41,7 @@ interface JevPublicCheck {
     ts: number;
     check: Promise<boolean> | null;
     status: 'waiting' | 'public' | 'blocked';
+    blockedReason?: string;
     retryAt?: number;
     timer?: number;
 }
