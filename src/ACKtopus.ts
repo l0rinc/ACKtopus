@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.475
+// @version      1.476
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -11052,6 +11052,24 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         jevCommitContextCache.clear();
     }
 
+    function commitDiffStart(patch: string, message = '') {
+        if (patch.startsWith('diff --git ')) return 0;
+        // A commit message can itself contain a diff. When the message is
+        // known, skip an exact copy even for --no-stat or an empty commit.
+        if (message.includes('\ndiff --git ')) {
+            const body = message.slice(message.indexOf('\n') + 1).trim().replace(/\r\n/g, '\n');
+            const separator = patch.indexOf('\n\n');
+            if (separator >= 0 && patch.startsWith(body, separator + 2)) {
+                const next = patch.indexOf('\ndiff --git ', separator + 2 + body.length);
+                return next < 0 ? -1 : next + 1;
+            }
+        }
+        // Git ends its indented diffstat with an empty line. A bare '---'
+        // can also be the deletion of '--' just before the next file.
+        const stat = /^---\n(?: [^\n]*\n)+\n(?=diff --git )/m.exec(patch);
+        return stat ? stat.index + stat[0].length : patch.search(/^diff --git /m);
+    }
+
     function commitMessageFromPatch(patchText: string) {
         const patch = String(patchText || '').replace(/\r\n/g, '\n');
         const headerEnd = patch.indexOf('\n\n');
@@ -11069,9 +11087,9 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         // Git encodes non-ASCII subjects. The caller asks the API for those.
         if (/=\?utf-8\?/i.test(subject)) return '';
         subject = subject.replace(/^\[PATCH[^\]]*\]\s*/i, '').trim();
-        const diffStart = patch.search(/^diff --git /m);
-        const messageRegion = patch.slice(headerEnd + 2, diffStart < 0 ? patch.length : diffStart);
-        const separator = messageRegion.startsWith('---\n') ? 0 : messageRegion.lastIndexOf('\n---\n');
+        const diffStart = commitDiffStart(patch);
+        const messageRegion = patch.slice(headerEnd + 1, diffStart < 0 ? patch.length : diffStart);
+        const separator = messageRegion.lastIndexOf('\n---\n');
         const body = (separator >= 0 ? messageRegion.slice(0, separator) : messageRegion).trim();
         return [subject, body].filter(Boolean).join('\n\n');
     }
@@ -14360,15 +14378,16 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     // Keep both sides intact. The short excerpts used for some chat requests
     // intentionally discard deleted files, which would hide half of a move.
-    function voicePatchSections(mbox: string) {
+    function voicePatchSections(mbox: string, commits: CommitInfo[] = []) {
         const text = mbox.replace(/\r\n/g, '\n');
+        const messages = new Map(commits.map(c => [c.sha, commitMessageText(c)]));
         const headers = [...text.matchAll(/^From ([a-f0-9]{40}) Mon Sep 17 00:00:00 2001$/gmi)];
         const sections = new Map<string, string>();
         for (const [index, match] of headers.entries()) {
             const sha = match[1].toLowerCase();
             if (sections.has(sha)) return new Map<string, string>();
             const entry = text.slice(match.index, headers[index + 1]?.index);
-            const start = entry.search(/^diff --git /m);
+            const start = commitDiffStart(entry, messages.get(sha));
             if (start >= 0) sections.set(sha, entry.slice(start).replace(/\n-- \n[^\n]*\n*$/, '\n'));
         }
         return sections;
@@ -14470,13 +14489,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 throw new Error('The PR and commit list disagree or the list is incomplete. Refresh before starting.');
             }
             stage(2, `Checking the revisions and indexing changes in ${list.length} commits…`);
-            const sections = voicePatchSections(mbox);
+            const sections = voicePatchSections(mbox, list);
             let retries = 0;
             for (const [i, item] of list.entries()) {
                 let patch = sections.get(item.sha);
                 if (!patch && retries++ < 4) {
                     stage(2, `Loading missing patch ${i + 1} of ${list.length}…`);
-                    patch = voicePatchSections(await fetchFullCommitPatch(repo, item.sha).catch(() => '')).get(item.sha);
+                    patch = voicePatchSections(await fetchFullCommitPatch(repo, item.sha).catch(() => ''), [item]).get(item.sha);
                     check();
                 }
                 review.commits.push(voiceCommit(item, patch || '', i + 1));
@@ -14487,7 +14506,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             check();
             if (!viewed || !isFullSha(item.sha) || !item.sha.startsWith(viewed)) throw new Error('Cannot verify this commit.');
             stage(2, 'Loading both sides of the selected commit…');
-            const patch = voicePatchSections(await fetchFullCommitPatch(repo, item.sha)).get(item.sha);
+            const patch = voicePatchSections(await fetchFullCommitPatch(repo, item.sha), [item]).get(item.sha);
             check();
             const commit = voiceCommit(item, patch || '', review.commits.length + 1);
             if (page) commit.historical = true;
@@ -25538,11 +25557,12 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         return header + sampled.join(marker);
     }
 
-    function jevCommitPatchExcerpt(patchText: string, maxChars = 7000) {
-        const patch = String(patchText || '');
+    function jevCommitPatchExcerpt(patchText: string, maxChars = 7000, message = '') {
+        const patch = String(patchText || '').replace(/\r\n/g, '\n');
         // The commit message is sent separately. Begin at the diff so mbox
         // headers cannot consume most of a small request budget.
-        const diffStart = patch.search(/^diff --git /m);
+        const diffStart = commitDiffStart(patch, message);
+        if (diffStart < 0 && patch.startsWith('From ')) return { text: '', clipped: true };
         const diff = diffStart < 0 ? patch : patch.slice(diffStart);
         if (diff.length <= maxChars) {
             return { text: diff, clipped: diff.includes(DELETED_FILE_BODY_MARKER) };
@@ -25718,8 +25738,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                     const commit = commits[i + j];
                     const message = String(commit.commit?.message || '');
                     const item = batch[j];
-                        const patch = item.status === 'fulfilled' ? item.value : '';
-                    const excerpt = jevCommitPatchExcerpt(patch, jevStackPatchBudget(commits.length));
+                    const patch = item.status === 'fulfilled' ? item.value : '';
+                    const excerpt = jevCommitPatchExcerpt(patch, jevStackPatchBudget(commits.length), message);
                     const clipped = !patch || excerpt.clipped || message.length > 800;
                     partial ||= clipped;
                     records.push({
@@ -39017,6 +39037,25 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             title: 'Counting', description: 'Include the extra item.', related: [], commits,
             base: 'a'.repeat(40), head: commits[1].sha };
     }
+
+    ackTest('A patch quoted in the commit message creates no review stops or Jev change evidence', () => {
+        const sha = 'a'.repeat(40);
+        const body = '---\nA proposed edit was\n\ndiff --git a/examples b/examples\n--- a/examples\n+++ b/examples\n' +
+            '@@ -1 +1 @@\n-example\n+quoted\n\nWe took a different approach.';
+        const message = 'Remove the separator\n\n' + body;
+        const mail = `From ${sha} Mon Sep 17 00:00:00 2001\nSubject: [PATCH] ${message}\n`;
+        const stat = '---\n real.cc   | 1 -\n second.cc | 2 +-\n 2 files changed, 1 insertion(+), 2 deletions(-)\n\n';
+        const diff = 'diff --git a/real.cc b/real.cc\n--- a/real.cc\n+++ b/real.cc\n@@ -1,2 +1 @@\n keep\n---\n' +
+            'diff --git a/second.cc b/second.cc\n--- a/second.cc\n+++ b/second.cc\n@@ -1 +1 @@\n-Before\n+After\n';
+        const mbox = (mail + stat + diff).replace(/\n/g, '\r\n');
+        ackEq(commitMessageFromPatch(mbox), message);
+        ackEq(voicePatchSections(mbox).get(sha), diff);
+        ackEq(jevCommitPatchExcerpt(mbox).text, diff);
+        const item = { sha, commit: { message } };
+        ackEq(voicePatchSections(mail + '\n' + diff, [item]).get(sha), diff, 'even without a diffstat');
+        ackEq(voicePatchSections(mail + '-- \n2.98.0\n', [item]).size, 0, 'empty commit');
+        ackDeepEq(jevCommitPatchExcerpt(mail, 7000, message), { text: '', clipped: true });
+    });
 
     ackTest('Voice review keeps deleted files and both line axes in the exact commit', () => {
         const { commits } = voiceFixture();
