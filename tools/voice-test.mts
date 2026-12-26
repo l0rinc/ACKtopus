@@ -22,7 +22,11 @@ declare global {
             start: string;
             spoken: string[];
             finishSpeech(): void;
-            send(action: string, target: string, line: string): void;
+            clipboard: string;
+            saved(): string;
+            say(speaker: 'input' | 'output', text: string): void;
+            send(action: string, target: string, line: string, detail?: string): void;
+            note(action: string, text: string, id?: string, target?: string, line?: string): void;
         };
     }
 }
@@ -49,6 +53,10 @@ function installFixture() {
         opening: 'Seat four is the fifth seat.',
         before: 'We numbered the seats starting at zero. '.repeat(10) + 'The old count missed the last seat.',
         after: 'Count the last seat too.',
+        commits: [{ number: 1, pitch: 'Count from zero.', check: {
+            example: 'Stand at the fourth index.', expect: 'There are five seats.', probe: 'Check the first index.',
+            alternative: 'Store the size instead.', change: { id: '1.1', line: 'R2' }, test: { id: '2.1', line: 'R4' },
+        } }],
         followUps: [{ id: 'F1', assessment: 'Check seat zero.', evidence: { id: '1.1', line: 'R2' } }],
         tests: [{ id: 'T1', problem: 'How many seats are there?', operations: [
             { id: 'T1.1', phase: 'setup', summary: 'Start with seat four.' },
@@ -72,8 +80,16 @@ function installFixture() {
         cancel() { speaking = undefined; },
     }) });
     let lane: RTCDataChannel;
+    function tool(name: string, args: object) {
+        const id = crypto.randomUUID();
+        const item = { type: 'function_call', name, arguments: JSON.stringify(args), call_id: id };
+        for (const event of [{ type: 'response.output_item.done', item }, { type: 'response.completed' }]) {
+            lane.send(JSON.stringify({ type: 'response.event', delegation_id: id, event }));
+        }
+    }
     window.fixture = {
-        failLoad: false, order, errors, messages, tracks, start: '', spoken,
+        failLoad: false, order, errors, messages, tracks, start: '', spoken, clipboard: '',
+        saved: () => JSON.stringify([...values]),
         finishSpeech() {
             while (speaking) {
                 const previous = speaking;
@@ -81,13 +97,11 @@ function installFixture() {
                 previous.onend?.(new Event('end') as SpeechSynthesisEvent);
             }
         },
-        send(action, target, line) {
-            const id = crypto.randomUUID();
-            const item = { type: 'function_call', name: 'review', arguments: JSON.stringify({ action, target, line }), call_id: id };
-            for (const event of [{ type: 'response.output_item.done', item }, { type: 'response.completed' }]) {
-                lane.send(JSON.stringify({ type: 'response.event', delegation_id: id, event }));
-            }
+        say(speaker, text) {
+            lane.send(JSON.stringify({ type: 'session.' + speaker + '_transcript.delta', delta: text, event_id: crypto.randomUUID() }));
         },
+        send: (action, target, line, detail) => tool('review', { action, target, line, detail }),
+        note: (action, text, id = '', target = '', line = '') => tool('notebook', { action, text, id, target, line }),
     };
     const microphone = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     navigator.mediaDevices.getUserMedia = async (options) => {
@@ -132,6 +146,7 @@ function installFixture() {
         } else if (method === 'POST' && url === 'https://api.openai.com/v1/live/sessions') {
             order.push('live');
             const { session, transport } = JSON.parse(data);
+            if (!session.delegation.responses.tools.some((tool: {name: string}) => tool.name === 'notebook')) errors.push('Missing notebook');
             window.fixture.start = session.input[1].content[0].text;
             for (const text of [description, plan.opening, ...patches, ...commits.map((c) => c.commit.message)]) {
                 if (!session.input[0].content[0].text.includes(text)) errors.push('Missing voice context ' + text);
@@ -160,7 +175,7 @@ function installFixture() {
         GM_getValue: (key: string, fallback: unknown) => values.has(key) ? values.get(key) : fallback,
         GM_setValue: (key: string, value: unknown) => values.set(key, value),
         GM_deleteValue: (key: string) => values.delete(key),
-        GM_listValues: () => [...values.keys()], GM_setClipboard() {}, GM_xmlhttpRequest: request,
+        GM_listValues: () => [...values.keys()], GM_setClipboard(text: string) { window.fixture.clipboard = text; }, GM_xmlhttpRequest: request,
     });
 }
 
@@ -249,7 +264,14 @@ try {
     await page.evaluate(() => window.getSelection()!.selectAllChildren(document.querySelector('.blob-code-addition')!));
     await click('Discuss');
     await page.waitForFunction(() => window.fixture.messages.some((m) => m.includes('Selection') && m.includes('n + 1')));
-    await page.evaluate(() => window.fixture.send('show', '1.1', 'R2'));
+    await page.evaluate(() => {
+        window.fixture.say('input', 'The full question starts here. ' + 'seat '.repeat(155));
+        window.fixture.say('input', 'Count both ends?');
+        window.fixture.say('output', 'Check the right edge.');
+        window.fixture.send('show', '1.1', 'R2', 'Keep both endpoints.');
+        window.fixture.note('todo', 'Verify zero in the single-seat case.', '', '1.1', 'R2');
+    });
+    await button('TODOs (1)').waitFor();
     await guide.locator('.line.selected').filter({ hasText: 'return n + 1' }).waitFor({ state: 'attached' });
     await page.locator('tr:has([data-ack-voice-line]) + .ack-voice-row .ack-voice-card').waitFor();
     assert.equal(await page.locator('.ack-voice-card').count(), 1);
@@ -314,6 +336,25 @@ try {
     assert.equal(await page.locator('.ack-voice-card').count(), 1);
     await click('End');
     await page.waitForFunction(() => window.fixture.messages.some((m) => m.includes('session.close')));
+    await click('+ TODO');
+    await guide.getByRole('textbox', { name: 'Review task' }).fill('Check the final assertion.');
+    await click('Save task');
+    await click('TODOs (2)');
+    await guide.getByText('Verify zero in the single-seat case.', { exact: true }).waitFor();
+    await click('Copy TODOs');
+    await page.waitForFunction(() => window.fixture.clipboard.includes('Check the final assertion.'));
+    const tasks = await page.evaluate(() => window.fixture.clipboard);
+    assert.ok(tasks.includes(second) && tasks.includes('Verify zero') && !tasks.includes('## Conversation'));
+    await click('Copy review');
+    await page.waitForFunction(() => window.fixture.clipboard.includes('## Conversation'));
+    const markdown = await page.evaluate(() => window.fixture.clipboard);
+    for (const item of [tasks, 'The full question starts here.', 'Count both ends?', 'Check the right edge.', 'Keep both endpoints.',
+        'Check seat zero.', 'Seat four is the fifth seat.', 'The old count missed the last seat.', 'Store the size instead.',
+        'Count all five seats.', 'Keep the first one.']) assert.ok(markdown.includes(item), 'Missing ' + item);
+    assert.doesNotMatch(markdown, /unpublished draft|session\.close|assistant to read/);
+    const saved = await page.evaluate(() => window.fixture.saved());
+    assert.match(saved, /Check the final assertion/);
+    assert.doesNotMatch(saved, /The full question starts here/);
     const result = await page.evaluate(() => ({
         order: window.fixture.order, errors: window.fixture.errors, tracks: window.fixture.tracks.map((t) => t.readyState),
     }));

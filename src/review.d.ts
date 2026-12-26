@@ -217,6 +217,37 @@ interface VoiceCall {
     append(kind: 'instructions' | 'thinking', content: string): void;
 }
 
+interface VoiceNote {
+    id: string;
+    target: string;
+    line: string;
+    sha: string;
+    path: string;
+    text: string;
+    done: boolean;
+}
+
+interface VoiceWork {
+    revision: string;
+    next: number;
+    notes: VoiceNote[];
+}
+
+interface VoiceTurn {
+    speaker: string;
+    at: string;
+    text: string;
+}
+
+interface VoiceNotebook {
+    work: VoiceWork;
+    key: string;
+    turns: VoiceTurn[];
+    annotations: VoiceTurn[];
+    editing?: string;
+    render(): void;
+}
+
 interface VoiceDeck {
     panel: HTMLElement;
     results: HTMLElement;
@@ -225,6 +256,7 @@ interface VoiceDeck {
     busy?: boolean;
     failed?: boolean;
     review?: VoiceReview;
+    notebook?: VoiceNotebook;
     page?: {
         card: HTMLElement;
         render(scroll?: boolean): Element | null;
