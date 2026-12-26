@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.491
+// @version      1.492
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -9911,7 +9911,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
 
     function makeLLMRequestError(label: string, kind: string, details: string, meta: ModelRequestStats) {
         const message = `${label} ${kind}: ${details} [${summarizeLLMRequestMeta(meta)}]`;
-        const err = Object.assign(new Error(message), { ackLLMMeta: meta });
+        const err = Object.assign(new Error(message), { ackLLMMeta: meta, ackLLMKind: kind });
         return err;
     }
 
@@ -10054,6 +10054,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         userContent: string,
         {
             skipCache = false,
+            refreshCache = false,
+            cacheReply,
             modelOverride = '',
             reasoningEffort = '',
             maxTokens = 0,
@@ -10076,9 +10078,14 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             !skipCache && cacheEnabled && cfg
                 ? resolvedPromptCacheKey(resolved)
                 : null;
-        if (promptKey) {
+        function cacheableReply(text: string) {
+            if (!text.trim()) return false;
+            try { return !cacheReply || cacheReply(text); }
+            catch { return false; }
+        }
+        if (promptKey && !refreshCache) {
             const cached = GM_getValue<string | null>(promptKey, null);
-            if (cached !== null) {
+            if (typeof cached === 'string' && cacheableReply(cached)) {
                 ackLogEvent('LLM prompt cache hit', { key: promptKey.slice(-12) });
                 return Promise.resolve(cached);
             }
@@ -10187,7 +10194,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                     console.groupEnd();
                 }
                 // An empty reply would otherwise be replayed from cache on every retry.
-                if (promptKey && responseText.trim() && cacheEpoch === _llmCacheEpoch && GM_getValue('llm_cache_enabled', true)) {
+                if (promptKey && cacheEpoch === _llmCacheEpoch && GM_getValue('llm_cache_enabled', true) && cacheableReply(responseText)) {
                     GM_setValue(promptKey, responseText);
                     recordCacheTimestamp(promptKey);
                 }
@@ -34645,9 +34652,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         return llmAggregateCacheKey('llm_lightbulb', pr, provider, input);
     }
 
-    // Batches ask for 8-character keys, but a model can answer with 7 characters
-    // or the full SHA. Never show one commit's explanation on another commit just
-    // because the first few characters happen to agree.
+    // A model can abbreviate keys even when asked for the full SHA.
+    // Only match an abbreviation when it identifies a single commit.
     function commitEntryLookup(map: Record<string, unknown>, commits: Pick<CommitInfo, 'sha'>[]) {
         const byPrefix = new Map<string, string[]>();
         // A page can list the same commit in two rows
@@ -34712,7 +34718,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         let totalLen = usedChars;
         const commitEntries = [];
         for (const c of commits) {
-            const head = `SHA: ${c.sha.slice(0, 8)}\nMessage: ${c.msg}`;
+            const head = `SHA: ${c.sha}\nMessage: ${c.msg}`;
             if (totalLen > COMMIT_PROMPT_PATCH_BUDGET) {
                 commitEntries.push(`${head}\n(patch omitted, context limit)`);
                 continue;
@@ -34733,11 +34739,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const commitEntries = await buildCommitPromptEntries(pr, commits);
         const config = getLLMConfig();
         const extraInstr = config.instructions.pseudocode || getDefaultInstruction('pseudocode');
-        const system = `${getReviewSystemBase()}\n\n${extraInstr}\n\nReturn ONLY valid JSON. No markdown fences, no preamble.\nFormat: {"<8-char-sha>": {"summary": "...", "context": "...", "files_overview": "...", "why_care": "...", "pseudocode": "...", "verify_repro": "...", "performance_simplifications": "...", "concerns": "...", "message_check": "...", "depends": "..."}}`;
+        const system = `${getReviewSystemBase()}\n\n${extraInstr}\n\nReturn ONLY valid JSON. No markdown fences, no preamble.\nFormat: {"<sha>": {"summary": "...", "context": "...", "files_overview": "...", "why_care": "...", "pseudocode": "...", "verify_repro": "...", "performance_simplifications": "...", "concerns": "...", "message_check": "...", "depends": "..."}}`;
         const contextBlock = extraContext
             ? `\n\nComprehensive PR context (description, commits, responses, and patch where available):\n${extraContext}`
             : '';
-        const user = `PR has ${commits.length} commit(s) in this batch. For each one, produce a structured review aid.\n\n${commitEntries.join('\n---\n')}${contextBlock}\n\nReturn JSON mapping each 8-char SHA prefix to its review aid object.`;
+        const user = `PR has ${commits.length} commit(s) in this batch. For each one, produce a structured review aid.\n\n${commitEntries.join('\n---\n')}${contextBlock}\n\nReturn JSON mapping each SHA exactly as shown to its review aid object.`;
         const options = {
             modelOverride: extraContext ? getHighContextModelOverride(provider) : '',
             reasoningEffort: extraContext ? getHighContextReasoningEffort(provider) : '',
@@ -34747,21 +34753,15 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         return { system, user, options };
     }
 
-    async function fetchCommitReviewAidChunk(pr: PullRequest, commits: PromptCommit[], { provider = getActiveProvider(), extraContext = '', request = null }: CommitPromptOptions = {}) {
-        const exactRequest = request || (await buildCommitReviewAidRequest(pr, commits, { provider, extraContext }));
-        const raw = await callLLM(provider, exactRequest.system, exactRequest.user, exactRequest.options);
-        return parseLLMJsonObject(raw);
-    }
-
     async function buildCommitExplainRequest(pr: PullRequest, commits: PromptCommit[], { provider = getActiveProvider(), extraContext = '', fullPatch = '' }: CommitPromptOptions = {}) {
         const commitEntries = await buildCommitPromptEntries(pr, commits, fullPatch.length);
         const config = getLLMConfig();
         const extra = config.instructions.commits || DEFAULT_INSTRUCTIONS.commits;
-        const system = `${getReviewSystemBase()}\n\n${extra}\n\nReturn ONLY valid JSON. No markdown fences, no preamble. Format: {"<8-char-sha>": "1-2 sentence explanation of how this commit fits into the PR"}`;
+        const system = `${getReviewSystemBase()}\n\n${extra}\n\nReturn ONLY valid JSON. No markdown fences, no preamble. Format: {"<sha>": "1-2 sentence explanation of how this commit fits into the PR"}`;
         const extraContextBlock = extraContext
             ? `\n\nAdditional PR context (description, commits, and responses):\n${extraContext}`
             : '';
-        const user = `PR commits:\n\n${commitEntries.join('\n---\n')}\n\n${fullPatch ? `Full PR patch for context:\n${fullPatch}` : ''}${extraContextBlock}\n\nFor each commit, explain at a high level how it fits into the whole PR. Return JSON mapping each 8-char SHA prefix to a brief explanation.`;
+        const user = `PR commits:\n\n${commitEntries.join('\n---\n')}\n\n${fullPatch ? `Full PR patch for context:\n${fullPatch}` : ''}${extraContextBlock}\n\nFor each commit, explain at a high level how it fits into the whole PR. Return JSON mapping each SHA exactly as shown to a brief explanation.`;
         const options = {
             modelOverride: (extraContext || fullPatch) ? getHighContextModelOverride(provider) : '',
             reasoningEffort: (extraContext || fullPatch) ? getHighContextReasoningEffort(provider) : '',
@@ -34771,85 +34771,99 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         return { system, user, options };
     }
 
-    async function fetchCommitExplainChunk(
-        pr: PullRequest,
-        commits: PromptCommit[],
-        { provider = getActiveProvider(), extraContext = '', fullPatch = '', request = null }: CommitPromptOptions = {},
-    ) {
-        const exactRequest =
-            request || (await buildCommitExplainRequest(pr, commits, { provider, extraContext, fullPatch }));
-        const raw = await callLLM(provider, exactRequest.system, exactRequest.user, exactRequest.options);
-        return parseLLMJsonObject(raw);
-    }
-
-    async function fetchBatchCommitReviewAids(pr: PullRequest, commits: PromptCommit[], opts: CommitBatchOptions = {}) {
+    async function fetchCommitBatches(pr: PullRequest, commits: PromptCommit[], opts: CommitBatchOptions, kind: 'review' | 'explain') {
         const provider = opts.providerOverride || getActiveProvider();
-        const forceRefresh = !!opts.forceRefresh;
-        if (!isProviderAvailable(provider)) return null;
-        const extraContextRaw = typeof opts.extraContext === 'string' ? opts.extraContext : '';
-        const extraContext = extraContextRaw.trim();
-        const chunkedContext = extraContext
-            ? clampLLMContext(extraContext, commits.length > MAX_REVIEW_AID_BATCH_COMMITS ? 90000 : 180000)
-            : '';
-        const initialChunks = [];
-        for (let i = 0; i < commits.length; i += MAX_REVIEW_AID_BATCH_COMMITS) {
-            const chunk = commits.slice(i, i + MAX_REVIEW_AID_BATCH_COMMITS);
-            initialChunks.push({
-                commits: chunk,
-                request: await buildCommitReviewAidRequest(pr, chunk, {
-                    provider,
-                    extraContext: chunkedContext,
-                }),
-            });
-        }
+        if (!commits.length || !isProviderAvailable(provider)) return null;
         const epoch = _llmCacheEpoch;
-        const cacheable = GM_getValue('llm_cache_enabled', true) &&
-            commits.every((commit) => isFullSha(String(commit.sha || '')));
-        const ck = cacheable ? commitReviewAidCacheKey(pr, provider, commitBatchCacheInput(provider, initialChunks)) : '';
-        if (!forceRefresh) {
-            const cached = ck ? GM_getValue(ck, null) : null;
-            if (cached) return cached;
+        const scope = JSON.stringify(llmCacheScope(provider));
+        const path = location.pathname;
+        const current = () => epoch === _llmCacheEpoch && location.pathname === path && JSON.stringify(llmCacheScope(provider)) === scope;
+        // A timeline can show the same commit twice. Each unique SHA needs one answer.
+        const unique = [...new Map(commits.map(c => [c.sha, c])).values()];
+        const explain = kind === 'explain';
+        const size = explain ? MAX_COMMIT_EXPLAIN_BATCH_COMMITS : MAX_REVIEW_AID_BATCH_COMMITS;
+        const large = unique.length > size;
+        const budget = explain ? (large ? 120000 : 260000) : (large ? 90000 : 180000);
+        const extraContext = clampLLMContext(opts.extraContext?.trim() || '', budget);
+        let fullPatch = '';
+        if (explain) {
+            try { fullPatch = (await fetchPatch(pr)).slice(0, large ? 20000 : 50000); } catch {}
         }
-        const parsedAll = {};
+        const build = (chunk: PromptCommit[]) => explain
+            ? buildCommitExplainRequest(pr, chunk, { provider, extraContext, fullPatch })
+            : buildCommitReviewAidRequest(pr, chunk, { provider, extraContext });
+        const initialChunks = [];
+        for (let i = 0; i < unique.length; i += size) {
+            if (!current()) return null;
+            const chunk = unique.slice(i, i + size);
+            initialChunks.push({ commits: chunk, request: await build(chunk) });
+        }
+        if (!current()) return null;
+        const keyFor = explain ? commitExplainCacheKey : commitReviewAidCacheKey;
+        const cacheable = GM_getValue('llm_cache_enabled', true) && unique.every(commit => isFullSha(commit.sha));
+        const ck = cacheable ? keyFor(pr, provider, commitBatchCacheInput(provider, initialChunks)) : '';
+        if (ck && !opts.forceRefresh) {
+            const cached = GM_getValue<Record<string, unknown> | null>(ck, null);
+            if (cached && unique.every(({ sha }) => cached[sha])) return cached;
+        }
+        const parsedAll: Record<string, unknown> = {};
         let usedFallback = false;
-
-        const fetchChunkRecursive = async (chunk: PromptCommit[], request: CommitPrompt | null = null): Promise<void> => {
-            if (!chunk.length) return;
+        async function fetchChunk(chunk: PromptCommit[], request?: CommitPrompt): Promise<void> {
+            if (!current()) return;
+            const { system, user, options } = request || await build(chunk);
+            if (!current()) return;
+            // Only use unambiguous replies to this chunk. Keep partial answers
+            // visible, but let the next click retry an incomplete model reply.
+            let decoded: { raw: string; entries: [string, unknown][] } | undefined;
+            function decode(raw: string) {
+                if (decoded?.raw === raw) return decoded.entries;
+                const get = commitEntryLookup(parseLLMJsonObject(raw), chunk);
+                const entries: [string, unknown][] = [];
+                for (const { sha } of chunk) {
+                    const value = get(sha);
+                    const text = explain ? llmFieldText(value) : normalizeReviewAid(value).summary;
+                    if (text?.trim()) entries.push([sha, value]);
+                }
+                decoded = { raw, entries };
+                return entries;
+            }
+            let raw: string | undefined;
             try {
-                Object.assign(
-                    parsedAll,
-                    await fetchCommitReviewAidChunk(pr, chunk, {
-                        provider,
-                        extraContext: chunkedContext,
-                        request,
-                    }),
-                );
-            } catch (e) {
+                raw = await callLLM(provider, system, user, {
+                    ...options, refreshCache: opts.forceRefresh,
+                    cacheReply: text => decode(text).length === chunk.length,
+                });
+                for (const [sha, value] of decode(raw)) parsedAll[sha] = value;
+            } catch (error) {
+                // Splitting helps a malformed or truncated reply. Never multiply
+                // a network, authorization or rate-limit failure into more calls.
+                if (raw === undefined && (error as { ackLLMKind?: string })?.ackLLMKind !== 'response truncated') throw error;
                 usedFallback = true;
                 if (chunk.length === 1) {
-                    console.error('ACKtopus: commit review aid chunk failed:', chunk[0]?.sha?.slice(0, 8), e);
+                    ackLogEvent('Incomplete commit reply', { kind, sha: chunk[0].sha.slice(0, 8) });
                     return;
                 }
                 const mid = Math.ceil(chunk.length / 2);
-                await fetchChunkRecursive(chunk.slice(0, mid));
-                await fetchChunkRecursive(chunk.slice(mid));
+                await fetchChunk(chunk.slice(0, mid));
+                await fetchChunk(chunk.slice(mid));
             }
-        };
+        }
 
         try {
-            for (const chunk of initialChunks) {
-                await fetchChunkRecursive(chunk.commits, chunk.request);
-            }
-            if (Object.keys(parsedAll).length === 0) return null;
-            if (ck && !usedFallback && epoch === _llmCacheEpoch && GM_getValue('llm_cache_enabled', true)) {
-                GM_setValue(ck, parsedAll);
-                recordCacheTimestamp(ck);
-            }
-            return parsedAll;
-        } catch (e) {
-            console.error('ACKtopus: batch commit review aid failed:', e);
-            return null;
+            for (const chunk of initialChunks) await fetchChunk(chunk.commits, chunk.request);
+        } catch (error) {
+            if (!_ackTesting) console.error('ACKtopus: commit batch failed', error);
         }
+        if (!current() || !Object.keys(parsedAll).length) return null;
+        if (ck && !usedFallback && GM_getValue('llm_cache_enabled', true) && unique.every(({ sha }) => parsedAll[sha])) {
+            GM_setValue(ck, parsedAll);
+            recordCacheTimestamp(ck);
+        }
+        return parsedAll;
+    }
+
+    async function fetchBatchCommitReviewAids(pr: PullRequest, commits: PromptCommit[], opts: CommitBatchOptions = {}) {
+        return fetchCommitBatches(pr, commits, opts, 'review');
     }
 
     // --- Diff Selection Helper (Explain / Fact check / Chat / Simplify / Proofread) ---
@@ -35876,81 +35890,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     };
 
     async function fetchBatchCommitExplanations(pr: PullRequest, commits: PromptCommit[], opts: CommitBatchOptions = {}) {
-        const provider = opts.providerOverride || getActiveProvider();
-        const forceRefresh = !!opts.forceRefresh;
-        if (!isProviderAvailable(provider)) return null;
-        const extraContextRaw = typeof opts.extraContext === 'string' ? opts.extraContext : '';
-        const extraContext = extraContextRaw.trim();
-
-        let fullPatch = '';
-        try {
-            fullPatch = (await fetchPatch(pr)).slice(0, 50000);
-        } catch (_) {}
-        const parsedAll = {};
-        const chunkedContext = extraContext
-            ? clampLLMContext(extraContext, commits.length > MAX_COMMIT_EXPLAIN_BATCH_COMMITS ? 120000 : 260000)
-            : '';
-        const chunkedFullPatch =
-            commits.length > MAX_COMMIT_EXPLAIN_BATCH_COMMITS ? fullPatch.slice(0, 20000) : fullPatch;
-        const initialChunks = [];
-        for (let i = 0; i < commits.length; i += MAX_COMMIT_EXPLAIN_BATCH_COMMITS) {
-            const chunk = commits.slice(i, i + MAX_COMMIT_EXPLAIN_BATCH_COMMITS);
-            initialChunks.push({
-                commits: chunk,
-                request: await buildCommitExplainRequest(pr, chunk, {
-                    provider,
-                    extraContext: chunkedContext,
-                    fullPatch: chunkedFullPatch,
-                }),
-            });
-        }
-        const epoch = _llmCacheEpoch;
-        const cacheable = GM_getValue('llm_cache_enabled', true) &&
-            commits.every((commit) => isFullSha(String(commit.sha || '')));
-        const ck = cacheable ? commitExplainCacheKey(pr, provider, commitBatchCacheInput(provider, initialChunks)) : '';
-        if (!forceRefresh) {
-            const cached = ck ? GM_getValue(ck, null) : null;
-            if (cached) return cached;
-        }
-        let usedFallback = false;
-        const fetchChunkRecursive = async (chunk: PromptCommit[], request: CommitPrompt | null = null): Promise<void> => {
-            if (!chunk.length) return;
-            try {
-                Object.assign(
-                    parsedAll,
-                    await fetchCommitExplainChunk(pr, chunk, {
-                        provider,
-                        extraContext: chunkedContext,
-                        fullPatch: chunkedFullPatch,
-                        request,
-                    }),
-                );
-            } catch (e) {
-                usedFallback = true;
-                if (chunk.length === 1) {
-                    console.error('ACKtopus: commit explain chunk failed:', chunk[0]?.sha?.slice(0, 8), e);
-                    return;
-                }
-                const mid = Math.ceil(chunk.length / 2);
-                await fetchChunkRecursive(chunk.slice(0, mid));
-                await fetchChunkRecursive(chunk.slice(mid));
-            }
-        };
-
-        try {
-            for (const chunk of initialChunks) {
-                await fetchChunkRecursive(chunk.commits, chunk.request);
-            }
-            if (Object.keys(parsedAll).length === 0) return null;
-            if (ck && !usedFallback && epoch === _llmCacheEpoch && GM_getValue('llm_cache_enabled', true)) {
-                GM_setValue(ck, parsedAll);
-                recordCacheTimestamp(ck);
-            }
-            return parsedAll;
-        } catch (e) {
-            console.error('ACKtopus: batch commit explain failed:', e);
-            return null;
-        }
+        return fetchCommitBatches(pr, commits, opts, 'explain');
     }
 
     function readCommitMessage(sha: string, subject: string, body: string, rows = embeddedPRCommitRows()) {
@@ -36277,7 +36217,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     const list = document.createElement('div');
                     Object.assign(list.style, { fontSize: '11px', lineHeight: '1.6' });
                     for (const [cSha, cData] of Object.entries(explanations)) {
-                        const isCurrent = sha.startsWith(cSha) || cSha.startsWith(sha.slice(0, 7));
+                        const isCurrent = commitShaMatches(sha, cSha);
                         const item = document.createElement('div');
                         Object.assign(item.style, {
                             padding: '2px 4px',
@@ -36287,7 +36227,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                         });
                         const summary = normalizeReviewAid(cData).summary || '';
                         const commitUrl = `/${pr.owner}/${pr.repo}/pull/${pr.pr}/commits/${cSha}`;
-                        setMarkup(item, `<a href="${safeHref(commitUrl)}" style="color:#58a6ff;text-decoration:none;font-family:monospace">${escapeHTML(cSha)}</a> ${expandTooltipMarkers(renderMarkdown(summary))}`);
+                        setMarkup(item, `<a href="${safeHref(commitUrl)}" style="color:#58a6ff;text-decoration:none;font-family:monospace">${escapeHTML(cSha.slice(0, 8))}</a> ${expandTooltipMarkers(renderMarkdown(summary))}`);
                         list.appendChild(item);
                     }
                     overviewDetails.appendChild(list);
@@ -59288,7 +59228,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
 
         const reviewAidFn = source.slice(
             source.indexOf('async function buildCommitReviewAidRequest'),
-            source.indexOf('async function fetchCommitReviewAidChunk'),
+            source.indexOf('async function buildCommitExplainRequest'),
         );
         ackAssert(
             sourceIncludesLoose(
@@ -59311,7 +59251,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
 
         const explainFn = source.slice(
             source.indexOf('async function buildCommitExplainRequest'),
-            source.indexOf('async function fetchCommitExplainChunk'),
+            source.indexOf('async function fetchCommitBatches'),
         );
         ackAssert(
             sourceIncludesLoose(
@@ -64498,17 +64438,8 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         ackAssert(cacheHelpers.includes('recordCacheTimestamp(key)'), 'setInfographicCache records timestamp');
         const callFn = sourceSection(source, 'function callLLM(', 'function parseProviderError');
         ackAssert(callFn.includes('recordCacheTimestamp(promptKey)'), 'prompt cache records timestamp');
-        // Both save sites should call it
-        const explainSave = source.slice(
-            source.indexOf('fetchBatchCommitExplanations'),
-            source.indexOf('function addCommitExplainButtons'),
-        );
-        ackAssert(explainSave.includes('recordCacheTimestamp(ck)'), 'explain save records timestamp');
-        const lightbulbSave = source.slice(
-            source.indexOf('async function fetchBatchCommitReviewAids'),
-            source.indexOf('// --- Diff Selection Helper'),
-        );
-        ackAssert(lightbulbSave.includes('recordCacheTimestamp(ck)'), 'lightbulb save records timestamp');
+        const batch = sourceSection(source, 'async function fetchCommitBatches', 'async function fetchBatchCommitReviewAids');
+        ackAssert(batch.includes('recordCacheTimestamp(ck)'), 'both commit batch modes record the cache timestamp');
     });
 
     ackTest('findReviewThreadPathForReplyForm can find file path via diff hash link', () => {
@@ -67051,7 +66982,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         const source = _ackSource;
         const fn = source.slice(
             source.indexOf('async function buildCommitReviewAidRequest'),
-            source.indexOf('async function fetchCommitReviewAidChunk'),
+            source.indexOf('async function buildCommitExplainRequest'),
         );
         ackAssert(fn.includes('"summary"'), 'prompt requests summary');
         ackAssert(fn.includes('"context"'), 'prompt requests context');
@@ -67905,44 +67836,67 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
         }
     });
 
-    ackTest('commit lightbulb batch helpers parse tolerant JSON and split large batches', () => {
-        const source = _ackSource;
-        const explainChunk = source.slice(
-            source.indexOf('async function fetchCommitExplainChunk'),
-            source.indexOf('async function fetchBatchCommitExplanations'),
-        );
-        ackAssert(explainChunk.includes('parseLLMJsonObject(raw)'), 'commit explain chunk uses tolerant JSON parser');
-        const explainBatch = source.slice(
-            source.indexOf('async function fetchBatchCommitExplanations'),
-            source.indexOf('function addCommitExplainButtons'),
-        );
-        ackAssert(explainBatch.includes('MAX_COMMIT_EXPLAIN_BATCH_COMMITS'), 'commit explain batch size constant used');
-        ackAssert(explainBatch.includes('fetchChunkRecursive'), 'commit explains split recursively on parse failure');
-        const reviewChunk = source.slice(
-            source.indexOf('async function fetchCommitReviewAidChunk'),
-            source.indexOf('async function fetchBatchCommitReviewAids'),
-        );
-        ackAssert(reviewChunk.includes('parseLLMJsonObject(raw)'), 'review aid chunk uses tolerant JSON parser');
-        const reviewBatch = source.slice(
-            source.indexOf('async function fetchBatchCommitReviewAids'),
-            source.indexOf('// --- Diff Selection Helper'),
-        );
-        ackAssert(reviewBatch.includes('MAX_REVIEW_AID_BATCH_COMMITS'), 'review aid batch size constant used');
-        ackAssert(reviewBatch.includes('fetchChunkRecursive'), 'review aids split recursively on parse failure');
-    });
-
-    ackTest('partial one-commit lightbulb batches are never stored as complete', () => {
-        for (const [start, end] of [
-            ['async function fetchBatchCommitReviewAids', '// --- Diff Selection Helper'],
-            ['async function fetchBatchCommitExplanations', 'function addCommitExplainButtons'],
-        ]) {
-            const fn = sourceSection(_ackSource, start, end);
-            const failure = fn.indexOf('if (chunk.length === 1)');
-            ackAssert(failure > 0, `${start} handles a failed one-commit chunk`);
-            ackAssert(fn.lastIndexOf('usedFallback = true', failure) >= 0,
-                `${start} marks a failed one-commit chunk partial before returning`);
-        }
-    });
+    for (const [label, fetchBatch] of [['review aid', fetchBatchCommitReviewAids], ['explanation', fetchBatchCommitExplanations]] as const) {
+        ackTest(`Commit ${label} retries partial replies and reuses only complete batches`, async () => {
+            const [parse, patch, single, send] = [parsePageContext, fetchPatch, fetchCommitPatch, GM_xmlhttpRequest] as const;
+            const pr = { owner: 'octo', repo: 'demo', pr: '5173' };
+            const commits = ['a', 'b'].map(letter => ({ sha: letter.repeat(40), msg: 'Identical title' }));
+            const options = { providerOverride: 'claude' as const };
+            const run = (extraContext = '') => fetchBatch(pr, [...commits, commits[0]], { ...options, extraContext });
+            const value = (s: string) => label === 'review aid' ? { summary: s } : s;
+            const first = { aaaaaaa: value('First') };
+            const second = { bbbbbbbb: value('Second') };
+            const full = { ...first, ...second };
+            const replies: (string | number)[] = [JSON.stringify({ ...first, cccccccc: 'unrelated' }), JSON.stringify(full)];
+            const key = GM_getValue('llm_claude_key', undefined);
+            const enabled = GM_getValue('llm_cache_enabled', undefined);
+            let calls = 0;
+            try {
+                parsePageContext = () => pr;
+                fetchPatch = async () => 'PR diff';
+                fetchCommitPatch = async () => 'patch';
+                GM_setValue('llm_claude_key', label + '-fixture');
+                GM_setValue('llm_cache_enabled', true);
+                GM_xmlhttpRequest = ({ onload }) => {
+                    calls++;
+                    const next = replies.shift() ?? 500;
+                    const delta = { type: 'content_block_delta', delta: { type: 'text_delta', text: next } };
+                    onload?.(typeof next === 'number' ? { status: next, responseText: 'Unavailable' }
+                        : { status: 200, responseText: 'data: ' + JSON.stringify(delta) + '\n\ndata: {"type":"message_stop"}\n\n' });
+                };
+                const partial = await run();
+                ackDeepEq(Object.keys(partial || {}), [commits[0].sha], 'shows only the requested, unambiguous result');
+                ackEq(calls, 1, 'a partial answer does not start more paid requests');
+                const expected = { [commits[0].sha]: value('First'), [commits[1].sha]: value('Second') };
+                ackDeepEq(await run(), expected, 'next click gets the missing answer');
+                ackDeepEq(await run(), expected, 'reuses a complete response');
+                ackEq(calls, 2, 'the partial response was absent in both prompt and aggregate caches');
+                replies.push(JSON.stringify({ ...first, bbbbbbbb: value('Updated') }));
+                const fresh = await fetchBatch(pr, commits, { ...options, forceRefresh: true });
+                ackDeepEq(fresh?.[commits[1].sha], value('Updated'), 'forced refresh bypasses both caches');
+                ackDeepEq(await run(), fresh, 'subsequent reads use the refreshed reply');
+                ackEq(calls, 3);
+                replies.push(429);
+                ackEq(await run('rate limited'), null);
+                ackEq(calls, 4, 'never split a rate-limited request into more calls');
+                replies.push('broken JSON', '```json\n' + JSON.stringify(first) + '\n```', 'broken single');
+                ackDeepEq(await run('split'), partial, 'a malformed batch splits and keeps the usable answer');
+                ackEq(calls, 7);
+                replies.push(JSON.stringify(full));
+                ackDeepEq(await run('split'), expected, 'one failed leaf cannot poison a complete batch');
+                ackEq(calls, 8);
+            } finally {
+                parsePageContext = parse;
+                fetchPatch = patch;
+                fetchCommitPatch = single;
+                GM_xmlhttpRequest = send;
+                if (key === undefined) GM_deleteValue('llm_claude_key');
+                else GM_setValue('llm_claude_key', key);
+                if (enabled === undefined) GM_deleteValue('llm_cache_enabled');
+                else GM_setValue('llm_cache_enabled', enabled);
+            }
+        });
+    }
 
     ackTest('single commit explain title mentions review aid sections', () => {
         const source = _ackSource;

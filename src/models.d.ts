@@ -201,7 +201,6 @@ interface CommitPromptOptions {
     provider?: Provider;
     extraContext?: string;
     fullPatch?: string;
-    request?: CommitPrompt | null;
 }
 interface CommitBatchOptions {
     providerOverride?: Provider;

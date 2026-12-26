@@ -51,6 +51,8 @@ interface RequestOptions {
 
 interface LLMOptions {
     skipCache?: boolean;
+    refreshCache?: boolean;
+    cacheReply?(text: string): boolean;
     modelOverride?: string;
     reasoningEffort?: string;
     maxTokens?: number;
