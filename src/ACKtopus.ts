@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.508
+// @version      1.509
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -13980,7 +13980,10 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 if (boundary <= limit) end = boundary;
                 if (limit === 180 && end >= 40) break;
             }
-            if (end < (limit === 180 ? 40 : limit / 3)) end = Math.max(prefix.lastIndexOf(' '), prefix.lastIndexOf('\n')) + 1;
+            const least = limit === 180 ? 40 : limit / 3;
+            // Rendered lists and paragraphs keep one newline. Prefer it to splitting an item.
+            if (end < least) end = prefix.lastIndexOf('\n') + 1;
+            if (end < least) end = Math.max(end, prefix.lastIndexOf(' ') + 1);
             if (!end) end = /[\uD800-\uDBFF]$/.test(prefix) ? limit - 1 : limit;
             yield text.slice(0, end);
             text = text.slice(end);
@@ -14671,12 +14674,15 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const parts: string[] = [];
         function read(node: Node) {
             if (node.nodeType === Node.TEXT_NODE) {
+                // Source line breaks between table cells are not part of the message
+                if (!node.nodeValue?.trim() && node.parentElement?.matches('table, thead, tbody, tfoot, tr')) return;
                 parts.push(node.nodeValue || '');
                 return;
             }
-            if (!isElementNode(node) || node.matches('button, input, textarea, select, [contenteditable=true], [hidden], [aria-hidden=true], .sr-only, .d-none, .anchor, svg, script, style')) return;
+            if (!isElementNode(node) || node.matches('button, input, textarea, select, [contenteditable=true], [hidden], [aria-hidden=true], .sr-only, .d-none, .anchor, svg, script, style, ' +
+                '.email-hidden-toggle, .email-hidden-reply:not(.expanded)')) return;
             if (node instanceof HTMLElement && (node.style.display === 'none' || node.style.visibility === 'hidden')) return;
-            if (node.matches(ACK_MUTATION_OWNED_SELECTOR) && !node.matches('.ack-jev-description-segment, .ack-tip, .ack-sym-link')) return;
+            if (node.matches(ACK_MUTATION_OWNED_SELECTOR) && !node.matches('.ack-jev-description-segment, .ack-tip, .ack-sym-link, .ack-ref-link')) return;
             if (node.tagName === 'IMG') {
                 parts.push(node.getAttribute('alt') || '');
                 return;
@@ -40703,6 +40709,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackDeepEq([...narrationPassages(paragraph + rest)], [paragraph, rest]);
         const wrapped = 'Can we read src/coins.cpp in this revision before\nwe arrive at the change to the cache?';
         ackDeepEq([...narrationPassages(wrapped + rest)], [wrapped, rest]);
+        const item = 'Drop the unused argument from the miner interface\n';
+        ackDeepEq([...narrationPassages(item.repeat(5))], [item.repeat(3), item.repeat(2)], 'never splits a list item that fits');
     });
 
     ackTest('Replay promotes a passage once and clearing the caches drops audio and account identity', () => {
@@ -40785,8 +40793,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
 
     ackTest('Read aloud separates Markdown table cells, lists and visible captions without cloning page elements', () => {
         const body = document.createElement('div');
-        setMarkup(body, '<p>Results <img alt="diagram"></p><table><tr><th>Before</th><th>After</th></tr>' +
-            '<tr><td><code>2</code></td><td>3</td></tr></table><ol><li>One</li><li>Two</li></ol>' +
+        setMarkup(body, '<p>Results <img alt="diagram"></p><table>\n<thead>\n<tr>\n<th>Before</th>\n<th>After</th>\n</tr>\n</thead>\n' +
+            '<tbody>\n<tr>\n<td><code>2</code></td>\n<td>3</td>\n</tr>\n</tbody>\n</table><ol><li>One</li><li>Two</li></ol>' +
             '<details open><summary>Why<button>Copy</button></summary><p>Extra <b>work</b>.</p></details>' +
             '<details><summary>More<span hidden> action</span></summary>Closed</details>');
         body.cloneNode = () => { throw new Error('Should not clone the page to read a message'); };
@@ -40821,8 +40829,11 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const text = readingText.get(reader)!().replace(/\s+/g, ' ');
         ackAssert(text.includes('Check count.') && text.includes('Looks right.'));
         ackAssert(!text.includes('item total') && !text.includes('Looks accurate'));
-        setMarkup(panel, '<p>Use <a class="ack-sym-link"><code>GetCount</code></a>.</p>');
-        ackEq(readableGitHubText(panel), 'Use GetCount.');
+        setMarkup(panel, '<p>Use <a class="ack-sym-link"><code>GetCount</code></a> from <a class="ack-ref-link">[src/coins.cpp:42]</a>.</p>');
+        ackEq(readableGitHubText(panel), 'Use GetCount from [src/coins.cpp:42].', 'a citation is part of the sentence');
+        setMarkup(panel, '<p>Agreed.</p><span class="email-hidden-toggle"><a href="#">…</a></span>' +
+            '<div class="email-hidden-reply">On Monday someone wrote</div><div class="email-hidden-reply expanded">Opened quote</div>');
+        ackEq(readableGitHubText(panel), 'Agreed.\nOpened quote', 'GitHub hides the quoted email until it is expanded');
     });
 
     ackTest('Voice review follows a checked citation to a later assertion and remembers unseen lines', () => {
