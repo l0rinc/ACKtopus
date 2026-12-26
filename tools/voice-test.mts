@@ -610,6 +610,21 @@ try {
         controls: document.querySelector('#ack-voice-review')!.getBoundingClientRect().toJSON(),
     }));
     assert.ok(layout.card.width >= 500 && layout.card.top > layout.controls.bottom, 'the annotation fits below the controls');
+    // Manual Turbo restores can finish before any of the diff rows exist.
+    // The late row must not pull the reviewer's scroll position back to it.
+    await page.evaluate(() => {
+        document.dispatchEvent(new Event('turbo:before-cache'));
+        const file = document.querySelector<HTMLElement>('[data-testid="diff-file"]')!;
+        const table = file.querySelector('table')!;
+        const code = table.querySelector<HTMLElement>('.diff-text-cell')!;
+        table.remove();
+        document.dispatchEvent(new Event('turbo:load'));
+        code.scrollIntoView = () => window.fixture.errors.push('Scrolled on a manual restore');
+        file.append(table);
+    });
+    await page.locator('tr:has([data-ack-voice-line]) + .ack-voice-row .ack-voice-card').waitFor();
+    await page.locator('.diff-text-cell').evaluate(el => { Reflect.deleteProperty(el, 'scrollIntoView'); });
+    assert.equal(await page.locator('.ack-voice-card').count(), 1);
     await click('Panel');
     assert.equal(await page.locator('.ack-voice-card').count(), 0);
     await page.evaluate(() => window.fixture.send('open', '2', ''));

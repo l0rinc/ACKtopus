@@ -285,6 +285,7 @@ interface VoiceDeck {
     page?: {
         card: HTMLElement;
         render(scroll?: boolean, note?: string): Element | null;
+        restoreLine(root: Document | Element): void;
         open(): Promise<string>;
         detach(): void;
         close(): void;

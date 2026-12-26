@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.479
+// @version      1.480
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -15543,17 +15543,18 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         const sha = pathCommitSha();
         if (sha ? !commit.sha.startsWith(sha) :
             review.commits.length !== 1 || review.head !== commit.sha || review.head !== readHeadShaFromSSR()) return null;
-        for (const file of qsa(root, DIFF_FILE_SELECTOR)) {
-            if (file.closest('[hidden], [data-ack-compare-hidden="1"]') || readDiffFilePath(file) !== stop.path) continue;
-            const number = row.key.slice(1);
-            const cells = qsa(file, `[data-line-number="${number}"], [data-line-anchor$="${row.key}"]`);
-            for (const cell of cells) {
-                const tr = cell.closest('tr');
-                for (const code of tr ? ownDiffCells(tr, DIFF_CODE_CELL_SELECTOR) : []) {
-                    const meta = getDiffSelectionLineMeta(code);
-                    if (meta && meta.side + meta.lineNum === row.key && readCleanCodeCellText(code, true) === row.text &&
-                        isVisible(code)) return code;
-                }
+        // GitHub can stream just a cell. Its line number is often in a sibling.
+        const scope = isElementNode(root) ? root.closest('tr') || root : root;
+        const selector = `[data-line-number="${row.key.slice(1)}"], [data-line-anchor$="${row.key}"]`;
+        const cells = isElementNode(scope) && scope.matches(selector) ? [scope] : qsa(scope, selector);
+        for (const cell of cells) {
+            const file = cell.closest(DIFF_FILE_SELECTOR);
+            if (!file || file.closest('[hidden], [data-ack-compare-hidden="1"]') || readDiffFilePath(file) !== stop.path) continue;
+            const tr = cell.closest('tr');
+            for (const code of tr ? ownDiffCells(tr, DIFF_CODE_CELL_SELECTOR) : []) {
+                const meta = getDiffSelectionLineMeta(code);
+                if (meta && meta.side + meta.lineNum === row.key && readCleanCodeCellText(code, true) === row.text &&
+                    isVisible(code)) return code;
             }
         }
         return null;
@@ -17299,6 +17300,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             card.scrollIntoView({ block: 'start', inline: 'nearest' }), 'quiet return-guide'));
         let inline = true, following = false, atThread = false;
         let destination: VoicePosition | undefined;
+        let waitingForLine: VoicePosition | undefined;
         let detail = '';
         let href: Promise<string> = Promise.resolve('');
         let retry: number | undefined;
@@ -17323,7 +17325,14 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             render();
             deck.panel.classList.remove('mini');
         }
-        function render(scroll = false, note?: string) {
+        // A manual Turbo visit can finish before the target row exists.
+        // Inspect only the newly rendered subtree and leave scrolling to the reviewer.
+        function restoreLine(root: Document | Element) {
+            if (!waitingForLine || root === document || !deck.review || !deck.panel.isConnected) return;
+            const native = voiceNativeCell(deck.review, waitingForLine, root);
+            if (native) render(false, undefined, native);
+        }
+        function render(scroll = false, note?: string, restored?: Element) {
             const { review, position } = deck;
             if (!review || !deck.current()) return null;
             if (note !== undefined) detail = note;
@@ -17346,7 +17355,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 follow.hidden = !hasConcretePullRequest(review.repo);
             }
             const code = voiceCodePosition(review, position);
-            const native = voiceNativeCell(review, code);
+            const native = restored || voiceNativeCell(review, code);
             const tr = native?.closest('tr');
             const commit = code.commit;
             const viewed = pathCommitSha();
@@ -17359,6 +17368,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             const firstFile = !code.row && !comment && !description && !heading && (!commit || (viewed && commit.sha.startsWith(viewed)))
                 ? document.querySelector(DIFF_FILE_SELECTOR) : null;
             const anchor = comment || tr || heading || (description && (description.closest(PR_DESCRIPTION_ROOT_SELECTOR) || description)) || firstFile;
+            waitingForLine = inline && !anchor && code.row && commit &&
+                (viewed ? commit.sha.startsWith(viewed) : review.commits.length === 1) ? code : undefined;
             toggle.hidden = !anchor && inline;
             toggle.textContent = inline ? 'Panel' : 'In page';
             if (!inline || !anchor || !anchor.parentElement || anchor.closest('form, [hidden], [contenteditable=true], .ack-voice-card')) {
@@ -17388,8 +17399,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             if (editing && field.isConnected && field !== document.activeElement) field.focus({ preventScroll: true });
             // The row may first appear on a retry after GitHub changes pages.
             // Use the same callout when it does, including in floating mode.
-            if (scroll || note !== undefined) {
-                if (native && !card.isConnected && (!isInViewport(native) || native.getBoundingClientRect().top < 96)) {
+            if (scroll || note !== undefined || restored) {
+                if (!restored && native && !card.isConnected && (!isInViewport(native) || native.getBoundingClientRect().top < 96)) {
                     native.scrollIntoView({ block: 'center', inline: 'nearest' });
                 }
                 const line = code.row && code.stop && `${code.stop.path} · ${code.row.key}`;
@@ -17469,7 +17480,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             };
             return locate(0);
         }
-        return { card, render, open, detach, close, showPanel };
+        return { card, render, restoreLine, open, detach, close, showPanel };
     }
 
     function voiceVisit(deck: VoiceDeck, body: HTMLElement, nav: HTMLElement, position?: VoicePosition | null, note?: string, { remember = true, speak = false } = {}) {
@@ -27719,6 +27730,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
     const onEditorPage = (ctx: InjectContext) => onCommentPage(ctx) || ctx.onCompose;
     const ROOT_INJECTORS: Injector<[Document | Element]>[] = [
         { name: 'editHistoryDiff', when: onCommentPage, fn: addEditHistoryDiff },
+        { name: 'voiceReviewLine', fn: root => voiceReview?.page?.restoreLine(root) },
         { name: 'jevDescriptionUpdates', when: (ctx) => ctx.onPR && jevConfigured, fn: queueJevDescriptionUpdates },
         { name: 'jevCommentUpdates', when: (ctx) => ctx.onPR && jevConfigured, fn: queueJevCommentUpdates },
         { name: 'jevDiffUpdates', when: (ctx) => (ctx.onPR || ctx.onCompare) && jevConfigured, fn: queueJevDiffUpdates },
@@ -39700,6 +39712,18 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(cell('2.1', 'R42'), 'assert(count == 2);');
             ackEq(cell('2.1', 'L41'), 'assert(n == 1);');
             ackEq(cell('2.1', 'R41'), undefined, 'the other side has different code on that line');
+            const added = host.querySelector('.blob-code-addition')!;
+            const arrived = () => voiceNativeCell(review, voicePosition(review, '2.1', 'R42')!, added);
+            ackAssert(arrived() === added, 'a streamed cell finds its sibling number');
+            added.textContent = 'assert(count == 3);';
+            ackEq(arrived(), null, 'different code at the same location');
+            added.textContent = 'assert(count == 2);';
+            host.firstElementChild!.setAttribute('data-path', 'other.cc');
+            ackEq(arrived(), null, 'identical line in another file');
+            host.firstElementChild!.setAttribute('data-path', 'test.cc');
+            host.hidden = true;
+            ackEq(arrived(), null, 'hidden file');
+            host.hidden = false;
             history.replaceState(null, '', '/org/demo/pull/12/commits/' + review.commits[0].sha);
             ackEq(cell('2.1', 'R42'), undefined, 'another commit is on screen');
             history.replaceState(null, '', '/org/demo/pull/12/files');
