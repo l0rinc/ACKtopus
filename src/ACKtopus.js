@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.486
+// @version      1.487
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -13722,7 +13722,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         while (text.length > limit) {
             const prefix = text.slice(0, limit);
             let end = 0;
-            for (const match of text.slice(0, limit + 1).matchAll(/[.!?]["'”’)\]]*(?=\s)|\n/g)) {
+            // A single newline is often a Git or Markdown source wrap.
+            // Prefer a complete sentence or a real paragraph break.
+            for (const match of text.slice(0, limit + 1).matchAll(/[.!?]["'”’)\]]*(?=\s)|\r?\n\r?\n/g)) {
                 const boundary = match.index + match[0].length;
                 if (boundary <= limit)
                     end = boundary;
@@ -13730,7 +13732,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     break;
             }
             if (end < (limit === 180 ? 40 : limit / 3))
-                end = prefix.lastIndexOf(' ') + 1;
+                end = Math.max(prefix.lastIndexOf(' '), prefix.lastIndexOf('\n')) + 1;
             if (!end)
                 end = /[\uD800-\uDBFF]$/.test(prefix) ? limit - 1 : limit;
             yield text.slice(0, end);
@@ -13798,7 +13800,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             issue ? 'issue:' + pullRequestKey(issue) : voiceReviewScope() || location.pathname]));
     }
     function openNarrationDatabase() {
-        return narrationDatabase ??= new Promise((resolve, reject) => {
+        if (narrationDatabase)
+            return narrationDatabase;
+        const opening = new Promise((resolve, reject) => {
             const open = window.indexedDB.open('ACKtopus-speech', 1);
             open.onupgradeneeded = () => {
                 open.result.createObjectStore('audio');
@@ -13806,12 +13810,19 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             };
             open.onsuccess = () => {
                 const db = open.result;
-                db.onversionchange = () => { db.close(); narrationDatabase = undefined; };
-                db.onclose = () => { narrationDatabase = undefined; };
+                // A blocked open can still succeed after its caller has retried.
+                if (narrationDatabase !== opening)
+                    return db.close();
+                db.onversionchange = () => { db.close(); reset(); };
+                db.onclose = reset;
                 resolve(db);
             };
             open.onerror = open.onblocked = () => reject(new Error('Speech storage unavailable'));
         });
+        function reset() { if (narrationDatabase === opening)
+            narrationDatabase = undefined; }
+        opening.catch(reset);
+        return narrationDatabase = opening;
     }
     async function narrationStorage(scope, account, payload) {
         await narrationPurge;
@@ -13886,6 +13897,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
     }
     function purgeNarration(scope) {
+        reading?.stop();
         reviewAudio?.stop();
         clearNarrationCache();
         if (test || _ackTesting)
@@ -13911,25 +13923,24 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             for (const notify of listeners)
                 notify(packet, final);
         }
-        function valid() {
-            return !signal.aborted && !document.hidden && epoch === _llmCacheEpoch && key === narrationAccount &&
-                narrationEnabled() && GM_getValue('llm_cache_enabled', true) &&
-                GM_getValue(providerKeyStorageKey('gemini'), '') === key && scope === narrationScope();
+        function check() {
+            signal.throwIfAborted();
+            if (document.hidden || epoch !== _llmCacheEpoch || key !== narrationAccount || !narrationEnabled() ||
+                !GM_getValue('llm_cache_enabled', true) || GM_getValue(providerKeyStorageKey('gemini'), '') !== key ||
+                scope !== narrationScope())
+                throw new Error('Narration cancelled because the page or settings changed.');
         }
         async function load(storage) {
-            if (!valid())
-                return;
+            check();
             const hit = storage && await loadNarration(storage).catch(() => undefined);
-            if (!valid())
-                return;
+            check();
             if (hit) {
                 await emit(hit.packets[0], true);
                 rememberNarration(id, hit);
                 return;
             }
             const recording = await fetchNarration(payload, key, signal, emit);
-            if (!valid())
-                return;
+            check();
             rememberNarration(id, recording);
             if (storage)
                 await storeNarration(storage, recording, epoch).catch(() => ackLogEvent('Speech cache write failed'));
@@ -40681,7 +40692,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const first = 'Can we read src/coins.cpp in v1.482 before the next revision?';
         const rest = ' This follows the first sentence.'.repeat(18);
         ackDeepEq([...narrationPassages(first + rest)], [first, rest]);
-        ackDeepEq([...narrationPassages(first.slice(0, -1) + '\n' + rest)], [first.slice(0, -1) + '\n', rest]);
+        const paragraph = first.slice(0, -1) + '\n\n';
+        ackDeepEq([...narrationPassages(paragraph + rest)], [paragraph, rest]);
+        const wrapped = 'Can we read src/coins.cpp in this revision before\nwe arrive at the change to the cache?';
+        ackDeepEq([...narrationPassages(wrapped + rest)], [wrapped, rest]);
     });
     ackTest('Replay promotes a passage once and clearing the caches drops audio and account identity', () => {
         const recording = testDouble({ byteLength: 10 * 1024 * 1024 });

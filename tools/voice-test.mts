@@ -230,6 +230,11 @@ function installFixture() {
             else reply(packet + complete);
             return { abort() { narration.aborted++; } };
         } else if (method === 'POST' && url === 'https://api.openai.com/v1/chat/completions') {
+            const body = JSON.parse(data);
+            if (body.max_completion_tokens === 5 && body.messages.length === 1 && body.messages[0].content === 'hi') {
+                order.push('validate');
+                return reply({ choices: [{ message: { content: 'Hi' } }] });
+            }
             if (data.includes('direct audio-guide prompt')) {
                 order.push('recipe');
                 const delta = { content: 'Discuss the boundary.' };
@@ -1013,6 +1018,41 @@ try {
     await click('Copy review');
     await page.waitForFunction(() => window.fixture.clipboard.includes('Check the final assertion.'));
     await click('Close walkthrough and stop voice');
+    assert.deepEqual([...errors, ...await page.evaluate(() => window.fixture.errors)], []);
+
+    // Deny the first storage open only. A blocked first read must not
+    // permanently switch off persistence for the rest of this tab.
+    await reload();
+    await page.evaluate(() => {
+        const open = indexedDB.open.bind(indexedDB);
+        indexedDB.open = (name, version) => {
+            if (name !== 'ACKtopus-speech') return open(name, version);
+            indexedDB.open = open;
+            throw new DOMException('Transient storage error');
+        };
+    });
+    await mountComment('A temporary storage error.');
+    await reader.click();
+    await finishedReading(1);
+    await bodyText.evaluate(el => { el.textContent = 'Storage is available again.'; });
+    await reader.click();
+    await finishedReading(2);
+    assert.equal((await requests()).length, 2);
+    await reload();
+    await mountComment('Storage is available again.');
+    await reader.click();
+    await finishedReading(1);
+    assert.deepEqual(await speech(), [], 'the second recording was persisted after an open failure');
+    await page.evaluate(() => { window.fixture.narration.hold = true; });
+    await bodyText.evaluate(el => { el.textContent = 'The cache will be cleared while this plays.'; });
+    await reader.click();
+    await page.waitForFunction(() => window.fixture.narration.requests.length > 0);
+    await page.locator('button[title="ACKtopus settings"]').click();
+    await page.getByRole('button', { name: /Clear cache for this PR/ }).click();
+    await page.keyboard.press('Escape');
+    await idleReader.waitFor();
+    await page.waitForFunction(() => window.fixture.narration.aborted === 1);
+    assert.equal(await page.locator('.ack-speech-status').count(), 0, 'intentional cancellation shows no speech error');
     assert.deepEqual([...errors, ...await page.evaluate(() => window.fixture.errors)], []);
 
     console.log('Voice walkthrough passed in isolated Chrome with a local WebRTC peer.');
