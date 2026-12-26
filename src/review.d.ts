@@ -299,6 +299,7 @@ interface VoiceDeck {
     stage(step: number, hint: string, waiting?: boolean): void;
     current(): boolean;
     close(): void;
+    interrupt(): void;
     prepare(event: Event, talk: boolean): Promise<void>;
     search(text: string, callers?: boolean): { id: string; line: string; path: string; text: string }[];
     annotate(element?: Element | null, text?: string): void;

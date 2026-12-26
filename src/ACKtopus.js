@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.468
+// @version      1.469
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -8524,6 +8524,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     function factoryReset() {
         // An open chat would otherwise save its deleted discussions again.
         clearRobotChatHistoryForPage();
+        if (!_ackTesting)
+            interruptedReview = undefined;
         const keys = typeof GM_listValues === 'function' ? GM_listValues() : [];
         const keep = new Set([...providerKeyStorageKeys(), 'github_pat', 'jev_api_key']);
         let count = 0;
@@ -8679,7 +8681,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     }
     // `drafts` carries unsaved field values across a provider switch.
     function buildConfigPanel(drafts = new Map()) {
-        voiceReview?.close();
+        voiceReview?.interrupt();
         // Singleton: don't stack multiple config panels
         const existingOverlay = document.querySelector('.ack-config-overlay');
         if (existingOverlay)
@@ -13771,6 +13773,10 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     const VOICE_MODEL = 'gpt-live-1.2';
     const VOICE_PANEL_ID = 'ack-voice-review';
     let voiceReview = null;
+    // Keep only one export across an unexpected in-tab navigation. Never put
+    // it in userscript storage, the DOM, or the next model's context.
+    let interruptedReview;
+    window.addEventListener('pagehide', () => { interruptedReview = undefined; });
     function voiceReviewScope(path = location.pathname, search = location.search) {
         const pr = jevReviewPageContext(path, search);
         if (pr)
@@ -15929,6 +15935,31 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         editor.append(context, input, saveButton, voiceButton('Cancel', cancel, 'quiet'));
         bar.append(toggle, voiceButton('+ TODO', () => edit(), 'quiet'), showDrafts, copyTasks, copy('Copy review', false));
         root.append(bar, editor, list, drafts);
+        if (interruptedReview && interruptedReview.key === book.key) {
+            const saved = interruptedReview;
+            const recovery = voiceNode('div', 'bar');
+            const recover = (label, text) => voiceButton(label, async (event) => {
+                if (!event.isTrusted || test || _ackTesting)
+                    return;
+                const button = event.currentTarget;
+                const content = await text;
+                if (!deck.current() || saved !== interruptedReview || saved.key !== voiceWorkKey(review))
+                    return;
+                if (!content)
+                    return deck.status('The interrupted review could not be recovered.');
+                copyTextWithFeedback(button, content);
+            }, 'quiet');
+            recovery.append(recover('Copy interrupted review', saved.markdown));
+            if (saved.edit)
+                recovery.append(recover('Copy unfinished edit', saved.edit));
+            recovery.append(voiceButton('Discard', event => {
+                if (event.isTrusted && saved === interruptedReview) {
+                    interruptedReview = undefined;
+                    recovery.remove();
+                }
+            }, 'quiet', 'Forget the interrupted review and any unfinished edit'));
+            root.prepend(recovery);
+        }
         const include = voiceButton('Include my pending', async (event) => {
             if (!event.isTrusted || test || _ackTesting || !deck.current() || !book.key || voiceWorkKey(review) !== book.key)
                 return;
@@ -17367,7 +17398,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 voiceReview.page.card.scrollIntoView({ block: 'start', inline: 'nearest' });
             return;
         }
-        voiceReview?.close();
+        voiceReview?.interrupt();
         const lifetime = new window.AbortController();
         const { signal } = lifetime;
         const panel = voiceNode('section', 'ack-voice-ui');
@@ -17392,9 +17423,10 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         readPanel.hidden = true;
         const results = voiceNode('div');
         const nav = voiceNode('div', 'nav');
-        const current = () => !signal.aborted && voiceReview === deck && scope === voiceReviewScope();
+        const viewer = getCurrentGitHubLogin().toLowerCase();
+        const current = () => !signal.aborted && voiceReview === deck && scope === voiceReviewScope() && viewer === getCurrentGitHubLogin().toLowerCase();
         const deck = {
-            panel, current, close, prepare, results, search, annotate, updateFocus, history: [], position: {},
+            panel, current, close, interrupt, prepare, results, search, annotate, updateFocus, history: [], position: {},
             readFocus: () => settledFocus?.anchor?.isConnected ? settledFocus : voiceFocus(point),
             show: (...args) => voiceVisit(deck, content, nav, ...args),
             jump: (position, remember = true) => deck.show(position, '', { remember, speak: true }),
@@ -17427,7 +17459,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             },
             resume: () => {
                 if (!current())
-                    return close();
+                    return interrupt();
                 if (!panel.isConnected)
                     document.body.append(panel);
                 deck.page?.render();
@@ -17443,11 +17475,11 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         let detachedAt = 0;
         const timer = setInterval(() => {
             if (!current())
-                return close();
+                return interrupt();
             if (!panel.isConnected) {
                 detachedAt ||= Date.now();
                 if (Date.now() - detachedAt > 10000)
-                    close();
+                    interrupt();
                 return;
             }
             detachedAt = 0;
@@ -17495,6 +17527,19 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 placeLabel();
             }
             highlightTimer = setTimeout(() => annotate(), 11000);
+        }
+        function openEdit() {
+            return extra.querySelector('.work-edit:not([hidden]) textarea');
+        }
+        function interrupt() {
+            if (signal.aborted)
+                return;
+            const { notebook: book, review } = deck;
+            const edit = openEdit()?.value;
+            if (review && book?.key && (book.turns.length || book.annotations.length || book.imported?.length || review.opening || edit)) {
+                interruptedReview = { key: book.key, markdown: voiceMarkdown(review, book).catch(() => ''), edit };
+            }
+            close();
         }
         function close() {
             if (signal.aborted)
@@ -17579,7 +17624,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             return hits;
         }
         function keepOpenEdit() {
-            const input = (deck.page?.card.isConnected ? deck.page.card : panel).querySelector('.work-edit:not([hidden]) textarea');
+            const input = openEdit();
             if (!input)
                 return false;
             input.focus();
@@ -17588,8 +17633,11 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         }
         title.append(voiceNode('strong', 'grow', 'Review walkthrough'), clock, voiceButton('⇆', () => panel.classList.toggle('left'), 'quiet', 'Switch sides'), voiceButton('−', () => panel.classList.toggle('mini'), 'quiet', 'Collapse or expand'), voiceButton('×', () => {
             deck.call?.end();
-            if (!keepOpenEdit())
-                close();
+            if (keepOpenEdit())
+                return;
+            if (interruptedReview?.key === deck.notebook?.key)
+                interruptedReview = undefined;
+            close();
         }, 'quiet', 'Close walkthrough and stop voice'));
         const view = voiceNode('div', 'bar note');
         const tests = voiceButton('Tests', () => deck.jump({ outline: 'tests' }), 'quiet', 'Explore test cases in plain language');
