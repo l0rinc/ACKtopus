@@ -247,7 +247,6 @@ interface VoiceWork {
 
 interface VoiceProgress {
     stack: string;
-    viewed: string;
     location: string;
     outline?: string;
     followUp?: string;

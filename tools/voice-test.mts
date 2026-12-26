@@ -19,6 +19,9 @@ declare global {
     interface Window {
         fixture: {
             failLoad: boolean;
+            failCommits?: boolean;
+            holdDetails?: boolean;
+            releaseDetails?: () => void;
             holdPatch?: boolean;
             releasePatch?: () => void;
             releaseSpeechKey?: () => void;
@@ -312,8 +315,16 @@ function installFixture() {
             reply('', 405);
         } else if (url.endsWith('/pulls/12')) {
             if (window.fixture.failLoad) reply('Simulated outage', 500);
-            else reply({ title: 'Count seats', body: window.fixture.revisedDescription ?? description, body_html: window.fixture.descriptionHtml, base: { sha: base }, head: { sha: head }, commits: window.fixture.commitCount ?? 2 });
-        } else if (url.includes('/pulls/12/commits?')) reply(commits);
+            else {
+                const details = () => reply({ title: 'Count seats', body: window.fixture.revisedDescription ?? description,
+                    body_html: window.fixture.descriptionHtml, base: { sha: base }, head: { sha: head }, commits: window.fixture.commitCount ?? 2 });
+                if (window.fixture.holdDetails && headers?.Accept?.includes('full+json')) window.fixture.releaseDetails = details;
+                else details();
+            }
+        } else if (url.includes('/pulls/12/commits?')) {
+            if (window.fixture.failCommits) reply('Commit list unavailable', 500);
+            else reply(commits);
+        }
         else if (url.endsWith('/pull/12.patch')) {
             const send = () => reply(commits.map(({ sha }, i) =>
                 `From ${sha} Mon Sep 17 00:00:00 2001\nSubject: [PATCH] ok\n\n${patches[i]}`).join(''));
@@ -345,15 +356,19 @@ const browser = await chromium.launch({
 try {
     const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1360, height: 975 } });
     const url = 'https://github.com/org/demo/pull/12/changes/' + 'b'.repeat(40);
+    const overview = 'https://github.com/org/demo/pull/12';
     const errors: string[] = [];
     await context.route('**/*', (route) => {
         const req = route.request();
         if (!['GET', 'HEAD'].includes(req.method())) errors.push(req.method() + ' ' + req.url());
-        if (req.url() !== url || req.resourceType() !== 'document') return route.abort();
+        if (![url, overview].includes(req.url()) || req.resourceType() !== 'document') return route.abort();
         return route.fulfill({
             contentType: 'text/html',
             headers: { 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'" },
             body: `<!doctype html><meta name="user-login" content="viewer"><main style="margin:150px 20px">
+                ${req.url() === overview
+                    ? '<section id="issue-body"><div class="markdown-body"><p>Number the seats from zero. See #10.</p></div></section>'
+                    : '<h2 data-testid="commit-title">Count the last item</h2>'}
                 <div data-testid="diff-file" data-path="lib.cc"><h3>lib.cc</h3><table>
                 <tr><td id="diff-abcR2" data-line-number="2">2</td>
                 <td class="blob-code blob-code-addition">    return n + 1;</td></tr></table></div></main>`,
@@ -372,14 +387,15 @@ try {
             await tab.evaluate(readFileSync(file, 'utf8') + '\n;void 0');
         }
     }
-    async function reload() {
+    async function reload(target = page.url()) {
         assert.deepEqual([...errors, ...await page.evaluate(() => window.fixture.errors)], []);
         const saved = await page.evaluate(() => {
             // Snapshot the userscript store after pagehide flushes a recent visit.
             window.dispatchEvent(new PageTransitionEvent('pagehide'));
             return window.fixture.saved();
         });
-        await page.reload();
+        if (target === page.url()) await page.reload();
+        else await page.goto(target);
         await boot(saved);
     }
     await page.goto(url);
@@ -968,27 +984,50 @@ try {
     await finishedReading(8);
     assert.equal((await requests()).length, 5, 'the PR cache control clears both persistent and in-tab recordings');
     assert.deepEqual([...errors, ...await page.evaluate(() => window.fixture.errors)], []);
-    // Metadata can arrive long before the patch. Only the PR body plays
-    // automatically. A trusted speaker press reuses the prepared message.
+    // A specific commit keeps its PR context, without autoplaying the PR.
     await reload();
     await page.evaluate(() => {
         window.fixture.holdPatch = true;
         window.fixture.narration.strict = true;
     });
     await robot.click({ delay: 620 });
-    await page.waitForFunction(() => !!window.fixture.releasePatch && window.fixture.narration.requests.length >= 3);
-    await finishedReading(1);
+    await page.waitForFunction(() => !!window.fixture.releasePatch && window.fixture.narration.requests.length >= 2);
     const speech = async () => (await requests()).map(r => r.input[0].content[0].text).sort();
-    assert.deepEqual(await speech(), ['Number the seats from zero. See #10.', 'Count the last item\n\nKeep the first one.',
-        'Check the inclusive boundary'].sort());
+    assert.deepEqual(await speech(), ['Count the last item\n\nKeep the first one.', 'Check the inclusive boundary'].sort());
+    assert.deepEqual(await durations(), []);
+    assert.equal(await button('Read aloud · PR description').count(), 0);
     assert.equal(await button('Copy review').count(), 0, 'the patch is still outstanding');
     await page.evaluate(() => window.fixture.releasePatch!());
     await button('Copy review').waitFor();
     await guide.locator('summary').filter({ hasText: 'Full commit message' }).click();
     await click('Read aloud · Commit message');
-    await finishedReading(2);
-    assert.equal((await requests()).length, 3);
+    await finishedReading(1);
+    assert.equal((await requests()).length, 2);
     assert.equal(await page.evaluate(() => window.fixture.narration.open), 0, 'both speakers release their audio devices');
+    await click('Close walkthrough and stop voice');
+    await reload(overview);
+    const posted = page.locator('#issue-body .markdown-body');
+    await page.evaluate(() => {
+        window.fixture.holdDetails = true;
+        window.fixture.narration.strict = true;
+    });
+    await robot.click({ delay: 620 });
+    await page.waitForFunction(() => !!window.fixture.releaseDetails);
+    await posted.evaluate(el => { el.style.marginTop = '200vh'; });
+    await page.evaluate(() => window.fixture.releaseDetails!());
+    await button('Copy review').waitFor();
+    await button('Stop preloading').waitFor({ state: 'detached' });
+    assert.deepEqual(await speech(), [], 'scrolling away before metadata arrives prevents even the speech request');
+    assert.equal(await page.evaluate(() => window.fixture.narration.open), 0);
+    await click('Close walkthrough and stop voice');
+    await posted.evaluate(el => { el.style.marginTop = ''; window.scrollTo(0, 0); });
+    await page.evaluate(() => { window.fixture.holdDetails = false; window.fixture.holdPatch = true; });
+    await robot.click({ delay: 620 });
+    await finishedReading(1);
+    assert.equal(await button('Copy review').count(), 0, 'a visible description starts before the patch loads');
+    assert.deepEqual(await speech(), ['Number the seats from zero. See #10.']);
+    await page.evaluate(() => window.fixture.releasePatch!());
+    await button('Copy review').waitFor();
     await click('Close walkthrough and stop voice');
     await reload();
     await robot.click({ delay: 620 });
@@ -999,6 +1038,7 @@ try {
     assert.deepEqual(await page.evaluate(() => window.fixture.order), [], 'no automatic planner or voice call');
     await click('Close walkthrough and stop voice');
     await page.evaluate(() => { window.fixture.revisedDescription = 'Read **only** this. <!-- private template note -->'; });
+    await posted.evaluate(el => { el.textContent = 'Read only this.'; });
     await robot.click({ delay: 620 });
     await finishedReading(2);
     await button('Stop preloading').waitFor({ state: 'detached' });
@@ -1032,6 +1072,14 @@ try {
     assert.equal(await page.locator('#acktopus-analysis .ack-review-audio button').count(), 1, 'an incomplete commit list keeps the description');
     await page.getByRole('button', { name: 'Close robot panel' }).click();
     await page.evaluate(() => { delete window.fixture.commitCount; });
+    await page.evaluate(() => { window.fixture.failCommits = window.fixture.holdDetails = true; });
+    await robot.click();
+    await page.waitForFunction(() => !!window.fixture.releaseDetails);
+    await page.evaluate(() => window.fixture.releaseDetails!());
+    await finishedReading(3);
+    await page.locator('.ack-speech-status').filter({ hasText: 'Commit audio skipped.' }).waitFor();
+    await page.getByRole('button', { name: 'Close robot panel' }).click();
+    await page.evaluate(() => { window.fixture.failCommits = window.fixture.holdDetails = false; });
     await page.evaluate(() => { window.fixture.revisedDescription = '<!-- no description -->'; });
     await robot.click({ delay: 620 });
     await button('Copy review').waitFor();
@@ -1049,7 +1097,7 @@ try {
     assert.deepEqual(await speech(), [], 'no paid request for a blocked description');
     await page.evaluate(() => { window.fixture.narration.blocked = false; });
     await click('Read aloud · PR description');
-    await finishedReading(3);
+    await finishedReading(4);
     assert.deepEqual(await speech(), ['A new description that cannot play. #7'], 'a manual retry reads the same posted text once');
     assert.equal(await page.locator('.ack-speech-status').count(), 0, 'the successful retry clears the warning');
     await click('Close walkthrough and stop voice');
@@ -1069,7 +1117,7 @@ try {
     assert.equal((await requests()).length, 3, 'at most one background message and no queued work after closing');
     assert.equal(await page.evaluate(() => window.fixture.narration.open), 0, 'closing stops the active speaker');
     await page.evaluate(() => window.fixture.configure('llm_review_audio', false));
-    await reload();
+    await reload(url);
     await robot.click({ delay: 620 });
     await click('Guide only');
     await button('Start voice').waitFor();
@@ -1080,13 +1128,28 @@ try {
     const coverage = () => guide.getByText(/changed lines visited/).innerText();
     const visited = await coverage();
     assert.doesNotMatch(visited, /^0 /);
-    await reload();
+    await reload(overview);
     await robot.click({ delay: 620 });
     await button('Start voice').waitFor();
     await guide.locator('.line.selected').filter({ hasText: 'assert(count(n) == 5)' }).waitFor({ state: 'attached' });
     assert.equal(await coverage(), visited);
     assert.deepEqual(await page.evaluate(() => window.fixture.order), [], 'resume loads a verified plan without a planner call or a microphone');
     await click('Close walkthrough and stop voice');
+    await reload(url);
+    await robot.click({ delay: 620 });
+    await button('Start voice').waitFor();
+    assert.equal(await guide.getByLabel('Review commit', { exact: true }).evaluate((el: HTMLSelectElement) => el.selectedIndex), 1,
+        'an explicitly opened commit overrides a saved position in another commit');
+    assert.equal(await coverage(), visited);
+    await click('Map');
+    await click('Start voice');
+    await page.waitForFunction(() => window.fixture.order.includes('mic'));
+    await page.evaluate(() => window.fixture.allowMicrophone());
+    await button('Mute').waitFor();
+    assert.match(await page.evaluate(() => window.fixture.start), /Resume at review stop 1\..*purpose of this commit.*Do not repeat the PR description/);
+    await click('End');
+    await click('Close walkthrough and stop voice');
+    await reload(url);
     await page.evaluate(() => { window.fixture.revisedDescription = 'Revised approach.'; });
     await robot.click({ delay: 620 });
     await button('Guide only').waitFor();
