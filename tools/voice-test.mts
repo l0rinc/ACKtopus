@@ -710,6 +710,7 @@ try {
     await click('Follow');
     await page.evaluate(() => window.fixture.send('show', '2.1', 'R4'));
     await page.locator('tr.ack-voice-row .ack-voice-card').waitFor();
+    await page.waitForFunction(() => window.fixture.messages.some(text => text.includes('Walkthrough and matching GitHub line')));
     await page.evaluate(() => {
         window.fixture.note('draft', 'Does this cover zero?', '', '2.1', 'R4');
         window.fixture.note('submit', '', 'D2');

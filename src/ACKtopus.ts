@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.497
+// @version      1.498
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -16059,9 +16059,11 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             ...data, stopCount: commit.stops.length,
             route: commit.stops.slice(0, 60).map((s) => [s.id, s.path, s.heading, s.why]),
         };
-        return { ...data, id: stop.id, path: stop.path, oldPath: stop.oldPath, heading: stop.heading,
-            why: stop.why, line: row && voiceRowLabel(row), lines: stop.rows.length, blockMatch: voiceMoveEvidence(commit, stop, row),
-            code: voiceExcerpt(stop.metadata || voiceRowsAround(stop, row, 55).map(voiceRowLabel).join('\n'), 8000) };
+        // A long reply is cut at the end, so put the evidence before the prose.
+        return { id: stop.id, path: stop.path, oldPath: stop.oldPath, heading: stop.heading,
+            line: row && voiceRowLabel(row), lines: stop.rows.length,
+            code: voiceExcerpt(stop.metadata || voiceRowsAround(stop, row, 55).map(voiceRowLabel).join('\n'), 8000),
+            blockMatch: voiceMoveEvidence(commit, stop, row), why: stop.why, ...data };
     }
 
     // Outlines and follow-ups link to real patch rows, independent of the order
@@ -18234,8 +18236,9 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             panel, current, close, interrupt, prepare, results, search, annotate, updateFocus, history: [], position: {},
             readFocus: () => settledFocus?.anchor?.isConnected ? settledFocus : voiceFocus(point),
             show: (...args) => {
-                voiceVisit(deck, content, nav, ...args);
+                const native = voiceVisit(deck, content, nav, ...args);
                 if (args[0] && current()) bookmark?.record(deck.position);
+                return native;
             },
             jump: (position, remember = true) => deck.show(position, '', { remember, speak: true }),
             map: () => deck.show({}),
@@ -41184,6 +41187,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const expected = { path: 'test.cc', sha: head, start: 18, line: 42, text: source.split('\n').slice(17).join('\n') };
             ackDeepEq(await tool(), expected);
             ackDeepEq(await tool('R41', '', 'read'), voicePositionData(review, voicePosition(review, '2.1', 'R41')!));
+            const long = { ...review, commits: review.commits.map(c => ({ ...c, pitch: 'Long. '.repeat(3000) })) };
+            ackAssert(voiceToolOutput(voicePositionData(long, voicePosition(long, '2.1', 'R41')!)).includes('+int count = CountItems(n);'),
+                'long prose does not push the code out of the reply');
             review.history = { partial: false, threads: [{ id: 'F1', thread: 'Done', mine: true, original: '', url: '',
                 anchor: { id: '2.1', line: 'R42' } }] };
             deck.position = { followUp: 'F1', route };
