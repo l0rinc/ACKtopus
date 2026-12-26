@@ -203,7 +203,7 @@ try {
         'node_modules/marked/lib/marked.umd.js', 'src/ACKtopus.js']) {
         await page.evaluate(readFileSync(file, 'utf8') + '\n;void 0');
     }
-    const guide = page.locator('#ack-voice-review');
+    const guide = page.locator('#ack-voice-review, .ack-voice-card');
     const button = (name: string) => guide.getByRole('button', { name, exact: true });
     const click = (name: string) => button(name).click();
     const robot = page.locator('[data-ack-toolbar-dropdown-trigger="robot-recipe"]').locator('xpath=preceding-sibling::*[1]');
@@ -250,8 +250,68 @@ try {
     await click('Discuss');
     await page.waitForFunction(() => window.fixture.messages.some((m) => m.includes('Selection') && m.includes('n + 1')));
     await page.evaluate(() => window.fixture.send('show', '1.1', 'R2'));
-    await guide.locator('.line.selected').filter({ hasText: 'return n + 1' }).waitFor();
+    await guide.locator('.line.selected').filter({ hasText: 'return n + 1' }).waitFor({ state: 'attached' });
+    await page.locator('tr:has([data-ack-voice-line]) + .ack-voice-row .ack-voice-card').waitFor();
+    assert.equal(await page.locator('.ack-voice-card').count(), 1);
     await page.waitForFunction(() => window.fixture.messages.some((m) => m.includes('response.create')));
+    // No router, no hard navigation. A model request must not cost us a call.
+    await page.evaluate(() => window.fixture.send('open', '2.1', 'R4'));
+    await guide.locator('a.page-link.manual').waitFor();
+    const second = 'https://github.com/org/demo/pull/12/changes/' + 'c'.repeat(40) +
+        '#diff-e96b44cb29dee16d47d13f87723db1fb45847c75003ac31c3eda3465590cb77cR4';
+    assert.equal(await guide.locator('a.page-link').getAttribute('href'), second);
+    assert.equal(page.url(), url);
+    // Simulate GitHub retaining the document but replacing the diff after the URL changes.
+    await page.evaluate(() => {
+        document.addEventListener('click', (e) => {
+            const link = e.target;
+            if (!(link instanceof HTMLAnchorElement) || !link.classList.contains('ack-voice-route')) return;
+            e.preventDefault();
+            document.dispatchEvent(new Event('turbo:before-cache'));
+            const main = document.querySelector('main')!;
+            main.replaceChildren();
+            history.pushState(null, '', link.href);
+            document.dispatchEvent(new Event('turbo:load'));
+            setTimeout(() => {
+                const file = document.createElement('div');
+                file.dataset.testid = 'diff-file';
+                file.dataset.path = 'test.cc';
+                const table = document.createElement('table');
+                const row = table.insertRow();
+                row.dataset.lineAnchor = 'diff-testR4';
+                row.insertCell().dataset.lineNumber = '4';
+                const code = row.insertCell();
+                code.className = 'blob-code blob-code-addition';
+                code.textContent = 'assert(count(n) == 5);';
+                file.append(table);
+                main.append(file);
+            }, 165);
+        });
+        const draft = document.createElement('textarea');
+        draft.name = 'comment[body]';
+        draft.value = 'A draft that must survive.';
+        document.querySelector('main')!.append(draft);
+        window.fixture.send('open', '2.1', 'R4');
+    });
+    await guide.getByText('Finish the open edit or draft before navigating GitHub.').waitFor();
+    assert.equal(await page.locator('main textarea').inputValue(), 'A draft that must survive.');
+    await page.evaluate(() => {
+        document.querySelector('main textarea')!.remove();
+        window.fixture.send('open', '2.1', 'R4');
+    });
+    await page.locator('main [data-ack-voice-line]').filter({ hasText: 'assert(count(n)' }).waitFor();
+    assert.equal(page.url(), second);
+    assert.equal(await page.locator('tr.ack-voice-row .ack-voice-card').count(), 1);
+    assert.equal(await page.evaluate(() => window.fixture.tracks[0].readyState), 'live');
+    const layout = await page.evaluate(() => ({
+        card: document.querySelector('.ack-voice-card')!.getBoundingClientRect().toJSON(),
+        controls: document.querySelector('#ack-voice-review')!.getBoundingClientRect().toJSON(),
+    }));
+    assert.ok(layout.card.width >= 500 && layout.card.top > layout.controls.bottom, 'the annotation fits below the controls');
+    await click('Panel');
+    assert.equal(await page.locator('.ack-voice-card').count(), 0);
+    await click('In page');
+    assert.equal(await page.locator('.ack-voice-card').count(), 1);
     await click('End');
     await page.waitForFunction(() => window.fixture.messages.some((m) => m.includes('session.close')));
     const result = await page.evaluate(() => ({
@@ -260,6 +320,8 @@ try {
     assert.deepEqual([...errors, ...result.errors], []);
     assert.deepEqual(result.order, ['plan', 'mic', 'live']);
     assert.deepEqual(result.tracks, ['ended']);
+    await click('Close walkthrough and stop voice');
+    assert.equal(await page.locator('.ack-voice-row, .ack-voice-card, [data-ack-voice-line]').count(), 0);
     console.log('Voice walkthrough passed in isolated Chrome with a local WebRTC peer.');
 } finally {
     await browser.close();

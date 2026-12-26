@@ -225,6 +225,14 @@ interface VoiceDeck {
     busy?: boolean;
     failed?: boolean;
     review?: VoiceReview;
+    page?: {
+        card: HTMLElement;
+        render(scroll?: boolean): Element | null;
+        open(): Promise<string>;
+        detach(): void;
+        close(): void;
+        showPanel(): void;
+    };
     call?: VoiceCall | null;
     trail?: {
         total: number;
