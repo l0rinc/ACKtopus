@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.512
+// @version      1.513
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -20318,7 +20318,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             if (!current()) return;
             card.setStatus(`Designing visual brief with ${PROVIDER_META[promptProvider]?.label || promptProvider}...`);
             prompt = await buildInfographicImagePrompt(fullContext, target.prUrl, target, promptProvider);
-            if (!current()) return;
+            if (!current(promptOnly || !imageProvider)) return;
             if (promptOnly || !imageProvider) {
                 const noteText =
                     !promptOnly && !imageProvider
@@ -25369,7 +25369,6 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         jevPageScheduled++;
         const routePath = location.pathname;
         const routeHref = location.href;
-        const cacheEpoch = _llmCacheEpoch;
         const stillCurrent = () => epoch === jevEpoch && location.pathname === routePath &&
             (kind !== 'pr_list' || location.href === routeHref) && readingEnabled();
         const canSend = () => stillCurrent() && jevEnabled() && pr.targetsCurrent?.() !== false;
@@ -25399,6 +25398,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                         active: jevActive,
                         waiting: jevJobs.length,
                     }, { key: kind, intervalMs: 2000 });
+                    // A job can wait here through a cache clear. Only its request time counts.
+                    const cacheEpoch = _llmCacheEpoch;
                     const result = await jevPost(kind, state, questions, 0, pageKey, canSend);
                     if (!result || epoch !== jevEpoch) return resolve(null);
                     // Another request can start a pause while this paid reply is on its way
@@ -42921,6 +42922,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             finish!(result);
             ackDeepEq(await cleared, result, 'shown on the page');
             ackEq(jevReadCache(id), null, 'a late result cannot undo a clear');
+            const queued = jevEvaluate(pr, 'hunk', state);
+            _llmCacheEpoch++;
+            await Promise.resolve();
+            finish!(result);
+            await queued;
+            ackDeepEq(jevReadCache(id), result, 'a request sent after the clear is stored');
         } finally {
             jevPending.delete(id);
             history.replaceState(null, '', oldUrl);
