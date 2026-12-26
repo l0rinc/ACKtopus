@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.517
+// @version      1.518
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -16520,17 +16520,23 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
     // update confirms a proposed edit. A missing ID cannot confirm deletion.
     function mergeVoicePending(previous, pending) {
         for (const old of previous) {
-            if (!old.remote || (!old.removed && old.text === old.remote.original && !old.remote.conflict && !old.previous))
+            if (!old.remote)
+                continue;
+            const unchanged = !old.removed && !old.remote.conflict && old.text === old.remote.original;
+            if (unchanged && !old.previous)
                 continue;
             const next = pending.get(old.id);
             if (!next?.remote) {
                 pending.set(old.id, { ...old, remote: { ...old.remote, conflict: 'unconfirmed' } });
                 continue;
             }
-            // The guide can rewrite a proposal back to the original. Keep the reviewer's wording for Undo.
-            const undoable = old.previous && old.text === old.remote.original;
-            if (!old.removed && old.text === next.text && !next.remote.rendered && !undoable)
+            // Undo belongs to the reviewer, independently of whether there is
+            // still an edit waiting to be applied to the GitHub draft.
+            if (unchanged || (!old.removed && old.text === next.text && !next.remote.rendered)) {
+                if (old.previous && old.previous !== next.text)
+                    pending.set(old.id, { ...next, previous: old.previous });
                 continue;
+            }
             const changed = old.remote.original !== next.text || old.remote.conflict === 'changed';
             pending.set(old.id, { ...next, text: old.text, previous: old.previous, removed: old.removed,
                 remote: { ...next.remote, conflict: changed ? 'changed' : undefined } });
@@ -39614,7 +39620,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     // In-page visits keep an open walkthrough note recoverable. A reload does not.
     function hasUnsavedWalkthroughNote(root = document) {
         const note = root.querySelector('.ack-voice-ui .work-edit:not([hidden]) textarea');
-        return !!note && note.value !== note.defaultValue;
+        return !!note && note.value !== note.defaultValue.replace(/\r\n?/g, '\n');
     }
     const navWindow = pageWindow;
     navWindow.addEventListener('beforeunload', (e) => {
@@ -40978,6 +40984,17 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackEq(run('list_drafts', 'P2').drafts?.[0].text, 'My wording', 'the guide never replaces the reviewer’s own proposal for good');
             run('revise_draft', 'P2', 'First\nproposal');
             await loadVoicePending(deck, notebook);
+            // The proposed wording is back at the original. If the reviewer
+            // edits it on GitHub now, there is no pending local edit to merge.
+            nodes[1].body = 'Another revision';
+            await loadVoicePending(deck, notebook);
+            const latest = () => notebook.imported.find(d => d.id === 'P2');
+            ackEq(latest().text, 'Another revision', 'accept a GitHub edit when only Undo remains');
+            ackEq(latest().remote?.conflict, undefined);
+            ackEq(latest().previous, 'My wording');
+            nodes[1].body = 'First\r\nproposal';
+            await loadVoicePending(deck, notebook);
+            ackEq(latest().previous, 'My wording', 'Undo survives an intervening remote edit and revert');
             run('revise_draft', 'P2', 'Keep my proposal');
             ackEq(notebook.imported?.find(d => d.id === 'P2')?.previous, 'My wording');
             await loadVoicePending(deck, notebook);
@@ -41140,7 +41157,10 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             root.querySelector('.work-edit').hidden = false;
             ackAssert(voiceHasOpenDraft(root));
             ackAssert(!hasUnsavedWalkthroughNote(root), 'an unchanged note needs no warning');
-            root.querySelector('textarea').value = 'Rewritten';
+            const note = root.querySelector('textarea');
+            note.value = note.defaultValue = 'Setup\r\nExpected result';
+            ackAssert(!hasUnsavedWalkthroughNote(root), 'opening a CRLF note is not an edit');
+            note.value = 'Rewritten';
             ackAssert(hasUnsavedWalkthroughNote(root), 'a reload would lose this text');
             setMarkup(root, '<textarea name="pull_request[body]"></textarea>');
             root.querySelector('textarea').getBoundingClientRect = () => new DOMRect(0, 0, 120, 80);
