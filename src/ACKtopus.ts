@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.469
+// @version      1.470
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -17062,7 +17062,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             // A follow-up may cite a different commit. Keep the discussion on
             // screen until the reviewer explicitly asks to inspect the citation.
             atThread = !!comment && card.isConnected;
-            if (changed && following && !atThread && commit && !native && (!viewed || !commit.sha.startsWith(viewed))) {
+            if (changed && following && !atThread && commit && !native && (code.row || !viewed || !commit.sha.startsWith(viewed))) {
                 const serial = sequence;
                 // An explicit open on this same turn takes precedence over Follow.
                 queueMicrotask(() => { if (serial === sequence) void open(); });
@@ -17092,8 +17092,11 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 }
                 if (!voiceSoftVisit(target)) return manual('Use Open on GitHub to continue. A page reload ends voice.');
             }
-            // An in-page visit can finish before React has rendered the diff.
-            // Retry only this target and abandon it as soon as the user moves.
+            // React can leave just an estimated-height file region until it
+            // enters the viewport. Reveal that exact file once, then still
+            // require a matching line and text before annotating anything.
+            const fileId = target.hash.match(/^#(diff-[a-f0-9]{64})[LR]\d+$/)?.[1];
+            let fileSeen = false;
             const locate = (attempt: number): string => {
                 if (!valid()) return 'Destination changed.';
                 if (matches()) {
@@ -17105,6 +17108,13 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                         deck.status(`GitHub · ${code.stop!.path} · ${code.row!.key}`);
                         return 'Matching GitHub line highlighted.';
                     }
+                    if (fileId && !fileSeen) {
+                        const file = document.getElementById(fileId);
+                        if (file?.matches(DIFF_FILE_SELECTOR) && !file.closest('[hidden], [data-ack-compare-hidden="1"]') && isVisible(file)) {
+                            fileSeen = true;
+                            if (!isInViewport(file)) file.scrollIntoView({ block: 'start', inline: 'nearest' });
+                        }
+                    }
                     if (!code.row) {
                         const title = code.commit ? document.querySelector(COMMIT_TITLE_SELECTOR) : findPRDescriptionBody();
                         if (title || card.isConnected) {
@@ -17113,7 +17123,9 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                         }
                     }
                 }
-                if (attempt >= 12) return manual('Could not verify this stop on GitHub. The guide still has the pinned code.');
+                if (attempt >= 12) return manual(fileSeen
+                    ? 'Found the file, but could not verify the line. Expand the diff on GitHub and try again.'
+                    : 'Could not verify this stop on GitHub. The guide still has the pinned code.');
                 retry = setTimeout(() => locate(attempt + 1), Math.min(1200, 100 + 100 * attempt));
                 const waiting = 'Waiting for GitHub to render the target. Visibility unconfirmed.';
                 if (attempt === 0) deck.status(waiting);

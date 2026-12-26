@@ -357,7 +357,22 @@ try {
                     }
                     table.insertRow(row.rowIndex + 1).insertCell().append(form);
                 }, { once: true });
-                file.append(table);
+                // GitHub can leave only a file-sized placeholder off-screen.
+                // Rows do not arrive until the reviewer navigates to that file.
+                file.id = link.hash.slice(1, -2);
+                file.style.cssText = 'margin-top:220vh;min-height:500px';
+                let calls = 0;
+                const scroll = file.scrollIntoView.bind(file);
+                file.scrollIntoView = options => {
+                    if (++calls > 1) window.fixture.errors.push('Repeated file scroll');
+                    scroll(options);
+                };
+                const observer = new IntersectionObserver(entries => {
+                    if (!entries.some(e => e.isIntersecting)) return;
+                    observer.disconnect();
+                    file.append(table);
+                });
+                observer.observe(file);
                 main.append(file);
             }, 165);
         };
