@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.472
+// @version      1.473
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14100,9 +14100,12 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             return '[withheld possible credential]';
         return text.length > limit ? text.slice(0, limit - 1) + '…' : text;
     }
+    function isPendingCommentBody(body, container = closestCommentContainer(body)) {
+        return !!body.closest('.js-pending-review-comment') || (!!container && commentHasOwnPendingReviewMarker(container));
+    }
     function voicePostedComment(body) {
         const container = closestCommentContainer(body);
-        if (!container || body.closest(COMMENT_DRAFT_SELECTOR) || commentHasOwnPendingReviewMarker(container))
+        if (!container || body.closest(COMMENT_DRAFT_SELECTOR) || isPendingCommentBody(body, container))
             return null;
         return { author: getCommentAuthor(body) || '?', text: voiceExcerpt(textWithoutAcktopusDecorations(body)) };
     }
@@ -14171,14 +14174,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     // Hit-test a few viewport points after movement settles. Walking the entire
     // diff on every pointer or scroll event can freeze a large comparison.
     function voiceFocus(point, selection = window.getSelection()) {
-        if (selection?.rangeCount && !selection.isCollapsed) {
+        if (selection?.rangeCount === 1 && !selection.isCollapsed) {
             const range = selection.getRangeAt(0);
             const rect = range.getBoundingClientRect();
             if (rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth) {
                 const target = voiceTarget(isElementNode(range.startContainer) ? range.startContainer : range.startContainer.parentElement);
                 const bounds = target?.line ? target.anchor?.closest('table') || target.anchor : target?.anchor;
-                if (target && bounds?.contains(range.endContainer) && !isNodeInsideTextInput(range.endContainer) &&
-                    !range.cloneContents().querySelector(`textarea, input, [contenteditable="true"], [data-testid="pending-badge"], ${COMMENT_DRAFT_SELECTOR}`)) {
+                if (target && bounds?.contains(range.endContainer) && canShareReviewSelection(range)) {
                     return { ...target, selected: voiceExcerpt(selection.toString()), label: 'Selection · ' + target.label };
                 }
             }
@@ -34574,6 +34576,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         }
         const parts = [];
         for (const bodyEl of chosen) {
+            if (isPendingCommentBody(bodyEl))
+                continue;
             const author = getCommentAuthor(bodyEl) || '?';
             const text = clean(textWithoutAcktopusDecorations(bodyEl));
             if (!text)
@@ -34590,6 +34594,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             rootEl.closest?.('.commit-desc pre, span.text-mono.ws-pre-wrap.f6, [data-testid="commit-title"], .markdown-title') ||
             rootEl.closest?.(DIFF_CODE_CONTENT_SELECTOR) ||
             null;
+        if (!parentTextEl && (rootEl.matches('table, tbody, tr') || rootEl.querySelector(PRIVATE_SELECTION_SELECTOR)))
+            return '';
         const text = parentTextEl
             ? textWithoutAcktopusDecorations(parentTextEl)
             : rootEl
@@ -34647,15 +34653,44 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             inlineFileLink?.getAttribute('title') || inlineFileLink?.textContent?.trim() || '';
         return { codeCell, row, fileName, lineNum, side, anchorId, lineEl };
     }
+    // Diff tables include whole discussion threads between code rows. A
+    // selection can cross one even when both endpoints are ordinary code.
+    const PRIVATE_SELECTION_SELECTOR = `textarea, input, [contenteditable="true"], .js-pending-review-comment, [data-testid="pending-badge"], .ack-voice-card, #ack-voice-review, ${COMMENT_DRAFT_SELECTOR}`;
+    const MIXED_SELECTION_SELECTOR = `${PRIVATE_SELECTION_SELECTOR}, ${MARKDOWN_BODY_SELECTOR}, ${COMMENT_CONTAINER_SELECTOR}`;
+    function canShareReviewSelection(range) {
+        const { startContainer, endContainer, commonAncestorContainer } = range;
+        if (isNodeInsideTextInput(startContainer) || isNodeInsideTextInput(endContainer))
+            return false;
+        const start = isElementNode(startContainer) ? startContainer : startContainer.parentElement;
+        const end = isElementNode(endContainer) ? endContainer : endContainer.parentElement;
+        if (!start || !end || start.closest(PRIVATE_SELECTION_SELECTOR) || end.closest(PRIVATE_SELECTION_SELECTOR))
+            return false;
+        const body = start.closest(MARKDOWN_BODY_SELECTOR);
+        if (body !== end.closest(MARKDOWN_BODY_SELECTOR) || (body && isPendingCommentBody(body)))
+            return false;
+        if (!isElementNode(commonAncestorContainer))
+            return true;
+        // Only walk the selected part. Cloning an entire range also instantiates
+        // GitHub's custom elements and can trigger image requests.
+        const walk = document.createTreeWalker(commonAncestorContainer, NodeFilter.SHOW_ELEMENT);
+        walk.currentNode = startContainer;
+        for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+            if (range.comparePoint(node, 0) > 0)
+                break;
+            if (range.intersectsNode(node) && isElementNode(node) && node.matches(MIXED_SELECTION_SELECTOR))
+                return false;
+        }
+        return true;
+    }
     function getDiffSelectionContext(sel) {
-        if (!sel || sel.isCollapsed || !sel.rangeCount)
+        if (!sel || sel.isCollapsed || sel.rangeCount !== 1)
+            return null;
+        const range = sel.getRangeAt(0);
+        if (!canShareReviewSelection(range))
             return null;
         const text = (sel.toString?.() || '').replace(/\r\n/g, '\n');
         if (!text.trim())
             return null;
-        if (isNodeInsideTextInput(sel.anchorNode) || isNodeInsideTextInput(sel.focusNode))
-            return null;
-        const range = sel.getRangeAt(0);
         const startMeta = getDiffSelectionLineMeta(range.startContainer);
         const endMeta = getDiffSelectionLineMeta(range.endContainer);
         // Positioning: prefer the first client rect (multi-line selections).
@@ -34682,7 +34717,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             for (let i = 0; i < 2 && cur?.previousElementSibling; i++)
                 cur = cur.previousElementSibling;
             for (let i = 0; i < 6 && cur; i++) {
-                const code = readCleanCodeCellText(ownDiffCells(cur)[0]);
+                const cell = ownDiffCells(cur).find(candidate => !candidate.closest(COMMENT_DIFF_SELECTOR));
+                const code = cell && readCleanCodeCellText(cell);
                 if (code)
                     contextLines.push(code.replace(/\r\n/g, '\n'));
                 cur = cur.nextElementSibling;
@@ -34690,7 +34726,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         }
         let source = '';
         let threadText = '';
-        const parentText = findSelectionParentText(rootEl);
+        // A multi-line selection's common parent can be the entire diff table,
+        // including unrelated drafts. The nearby code cells already give context.
+        const parentText = startMeta?.codeCell !== endMeta?.codeCell ? '' : findSelectionParentText(rootEl);
         const container = rootEl?.closest?.(COMMENT_CONTAINER_SELECTOR + ', [id^="discussion_"], [id^="issuecomment-"], [id^="pullrequestreview-"]');
         const containerId = container?.id || '';
         if (containerId)
@@ -40218,6 +40256,36 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackEq(voiceReviewScope('/org/repo/issues/5', ''), '');
         ackEq(voiceReviewScope('/org/repo/pull/5/changes/1234567', ''), 'org/repo#5');
         ackEq(voiceReviewScope('/org/repo/compare/a..b', '?pr=5'), 'org/repo#5');
+    });
+    ackTest('Shared selections cannot cross a pending review or include other drafts in a code table', () => {
+        const host = document.createElement('div');
+        const code = (n) => `<tr><td data-line-number="${n}" data-diff-side="right">${n}</td>
+            <td class="blob-code"><span>line ${n}</span></td></tr>`;
+        setMarkup(host, `<table><tbody>${code(1)}${code(2)}
+            <tr><td><div class="timeline-comment js-pending-review-comment">
+                <div class="markdown-body">UNSHARED</div></div></td></tr>${code(3)}
+            <tr><td><div class="review-comment"><span data-testid="pending-badge">Pending</span>
+                <div class="markdown-body">UNSHARED too</div></div></td></tr>${code(4)}</tbody></table>`);
+        const [first, second, third, last] = host.querySelectorAll('td.blob-code span');
+        const selection = (a, b) => {
+            const range = document.createRange();
+            range.setStart(a.firstChild, 0);
+            range.setEnd(b.firstChild, b.textContent.length);
+            range.getBoundingClientRect = () => new window.DOMRect(1, 1, 80, 12);
+            return testDouble({ rangeCount: 1, isCollapsed: false, getRangeAt: () => range, toString: () => range.toString() });
+        };
+        const ordinary = selection(first, second);
+        const context = getDiffSelectionContext(ordinary);
+        ackAssert(context && context.text.includes('line 2') && context.contextLines?.includes('line 1'));
+        ackAssert(!JSON.stringify(context).includes('UNSHARED'), 'no unrelated comments in parent context');
+        ackAssert(voiceFocus(null, ordinary).selected?.includes('line 2'), 'ordinary multi-line code still works');
+        for (const mixed of [selection(first, third), selection(third, last), selection(second, host.querySelector('.markdown-body'))]) {
+            ackEq(getDiffSelectionContext(mixed), null);
+            ackAssert(!voiceFocus(null, mixed).selected, 'voice does not send mixed text');
+        }
+        for (const body of host.querySelectorAll('.markdown-body')) {
+            ackEq(getDiffSelectionContext(selection(body, body)), null, 'pending marker outside selection');
+        }
     });
     ackTest('Voice source excerpts retain the cited line and its exact coordinates under a size limit', () => {
         const lines = ['', '    setup()', '    run()', '    check()'];
@@ -56121,6 +56189,8 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
 		              <a class="author" href="/bob">bob</a>
 		              <div class="comment-body markdown-body js-comment-body">sure, done</div>
 		            </div>
+                    <div class="review-comment"><span data-testid="pending-badge">Pending</span>
+                        <div class="markdown-body">Unshared draft</div></div>
 		          </div>`);
         document.body.appendChild(host);
         const sel = window.getSelection();
@@ -56136,6 +56206,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             ackAssert((ctx.threadText || '').includes('alice:'), 'thread includes prior comment');
             ackAssert((ctx.threadText || '').includes('bob:'), 'thread includes selected comment author');
             ackAssert((ctx.threadText || '').includes('<<<< SELECTED COMMENT'), 'marks selected comment');
+            ackAssert(!ctx.threadText?.includes('Unshared draft'), 'leaves pending replies out of context');
         }
         finally {
             try {
