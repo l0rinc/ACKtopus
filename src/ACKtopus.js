@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.513
+// @version      1.514
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -18332,13 +18332,15 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             const heading = !code.row && commit && viewed && commit.sha.startsWith(viewed) && document.querySelector(COMMIT_TITLE_SELECTOR);
             const firstFile = !code.row && !comment && !description && !heading && (!commit || (viewed && commit.sha.startsWith(viewed)))
                 ? document.querySelector(DIFF_FILE_SELECTOR) : null;
-            const anchor = comment || tr || heading || (description && (description.closest(PR_DESCRIPTION_ROOT_SELECTOR) || description)) || firstFile;
+            const host = comment || tr || heading || (description && (description.closest(PR_DESCRIPTION_ROOT_SELECTOR) || description)) || firstFile;
+            // A folded file, or a description being edited, cannot hold the card
+            const anchor = host?.parentElement && isVisible(host) &&
+                !host.closest('form, [hidden], [contenteditable=true], .ack-voice-card') ? host : null;
             waitingForLine = inline && !anchor && code.row && commit &&
                 (viewed ? commit.sha.startsWith(viewed) : review.commits.length === 1) ? code : undefined;
             toggle.hidden = !anchor && inline;
             toggle.textContent = inline ? 'Panel' : 'In page';
-            if (!inline || !anchor || !anchor.parentElement || !isVisible(anchor) ||
-                anchor.closest('form, [hidden], [contenteditable=true], .ack-voice-card')) {
+            if (!inline || !anchor) {
                 detach();
             }
             else {
