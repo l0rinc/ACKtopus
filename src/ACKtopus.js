@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.487
+// @version      1.488
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -8497,6 +8497,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     }
     function resetInMemoryCaches() {
         purgeNarration();
+        modelChecks.clear();
         _llmCacheEpoch++;
         _llmRequests.clear();
         Object.keys(_orgMemberCache).forEach((k) => delete _orgMemberCache[k]);
@@ -8568,7 +8569,10 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return count;
     }
     // --- Config Panel ---
-    let validateKey = function validateKey(provider, key, statusEl, updateHelp) {
+    // Validation sends real generation requests. Share an in-flight check and
+    // keep only the last successful result for each model in this tab.
+    const modelChecks = new Map();
+    let validateKey = function validateKey(provider, key, statusEl, updateHelp, recheck = false) {
         const validation = Symbol('key-validation');
         statusEl._ackValidation = validation;
         if (!key.trim()) {
@@ -8626,14 +8630,41 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             state: 'invalid',
             msg: `${prefix}: ${formatTransportErrorDetails(event)}`,
         });
-        const validateTarget = (target) => new Promise((resolve) => {
-            GM_xmlhttpRequest({
-                ...providerValidationRequest(provider, key, target),
-                onload: (r) => resolve({ ...target, ...classifyResponse(r) }),
-                onerror: (e) => resolve(validationFailure(target, 'Network error', e)),
-                ontimeout: (e) => resolve(validationFailure(target, 'Timed out', e)),
+        let reused = false;
+        const validateTarget = (target) => {
+            const request = providerValidationRequest(provider, key, target);
+            const id = `${provider}:${target.kind}:${target.model}`;
+            const fingerprint = hashPrompt(JSON.stringify(request));
+            const previous = modelChecks.get(id);
+            if (previous?.fingerprint === fingerprint) {
+                if (!previous.checked)
+                    return previous.result;
+                if (!recheck && Date.now() - previous.checked < 5 * 60_000) {
+                    reused = true;
+                    return previous.result;
+                }
+            }
+            const result = new Promise((resolve) => {
+                GM_xmlhttpRequest({
+                    ...request,
+                    onload: (r) => resolve({ ...target, ...classifyResponse(r) }),
+                    onerror: (e) => resolve(validationFailure(target, 'Network error', e)),
+                    ontimeout: (e) => resolve(validationFailure(target, 'Timed out', e)),
+                    onabort: () => resolve({ ...target, ok: false, state: 'invalid', msg: 'Cancelled' }),
+                });
             });
-        });
+            const entry = { fingerprint, result, checked: 0 };
+            modelChecks.set(id, entry);
+            const forget = () => { if (modelChecks.get(id) === entry)
+                modelChecks.delete(id); };
+            result.then(check => {
+                if (check.ok && !check.warn)
+                    entry.checked = Date.now();
+                else
+                    forget();
+            }, forget);
+            return result;
+        };
         const targets = getProviderValidationTargets(provider);
         Promise.all(targets.map(validateTarget)).then((results) => {
             if (statusEl._ackValidation !== validation)
@@ -8657,6 +8688,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             else {
                 onResult(true, `Valid models: ${checkedModels}`);
             }
+            if (reused)
+                statusEl.title += ' Includes checks from the last 5 minutes. Focus and leave the key field to recheck.';
         });
     };
     function fmtTokens(n) {
@@ -9037,7 +9070,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                 help.textContent = `Get key → ${links.domain}`;
             }
         };
-        keyInput.addEventListener('blur', () => validateKey(active, keyInput.value.trim(), status, updateHelp));
+        keyInput.addEventListener('blur', () => validateKey(active, keyInput.value.trim(), status, updateHelp, true));
         if (cfg.key)
             validateKey(active, cfg.key, status, updateHelp);
         // --- Custom Instructions (per-provider) ---
@@ -10019,6 +10052,8 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
                 onload: (r) => {
                     if (settled)
                         return;
+                    if ([401, 403, 404, 429].includes(r.status))
+                        modelChecks.delete(`${provider}:generate:${model}`);
                     if (r.status >= 200 && r.status < 300) {
                         if (streamState) {
                             try {
@@ -42818,6 +42853,48 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             resolveFullCommitSha = originalResolve;
             fetchFullCommitPatch = originalPatch;
             clearJevCommitReviewContexts();
+        }
+    });
+    ackTest('Settings shares exact live model checks and retries warnings, expired checks and replacements', async () => {
+        const original = GM_xmlhttpRequest;
+        const status = document.createElement('span');
+        const targets = getProviderValidationTargets('openai');
+        const n = targets.length;
+        let requests = 0, warn = true;
+        const run = async (key = 'temporary', manual = false) => {
+            validateKey('openai', key, status, undefined, manual);
+            await Promise.resolve();
+            await Promise.resolve();
+        };
+        modelChecks.clear();
+        try {
+            GM_xmlhttpRequest = (request) => {
+                requests++;
+                const unavailable = warn && request.method === 'GET';
+                request.onload?.({ status: unavailable ? 429 : 200, responseText: '{}' });
+            };
+            await Promise.all([run(), run()]);
+            ackEq(requests, n, 'two panels share validation already in flight');
+            ackEq(status.textContent, '⚠️');
+            warn = false;
+            await run();
+            ackEq(requests, n + 1, 'only the unavailable image model is retried');
+            ackEq(status.textContent, '✅');
+            await run();
+            ackEq(requests, n + 1, 'opening Settings again is free');
+            ackAssert(status.title.includes('5 minutes'));
+            await run('temporary', true);
+            ackEq(requests, 2 * n + 1, 'leaving the key field forces revalidation');
+            await run('replacement');
+            ackEq(requests, 3 * n + 1, 'different key');
+            for (const check of modelChecks.values())
+                check.checked -= 301_000;
+            await run('replacement');
+            ackEq(requests, 4 * n + 1, 'checks expire even on a long-lived page');
+        }
+        finally {
+            GM_xmlhttpRequest = original;
+            modelChecks.clear();
         }
     });
     ackTest('model validation rejects schema errors and ignores an older key check', async () => {

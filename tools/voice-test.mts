@@ -1053,6 +1053,11 @@ try {
     await idleReader.waitFor();
     await page.waitForFunction(() => window.fixture.narration.aborted === 1);
     assert.equal(await page.locator('.ack-speech-status').count(), 0, 'intentional cancellation shows no speech error');
+    assert.deepEqual(await page.evaluate(() => window.fixture.order), ['validate', 'validate']);
+    await page.locator('button[title="ACKtopus settings"]').click();
+    await page.locator('[data-validation-for=openai]').filter({ hasText: '✅' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.fixture.order), ['validate', 'validate'], 'no paid pings on reopening Settings');
+    await page.keyboard.press('Escape');
     assert.deepEqual([...errors, ...await page.evaluate(() => window.fixture.errors)], []);
 
     console.log('Voice walkthrough passed in isolated Chrome with a local WebRTC peer.');
