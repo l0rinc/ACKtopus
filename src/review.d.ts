@@ -213,6 +213,7 @@ interface VoiceCall {
     connect(): Promise<void>;
     share(event: Event): Promise<void>;
     play(): Promise<void>;
+    pauseForReading(): () => void;
     append(kind: 'instructions' | 'thinking', content: string): void;
 }
 

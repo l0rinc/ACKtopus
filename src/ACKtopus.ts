@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.455
+// @version      1.456
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -197,6 +197,10 @@
         'h2.ack-commit-heading{display:flex;align-items:baseline;gap:5px}',
         'h2.ack-commit-heading>[data-component="Text"]{min-width:0;flex:0 1 auto}',
         '.ack-commit-heading-actions{display:inline-flex;align-items:center;gap:2px;flex:none;white-space:nowrap}',
+        'button.ack-read-aloud{display:inline-flex;align-items:center;justify-content:center;flex:none;vertical-align:middle;cursor:pointer;background:none;border:0;color:var(--fgColor-muted,#9198a1);width:24px;height:24px;padding:3px;border-radius:5px}',
+        'button.ack-read-aloud:hover,button.ack-read-aloud[aria-pressed=true]{background:var(--bgColor-accent-muted,#4184c433);color:var(--fgColor-accent,#58a6ff)}',
+        'button.ack-read-aloud[aria-pressed=true] .play,button.ack-read-aloud:not([aria-pressed=true]) .stop{display:none}',
+        '.ack-speech-status{position:fixed;left:50%;transform:translateX(-50%);bottom:24px;z-index:2147483500;color:#fff;background:#212830;border:1px solid #596572;padding:10px 16px;border-radius:8px}',
         'h2.ack-commit-heading>.ack-jev-badges{margin-left:1px;flex:none;white-space:nowrap}',
         '.ack-jev-line-anchor{padding-inline-end:34px!important}',
         '.ack-jev-line-anchor>.ack-jev-badges{position:absolute;top:1px;right:2px;z-index:2;margin:0;padding:0 2px;white-space:nowrap;background:var(--bgColor-default,Canvas);border-radius:3px}',
@@ -13763,6 +13767,132 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         return maybeMirrorUrlForHeavyPR(rawUrl, pr);
     }
 
+    // --- On-device read-aloud ---
+    const readingText = new WeakMap<HTMLButtonElement, () => string>();
+    let reading: { button: HTMLButtonElement; stop(): void } | null = null;
+
+    function readingNotice(message: string) {
+        document.querySelector('.ack-speech-status')?.remove();
+        const notice = voiceNode('div', 'ack-speech-status', message);
+        notice.setAttribute('role', 'status');
+        document.body.append(notice);
+        setTimeout(() => notice.remove(), 5000);
+    }
+
+    // Keep each utterance short. Some speech engines silently stop on long inputs.
+    function* readingChunks(text: string) {
+        for (const paragraph of text.trim().split(/\n+/)) {
+            let rest = paragraph.trim();
+            while (rest.length > 240) {
+                const prefix = rest.slice(0, 240);
+                const cut = prefix.search(/[.!?]\s+[^.!?]*$/);
+                const space = prefix.lastIndexOf(' ');
+                const end = cut >= 0 ? cut + 1 : space > 0 ? space : /[\uD800-\uDBFF]$/.test(prefix) ? 239 : 240;
+                yield rest.slice(0, end);
+                rest = rest.slice(end).trimStart();
+            }
+            if (rest) yield rest;
+        }
+    }
+
+    function readAloud(button: HTMLButtonElement, text: string) {
+        const same = reading?.button === button;
+        reading?.stop();
+        if (same) return;
+        if (!text.trim()) return readingNotice('There is no text to read here.');
+        const synth = window.speechSynthesis;
+        if (!synth || !window.SpeechSynthesisUtterance) return readingNotice('Speech is unavailable in this browser.');
+        if (synth.speaking || synth.pending || synth.paused) return readingNotice('Finish the current browser speech first.');
+        const lifetime = new window.AbortController();
+        const { signal } = lifetime;
+        const chunks = readingChunks(text);
+        const title = button.title;
+        let current: SpeechSynthesisUtterance | undefined;
+        let restore: (() => void) | undefined;
+        let timeout: number;
+        function stop() {
+            if (signal.aborted) return;
+            lifetime.abort();
+            clearTimeout(timeout);
+            reading = null;
+            button.setAttribute('aria-pressed', 'false');
+            button.title = title;
+            if (current) synth.cancel();
+            restore?.();
+        }
+        function next(voice: SpeechSynthesisVoice) {
+            if (signal.aborted) return;
+            const part = chunks.next();
+            if (part.done || !button.isConnected || document.hidden) return stop();
+            const speech = current = new window.SpeechSynthesisUtterance(part.value);
+            speech.voice = voice;
+            speech.lang = voice.lang;
+            speech.onend = () => {
+                current = undefined;
+                next(voice);
+            };
+            speech.onerror = () => {
+                if (signal.aborted) return;
+                current = undefined;
+                stop();
+                readingNotice('The installed voice could not read this text.');
+            };
+            try { synth.speak(speech); } catch (_) { stop(); readingNotice('Speech could not start.'); }
+        }
+        function start() {
+            const voices = synth.getVoices().filter(v => v.localService && /^en\b/i.test(v.lang));
+            const voice = voices.find(v => v.default) || voices.find(v => v.lang === 'en-US') || voices[0];
+            if (!voice) return;
+            synth.removeEventListener('voiceschanged', start);
+            clearTimeout(timeout);
+            restore = voiceReview?.call?.pauseForReading();
+            next(voice);
+        }
+        reading = { button, stop };
+        button.title = 'Stop reading (Esc)';
+        button.setAttribute('aria-pressed', 'true');
+        window.addEventListener('keydown', (event) => {
+            if (event.key !== 'Escape' || event.isComposing) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            stop();
+        }, { capture: true, signal });
+        document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); }, { signal });
+        document.addEventListener('turbo:before-cache', stop, { signal });
+        window.addEventListener('pagehide', stop, { signal });
+        timeout = setTimeout(() => {
+            stop();
+            readingNotice('Install an English system voice to read aloud locally.');
+        }, 2500);
+        synth.addEventListener('voiceschanged', start, { signal });
+        start();
+    }
+
+    function readAloudButton(label: string, text: string | (() => string)) {
+        const getText = typeof text === 'function' ? text : () => text;
+        const button = voiceButton('', (event) => {
+            event.preventDefault();
+            if (event.isTrusted && !test && !_ackTesting) readAloud(button, getText());
+        }, 'ack-read-aloud', 'Read aloud · ' + label);
+        button.setAttribute('aria-label', button.title);
+        button.setAttribute('aria-pressed', 'false');
+        setMarkup(button, `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="currentColor">
+            <g class="play"><path d="M1 5h3L8 2v12l-4-3H1z"/><path d="M10 5q3 3 0 6m2-8q5 5 0 10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></g>
+            <rect class="stop" x="3" y="3" width="10" height="10" rx="1"/></svg>`);
+        readingText.set(button, getText);
+        return button;
+    }
+
+    function readableGitHubText(element: Element | null | undefined) {
+        if (!element) return '';
+        const copy = element.cloneNode(true) as Element;
+        copy.querySelectorAll('.ack-jev-description-segment').forEach(segment => segment.replaceWith(...segment.childNodes));
+        copy.querySelectorAll(`${ACK_MUTATION_OWNED_SELECTOR}, button, input, textarea, [hidden], [aria-hidden=true], .sr-only, .anchor`).forEach(node => node.remove());
+        for (const details of copy.querySelectorAll('details:not([open])')) details.replaceWith(details.querySelector('summary')?.textContent || '');
+        for (const block of copy.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6, pre, tr, br')) block.after('\n');
+        return copy.textContent.trim();
+    }
+
     // --- Voice review ---
     // A call belongs to one PR across GitHub's in-page navigation, or one standalone
     // commit/comparison. Nothing here runs in the background before the user starts.
@@ -14023,6 +14153,12 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         return review;
     }
 
+    // Bound what goes into requests separately. Keep complete sentences for
+    // reading, speech and export, even when the model gave a long example.
+    function voiceGuideText(value: unknown) {
+        return typeof value === 'string' ? voiceExcerpt(value, Infinity) : '';
+    }
+
     // The guide is a view over author commits. A model can order the stops,
     // but cannot supply paths, change line numbers or silently drop a change.
     function orderVoiceItems<T extends VoiceStop | VoiceRow>(items: T[], plan: unknown, key: 'id' | 'key'): T[] {
@@ -14034,7 +14170,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (!item) continue;
             remaining.delete(id);
             if ('changes' in item) {
-                item.why = voiceExcerpt(entry.why, 320);
+                item.why = voiceGuideText(entry.why);
                 item.changes = orderVoiceItems(item.changes, entry.lines, 'key');
             }
             ordered.push(item);
@@ -14044,13 +14180,13 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     function applyVoicePlan(review: VoiceReview, plan: VoicePlan) {
         if (typeof plan.opening !== 'string' || !plan.opening.trim()) throw new Error('The guide has no opening explanation.');
-        review.opening = voiceExcerpt(plan.opening, 1500);
-        review.before = voiceExcerpt(plan.before, 300);
-        review.after = voiceExcerpt(plan.after, 300);
-        review.terms = (Array.isArray(plan.terms) ? plan.terms : []).slice(0, 6).map((term) => voiceExcerpt(term, 240));
+        review.opening = voiceGuideText(plan.opening);
+        review.before = voiceGuideText(plan.before);
+        review.after = voiceGuideText(plan.after);
+        review.terms = (Array.isArray(plan.terms) ? plan.terms : []).map(voiceGuideText).filter(Boolean);
         for (const commit of review.commits) {
             const part = Array.isArray(plan.commits) ? plan.commits.find((c) => c?.number === commit.number) : undefined;
-            commit.pitch = voiceExcerpt(part?.pitch, 500);
+            commit.pitch = voiceGuideText(part?.pitch);
             commit.check = voiceCheck(review, commit, part?.check);
             commit.stops = orderVoiceItems(commit.stops, part?.steps, 'id');
         }
@@ -14059,7 +14195,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             for (const thread of review.history.threads) {
                 const item = plan.followUps.find((item) => item?.id === thread.id);
                 if (typeof item?.assessment !== 'string') continue;
-                thread.assessment = voiceExcerpt(item.assessment, 420);
+                thread.assessment = voiceGuideText(item.assessment);
                 const ref = item.evidence;
                 if (typeof ref?.id !== 'string' || typeof ref.line !== 'string') continue;
                 const pos = voicePosition(review, ref.id, ref.line);
@@ -14070,7 +14206,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         for (const node of Array.isArray(plan.flow) ? plan.flow : []) {
             if (typeof node?.id !== 'string' || !node.label) continue;
             const position = voicePosition(review, node.id, node.line || '');
-            if (position?.stop) review.flow.push({ position, label: voiceExcerpt(node.label, 115) });
+            if (position?.stop) review.flow.push({ position, label: voiceGuideText(node.label) });
             if (review.flow.length === 8) break;
         }
     }
@@ -14086,8 +14222,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             return { id: ref.id, line: ref.line };
         };
         return {
-            example: voiceExcerpt(check.example, 200), expect: voiceExcerpt(check.expect, 280),
-            probe: voiceExcerpt(check.probe, 280), alternative: voiceExcerpt(check.alternative, 220),
+            example: voiceGuideText(check.example), expect: voiceGuideText(check.expect),
+            probe: voiceGuideText(check.probe), alternative: voiceGuideText(check.alternative),
             change: anchor(check.change, true), test: anchor(check.test),
         };
     }
@@ -14440,7 +14576,7 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
             return el;
         };
         body.append(voiceNode('div', 'tag', 'Review history · ' + review.head.slice(0, 10)),
-            voiceNode('div', 'pre note', voiceHistoryBrief(review, 'panel')));
+            voicePassage('Previous review', voiceHistoryBrief(review, 'panel'), 'pre note'));
         const links = voiceNode('div', 'bar note');
         if (history.vote) links.append(link('Latest vote ↗', history.vote.url));
         if (history.codeAck && history.codeAck !== history.vote) links.append(link('Prior code ACK ↗', history.codeAck.url));
@@ -14470,12 +14606,12 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
                 () => deck.jump({ followUp: open ? 'history' : t.id }), 'branch');
             button.setAttribute('aria-expanded', String(open));
             button.dataset.branch = t.id;
-            card.append(button, voiceThreadText(open ? t.thread : voiceExcerpt(t.thread, 120)));
-            if (t.assessment) card.append(voiceNode('div', 'hint', 'AI assessment · ' + t.assessment));
+            card.append(voiceReadRow(button, 'Thread ' + t.id, t.thread), voiceThreadText(open ? t.thread : voiceExcerpt(t.thread, 120)));
+            if (t.assessment) card.append(voicePassage('Assessment', 'AI assessment · ' + t.assessment, 'hint'));
             if (open) {
                 if (t.original) card.append(voiceNode('div', 'tag note', 'Original context'), voiceReviewCode(t.original));
                 const [reason, ...source] = (t.evidence || 'No verified source excerpt.').split('\n');
-                card.append(voiceNode('div', 'tag note', 'Pinned head'), voiceNode('div', 'pre', reason));
+                card.append(voiceNode('div', 'tag note', 'Pinned head'), voicePassage('Pinned head', reason, 'pre'));
                 if (source.length) card.append(voiceReviewCode(source.join('\n'), false));
                 const actions = voiceNode('div', 'bar note');
                 actions.append(link('Thread ↗', t.url));
@@ -14576,15 +14712,14 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
     function applyVoiceTests(review: VoiceReview, explanations?: TestExplanation[]) {
         if (!Array.isArray(explanations)) return;
         const tests = new Map(voiceTests(review).map((test) => [test.id, test]));
-        const clean = (text: unknown, limit = 240) => typeof text === 'string' ? voiceExcerpt(text, limit) : '';
         for (const item of explanations) {
             const test = tests.get(item?.id);
             if (!test) continue;
             tests.delete(test.id);
-            test.problem = clean(item.problem, 420);
-            test.background = clean(item.background, 620);
-            test.example = clean(item.example, 320);
-            test.phases = { setup: clean(item.phases?.setup), act: clean(item.phases?.act), check: clean(item.phases?.check) };
+            test.problem = voiceGuideText(item.problem);
+            test.background = voiceGuideText(item.background);
+            test.example = voiceGuideText(item.example);
+            test.phases = { setup: voiceGuideText(item.phases?.setup), act: voiceGuideText(item.phases?.act), check: voiceGuideText(item.phases?.check) };
             if (!Array.isArray(item.operations)) continue;
             const operations = new Map(test.operations.map((op) => [op.id, op]));
             for (const action of item.operations) {
@@ -14592,8 +14727,8 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
                 if (!op) continue;
                 operations.delete(op.id);
                 if (Object.hasOwn(TEST_PHASES, action.phase)) op.phase = action.phase;
-                op.summary = clean(action.summary);
-                op.why = clean(action.why, 420);
+                op.summary = voiceGuideText(action.summary);
+                op.why = voiceGuideText(action.why);
             }
         }
     }
@@ -14648,7 +14783,7 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
             const button = voiceButton(label, () => deck.jump({ outline: open ? back : target }), 'branch');
             button.setAttribute('aria-expanded', String(open));
             button.dataset.branch = target;
-            parent.append(button);
+            parent.append(voiceReadRow(button, target, label));
         };
         body.append(voiceNode('div', 'tag', `Tests · ${tests.length} excerpt${tests.length === 1 ? '' : 's'}`),
             voiceNode('div', 'sub note', review.opening
@@ -14660,18 +14795,18 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
             const card = voiceNode('section', 'test-card');
             body.append(card);
             card.append(voiceNode('div', 'sub', `Commit ${test.commit.number} · ${test.path}`));
-            if (test.problem) card.append(voiceNode('div', 'note', test.problem));
+            if (test.problem) card.append(voicePassage('Test problem', test.problem, 'note'));
             branch(card, test.id, test.name, 'tests', expanded);
             if (!expanded) {
                 for (const { phase, label, summary } of voiceTestSteps(test)) {
-                    if (summary && summary !== TEST_PHASES[phase]) card.append(voiceNode('div', 'sub note', label + ' · ' + summary));
+                    if (summary && summary !== TEST_PHASES[phase]) card.append(voicePassage(label, label + ' · ' + summary, 'sub note'));
                 }
                 continue;
             }
-            if (test.example) card.append(voiceNode('div', 'hint', test.example));
+            if (test.example) card.append(voicePassage('Example', test.example, 'hint'));
             if (test.background) {
                 const background = voiceNode('details');
-                background.append(voiceNode('summary', 'summary', 'What this assumes'), voiceNode('div', '', test.background));
+                background.append(voiceNode('summary', 'summary', 'What this assumes'), voicePassage('Assumptions', test.background));
                 card.append(background);
             }
             for (const { id: target, phase, label, operations, summary } of voiceTestSteps(test)) {
@@ -14685,7 +14820,7 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
                     const location = lines[0] === lines[1] ? lines[0] : lines.join('–');
                     branch(parts, op.id, op.summary || 'Lines ' + location, target, op.id === id);
                     if (op.id !== id) continue;
-                    if (op.why) parts.append(voiceNode('div', 'sub note', op.why));
+                    if (op.why) parts.append(voicePassage('Explanation', op.why, 'sub note'));
                     const code = voiceNode('div', 'code');
                     for (const row of op.rows) code.append(voiceLineButton(deck, test.commit, op.stop, row));
                     parts.append(code);
@@ -15288,7 +15423,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const pc = new window.RTCPeerConnection();
         const channel = pc.createDataChannel('oai-events');
         const speaker = document.createElement('audio');
-        const call: VoiceCall = { end, connect, share, play, append, ready: false, video: false };
+        const call: VoiceCall = { end, connect, share, play, pauseForReading, append, ready: false, video: false };
         let mic: MediaStream | undefined, video: RTCRtpTransceiver | undefined;
         let deadline: number | undefined, closing: number | undefined, disconnect: number | undefined, seq = 0;
         const active = () => !signal.aborted && deck.current();
@@ -15340,6 +15475,20 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 call.blocked = true;
             }
             if (active()) deck.controls();
+        }
+
+        function pauseForReading() {
+            const track = call.track;
+            const enabled = track?.enabled;
+            if (track) track.enabled = false;
+            speaker.muted = true;
+            deck.controls();
+            return () => {
+                speaker.muted = false;
+                if (!active()) return;
+                if (track && enabled) track.enabled = true;
+                deck.controls();
+            };
         }
 
         function stopScreen() {
@@ -15503,6 +15652,13 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
 #ack-voice-review .map { margin:14px 0 5px; display:flex; flex-direction:column; align-items:stretch }
 #ack-voice-review .map button { display:flex; gap:10px; align-items:center; width:100%; padding:9px; text-align:left; background:#19232e }
 #ack-voice-review .map button + button { margin-top:5px }
+#ack-voice-review .spoken { display:flow-root }
+#ack-voice-review .spoken .ack-read-aloud { float:right; margin:0 0 0 6px }
+#ack-voice-review .read-row { display:flex; align-items:center; gap:4px }
+#ack-voice-review .read-row + .read-row { margin-top:5px }
+#ack-voice-review button.ack-read-aloud { color:#9dccff; background:transparent; border:0; min-height:24px; width:24px; padding:4px; margin-top:0 }
+#ack-voice-review button.ack-read-aloud[aria-pressed=true] { background:#214e6a; color:#fff }
+#ack-voice-review button.ack-read-aloud.read-panel { width:auto; gap:5px; padding:4px 8px }
 #ack-voice-review .map .flow { color:#93caff; font-size:16px; line-height:19px; padding-left:22px }
 #ack-voice-review .summary { cursor:pointer; color:#9dccff; margin:9px 0 4px }
 #ack-voice-review .pre { white-space:pre-wrap; overflow-wrap:anywhere; color:#c4d0df }
@@ -15554,28 +15710,51 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         return button;
     }
 
+    function voicePassage(title: string, text: string, className = '') {
+        const passage = voiceNode('div', 'spoken ' + className, text);
+        if (text) passage.prepend(readAloudButton(title, text));
+        return passage;
+    }
+
+    function voiceReadRow(button: HTMLButtonElement, title: string, text: string) {
+        const row = voiceNode('div', 'read-row');
+        row.append(button, readAloudButton(title, text));
+        return row;
+    }
+
+    function voicePanelText(content: HTMLElement) {
+        return [...content.querySelectorAll<HTMLButtonElement>('.ack-read-aloud')].flatMap(button => {
+            if (button.closest('details:not([open]), [hidden]')) return [];
+            const text = readingText.get(button)?.();
+            const title = button.getAttribute('aria-label')?.split(' · ')[1] || '';
+            const label = /^(Before|After|Input|Prediction|Try|Alternative)$/.test(title) ? title + '. ' : '';
+            return text ? [label + text] : [];
+        }).join('\n\n');
+    }
+
     function voiceMapButton(parent: HTMLElement, number: string | number | undefined, label: string, detail: string | undefined, action: () => void) {
         const button = voiceButton('', action);
         const text = voiceNode('div', 'grow', label);
         if (detail) text.append(voiceNode('div', 'sub', detail));
         button.append(voiceNode('span', 'pill', String(number ?? '')), text, voiceNode('span', 'sub', '›'));
-        parent.append(button);
+        parent.append(voiceReadRow(button, 'Step ' + number, label));
     }
 
     function voiceShowMap(deck: VoiceDeck, body: HTMLElement) {
         const { review } = deck;
         if (!review) return;
         body.append(voiceNode('div', 'tag', 'Overview · ' + review.head.slice(0, 10)),
-            voiceNode('div', 'headline', review.title),
-            voiceNode('div', '', review.opening || voiceExcerpt(review.description, 600)));
+            voicePassage('Title', review.title, 'headline'),
+            voicePassage('Overview', review.opening || review.description));
         if (review.history?.vote || review.history?.decision) {
-            body.append(voiceNode('div', 'hint', voiceHistoryBrief(review, 'panel')));
+            body.append(voicePassage('Previous review', voiceHistoryBrief(review, 'panel'), 'hint'));
         }
-        if (review.before && review.after) {
+        if (review.before || review.after) {
             const grid = voiceNode('div', 'compare');
             for (const [label, value] of [['Before', review.before], ['After', review.after]]) {
+                if (!value || !label) continue;
                 const tile = voiceNode('div', 'tile');
-                tile.append(voiceNode('div', 'tag', label), voiceNode('div', '', value));
+                tile.append(voiceNode('div', 'tag', label), voicePassage(label, value));
                 grid.append(tile);
             }
             body.append(grid);
@@ -15594,7 +15773,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         if (review.terms?.length || review.related.length) {
             const sources = voiceNode('details');
             sources.append(voiceNode('summary', 'summary', 'Definitions and referenced work'));
-            for (const item of [...(review.terms || []), ...review.related]) sources.append(voiceNode('div', 'note', item));
+            for (const item of [...(review.terms || []), ...review.related]) sources.append(voicePassage('Definition or reference', item, 'note'));
             body.append(sources);
         }
         const route = voiceNode('div', 'map');
@@ -15621,9 +15800,9 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             link.rel = 'noopener noreferrer';
             label.append(link);
         }
-        body.append(label, voiceNode('div', 'headline', voiceCommitTitle(commit)));
+        body.append(label, voicePassage('Commit title', voiceCommitTitle(commit), 'headline'));
         const message = voiceNode('details');
-        message.append(voiceNode('summary', 'summary', 'Full commit message'), voiceNode('div', 'pre', commit.message));
+        message.append(voiceNode('summary', 'summary', 'Full commit message'), voicePassage('Commit message', commit.message, 'pre'));
         body.append(message);
         const check = commit.check;
         if (check) {
@@ -15638,13 +15817,13 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                     { speak: true }), 'quiet', ref.id + ' · ' + ref.line));
             }
             for (const [name, text] of [['Input', check.example], ['Prediction', check.expect], ['Try', check.probe], ['Alternative', check.alternative]]) {
-                if (text) card.append(voiceNode('div', 'tag note', name), voiceNode('div', '', text));
+                if (text && name) card.append(voiceNode('div', 'tag note', name), voicePassage(name, text));
             }
             if (jumps.childElementCount) card.append(jumps);
             body.append(card);
         }
         if (!stop) {
-            body.append(voiceNode('div', '', commit.pitch || ''));
+            if (commit.pitch) body.append(voicePassage('Commit pitch', commit.pitch));
             const route = voiceNode('div', 'map');
             route.append(voiceNode('div', 'tag', commit.stops.length ? 'Reading order' : 'Patch unavailable'));
             for (const target of commit.stops) {
@@ -15664,16 +15843,17 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             choice.addEventListener('change', () => deck.jump({ commit, stop: commit.stops[choice.selectedIndex] }));
             const bar = voiceNode('div', 'bar');
             bar.append(choice, voiceButton('Pitch', () => deck.jump({ commit })));
-            body.append(bar, voiceNode('div', 'note', stop.why || stop.heading));
+            body.append(bar, voicePassage('Review stop', stop.why || stop.heading, 'note'));
         }
-        if (note) body.append(voiceNode('div', 'hint', note));
+        if (note) body.append(voicePassage('Annotation', note, 'hint'));
         if (!stop) return;
         if (stop.metadata) body.append(voiceNode('div', 'pre', stop.metadata));
         if (!stop.rows.length) return;
         const match = voiceMoveEvidence(commit, stop, row);
         if (match) {
-            body.append(voiceButton(voiceMoveLabel(match),
-                () => deck.jump(voicePosition(review, match.id, match.line)), 'quiet'));
+            const label = voiceMoveLabel(match);
+            body.append(voiceReadRow(voiceButton(label,
+                () => deck.jump(voicePosition(review, match.id, match.line)), 'quiet'), 'Moved code', label));
         }
         const idx = row ? stop.changes.indexOf(row) : -1;
         if (row && idx >= 0) body.append(voiceNode('div', 'sub note', `Change ${idx + 1} of ${stop.changes.length} · ${row.sign === '-' ? 'parent' : 'commit'} ${row.key.slice(1)}`));
@@ -15752,7 +15932,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         } else if (call) {
             const { track } = call;
             if (call.ready && track) {
-                bar.append(voiceButton(track.enabled ? 'Mute' : 'Unmute', () => {
+                if (reading) bar.append(voiceButton('Stop reading', reading.stop));
+                else bar.append(voiceButton(track.enabled ? 'Mute' : 'Unmute', () => {
                     track.enabled = !track.enabled;
                     deck.controls();
                 }));
@@ -15778,6 +15959,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
 
     function voiceVisit(deck: VoiceDeck, body: HTMLElement, nav: HTMLElement, position?: VoicePosition | null, note?: string, { remember = true, speak = false } = {}) {
         if (!position || !deck.review || !deck.current()) return;
+        if (reading && deck.panel.contains(reading.button)) reading.stop();
         const previous = deck.position;
         if ((position.outline || position.followUp) && !position.route) {
             position = { ...position, route: previous.route || previous };
@@ -15870,6 +16052,10 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             'Guide uses paid OpenAI analysis of this review and linked work. Voice also sends mic audio and page focus. Sharing includes visible drafts. Voice and video are billed by time, even on mute.');
         const body = voiceNode('div', 'body');
         const content = voiceNode('div');
+        const readPanel = readAloudButton('Current view', () => voicePanelText(content));
+        readPanel.classList.add('read-panel');
+        readPanel.append('Read all');
+        readPanel.hidden = true;
         const results = voiceNode('div');
         const nav = voiceNode('div', 'nav');
         const current = () => !signal.aborted && voiceReview === deck && scope === voiceReviewScope();
@@ -15960,6 +16146,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         function close() {
             if (signal.aborted) return;
             lifetime.abort();
+            if (reading && (panel.contains(reading.button) || deck.call)) reading.stop();
             progress.stage(0);
             clearInterval(timer);
             clearTimeout(focusTimer);
@@ -15985,6 +16172,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         }
         async function prepare(event: Event, talk: boolean) {
             if (!event.isTrusted || !current() || !deck.review || deck.busy || deck.call) return;
+            reading?.stop();
             if (talk && (!window.RTCPeerConnection || !window.navigator.mediaDevices?.getUserMedia)) {
                 return deck.status('This browser does not support a WebRTC microphone. Guide only is available.');
             }
@@ -16038,7 +16226,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         map.dataset.guideView = 'map';
         tests.dataset.guideView = 'tests';
         history.dataset.guideView = 'history';
-        view.append(map, tests, history, focus,
+        view.append(map, tests, history, readPanel, focus,
             voiceButton('Discuss', () => {
                 if (!deck.call?.ready) return deck.status('Start voice to discuss this focus.');
                 const current = deck.readFocus();
@@ -16102,6 +16290,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 history.hidden = !review.history;
             }
             deck.review = review;
+            readPanel.hidden = false;
             tests.hidden = !voiceTests(review).length;
             deck.trail = voiceTrail(review);
             lookup.hidden = false;
@@ -26896,6 +27085,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             // Add diff symbol tooltips to code elements
             const symIdx = buildDiffSymbolIndex();
             if (symIdx) linkifyCodeElements(content, symIdx);
+            header.append(readAloudButton('Explanation', () => readableGitHubText(content)));
             explainPanel.appendChild(content);
 
             // Insert after the comment body
@@ -28286,6 +28476,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 markdownBtn.classList.add('ack-copy-markdown-btn');
                 markdownBtn.style.color = 'var(--fgColor-muted, #9198a1)';
                 actionContainer.appendChild(markdownBtn);
+                actionContainer.append(readAloudButton(isPRBody ? 'Description' : 'Comment', () =>
+                    readableGitHubText(explanationBody(container))));
             }
 
             if (canEdit) {
@@ -32110,6 +32302,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             setMarkup(sum, expandTooltipMarkers(renderMarkdown(data.summary)));
             Object.assign(sum.style, { marginBottom: '8px', fontWeight: '500' });
             if (symbolIndex) linkifyCodeElements(sum, symbolIndex);
+            hdr.append(readAloudButton('Commit summary', () => readableGitHubText(sum)));
             panel.appendChild(sum);
         }
 
@@ -32166,6 +32359,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 if (symbolIndex) linkifyCodeElements(body, symbolIndex);
             }
             section.appendChild(body);
+            header.append(readAloudButton(title, () => readableGitHubText(body)));
             header.addEventListener('click', () => {
                 const visible = body.style.display !== 'none';
                 body.style.display = visible ? 'none' : '';
@@ -33651,11 +33845,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const msgLink = c.el.querySelector(
                 'a[href*="/changes/"], a[href*="/commits/"], a.markdown-title, a[href*="/commit/"]',
             );
-            if (msgLink) {
-                msgLink.before(btn);
-            } else {
-                c.el.prepend(btn);
-            }
+            const read = readAloudButton('Commit message', () => [
+                readableGitHubText(msgLink) || c.msg,
+                readableGitHubText(c.el.querySelector('.commit-desc pre, [data-testid="commit-description"], .commit-desc, .commit-message pre')),
+            ].filter(Boolean).join('\n\n'));
+            if (msgLink) msgLink.before(btn, read);
+            else c.el.prepend(btn, read);
         }
 
     }
@@ -33845,8 +34040,12 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             }
         });
 
-        actionTarget.prepend(proofreadBtn);
-        actionTarget.prepend(btn);
+        const read = readAloudButton('Commit message', () => {
+            const view = jevCommitMessageView(commitHeader);
+            const blocks = view?.blocks || [commitHeader, container.querySelector('pre, [data-testid="commit-message"]')];
+            return blocks.map(readableGitHubText).filter(Boolean).join('\n\n');
+        });
+        actionTarget.prepend(btn, proofreadBtn, read);
 
     }
 
@@ -36464,7 +36663,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             .querySelectorAll(
                 `#${BUTTON_CONTAINER_ID}, #${ACK_PANEL_ID}, #${QUEUE_PANEL_ID}, #acktopus-analysis, ` +
                     '#ack-commit-nav, .ack-quick-actions, .ack-details-btn, .ack-toolbar-item, .ack-start-review-btn, .ack-submit-review-wrap, .ack-pr-size, .ack-jev-pr-list-toggle, .ack-jev-pr-list-refresh, ' +
-                    '.ack-reactor-avatars, .ack-pr-title-proofread, .ack-commit-explain, .ack-commit-proofread, .ack-commit-badge, .ack-edit-diff-marker, .ack-toolbar-proofread, .ack-toolbar-suggest-reply, .ack-toolbar-actions, .ack-react-toolbar-actions, .ack-config-overlay, .ack-jev-badges, ' +
+                    '.ack-reactor-avatars, .ack-read-aloud, .ack-pr-title-proofread, .ack-commit-explain, .ack-commit-proofread, .ack-commit-badge, .ack-edit-diff-marker, .ack-toolbar-proofread, .ack-toolbar-suggest-reply, .ack-toolbar-actions, .ack-react-toolbar-actions, .ack-config-overlay, .ack-jev-badges, ' +
                     '.ack-commit-explain-panel, .ack-explain-panel, .ack-expected-reply-panel, .ack-pgp-badge, .ack-changes-link, .ack-history-diff, .ack-history-nav, ' +
                     `#${DIFF_SELECTION_TOOLBAR_ID}`,
             )
@@ -37459,9 +37658,38 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const body = document.createElement('section');
         let dest;
         voiceShowMap(testDouble<VoiceDeck>({ review, jump: (position) => { dest = position; } }), body);
-        body.querySelector('button')!.click();
+        body.querySelector<HTMLButtonElement>('.map button:not(.ack-read-aloud)')!.click();
         ackEq(dest!.row.key, 'R2');
         ackEq(dest!.stop.path, 'header.h');
+    });
+
+    ackTest('The reader keeps the last sentence of long comparisons and excludes collapsed content', () => {
+        const review = voiceFixture();
+        const before = 'One more step. '.repeat(28) + 'This last step matters.';
+        applyVoicePlan(review, { opening: 'Start here.', before, after: 'Finished.', terms: ['A counting term.'] });
+        const body = document.createElement('div');
+        voiceShowMap(testDouble<VoiceDeck>({ review }), body);
+        const button = body.querySelector<HTMLButtonElement>('[aria-label="Read aloud · Before"]')!;
+        ackEq(readingText.get(button)!(), before);
+        ackAssert(voicePanelText(body).includes('Before. ' + before + '\n\nAfter. Finished.'));
+        ackAssert(!voicePanelText(body).includes('A counting term.'));
+        body.querySelector('details')!.open = true;
+        ackAssert(voicePanelText(body).includes('A counting term.'));
+        for (const text of [before, 'x'.repeat(239) + '😀'.repeat(140)]) {
+            const chunks = [...readingChunks(text)];
+            ackAssert(chunks.every(part => part.length <= 240 && !/[\uD800-\uDBFF]$/.test(part)));
+            ackEq(chunks.join('').replace(/\s/g, ''), text.replace(/\s/g, ''));
+        }
+    });
+
+    ackTest('Reading a GitHub body keeps highlighted text and excludes decorations and unopened drafts', () => {
+        const body = document.createElement('div');
+        setMarkup(body, `<p><span class="ack-jev-description-segment">Read <b>this</b>.</span>
+            <span class="ack-jev-badges">Badge</span></p><p>Next.</p>
+            <details><summary>Title</summary>Folded</details><textarea>Draft</textarea><button>Action</button>`);
+        const html = body.innerHTML;
+        ackEq(readableGitHubText(body).replace(/\s+/g, ' '), 'Read this. Next. Title');
+        ackEq(body.innerHTML, html, 'reads a copy');
     });
 
     ackTest('Voice review follows a checked citation to a later assertion and remembers unseen lines', () => {
@@ -37551,7 +37779,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const deck = testDouble<VoiceDeck>({ review, jump: (p) => { selected = p ?? null; } });
         voiceShowHistory(deck, body, 'history');
         ackEq(body.querySelectorAll('a').length, 3, 'both reviews and the comparison are linked');
-        body.querySelector('button')?.click();
+        body.querySelector<HTMLButtonElement>('.bar button')!.click();
         ackDeepEq(selected, { commit: latest });
     });
 
@@ -38332,10 +38560,14 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const description = root.querySelector('section');
             ackEq(description!.querySelector('.ack-suggest-reply-btn'), null, 'description is not treated as a comment reply');
             ackAssert(description!.querySelector('[title^="Explain this PR at a high level"]'), 'description gets the PR overview action');
+            ackEq(readingText.get(description!.querySelector<HTMLButtonElement>('.ack-read-aloud')!)!(), 'A PR description.');
             for (const article of root.querySelectorAll('article')) {
                 const header = article.querySelector('[data-testid="comment-header"]');
                 ackEq(header!.closest(COMMENT_CONTAINER_BASE_SELECTOR), article, 'comment tools resolve the whole posted article');
                 ackEq(article.querySelectorAll('.ack-quick-actions').length, 1);
+                const readers = article.querySelectorAll<HTMLButtonElement>('.ack-quick-actions .ack-read-aloud');
+                ackEq(readers.length, 1);
+                ackEq(readingText.get(readers[0])!(), article.querySelector('.markdown-body')!.textContent);
             }
             pr.author.login = 'fixture-viewer';
             addQuickCommentActions(root, path);
@@ -49484,12 +49716,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     });
 
     ackTest('addCommitListExplainButtons guard checks c.el, inserts inside c.el subtree', () => {
-        // Guard: c.el.querySelector('.ack-commit-explain')
-        // Insert: msgLink.before(btn) or c.el.prepend(btn)
-        // All are inside c.el subtree. CORRECT.
         const source = _ackSource;
         ackAssert(sourceIncludesLoose(source, "c.el.querySelector('.ack-commit-explain')) continue"), 'guard checks row element');
-        ackAssert(source.includes('msgLink.before(btn)'), 'inserts before message link');
+        ackAssert(source.includes('msgLink.before(btn, read)'), 'both controls precede the message link');
     });
 
     ackTest('addSingleCommitExplainButton guard checks CONTAINER not header', () => {

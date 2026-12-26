@@ -20,6 +20,8 @@ declare global {
             tracks: MediaStreamTrack[];
             messages: string[];
             start: string;
+            spoken: string[];
+            finishSpeech(): void;
             send(action: string, target: string, line: string): void;
         };
     }
@@ -45,15 +47,40 @@ function installFixture() {
     });
     const plan = {
         opening: 'Seat four is the fifth seat.',
+        before: 'We numbered the seats starting at zero. '.repeat(10) + 'The old count missed the last seat.',
+        after: 'Count the last seat too.',
         followUps: [{ id: 'F1', assessment: 'Check seat zero.', evidence: { id: '1.1', line: 'R2' } }],
         tests: [{ id: 'T1', problem: 'How many seats are there?', operations: [
             { id: 'T1.1', phase: 'setup', summary: 'Start with seat four.' },
             { id: 'T1.2', phase: 'check', summary: 'Count all five seats.' },
         ] }],
     };
+    const spoken: string[] = [];
+    let speaking: SpeechSynthesisUtterance | undefined;
+    const localVoice = window.speechSynthesis?.getVoices().find(v => v.localService && /^en\b/i.test(v.lang));
+    if (!localVoice) Object.defineProperty(window, 'SpeechSynthesisUtterance', { value: class extends EventTarget {
+        text: string;
+        constructor(text: string) { super(); this.text = text; }
+    } });
+    Object.defineProperty(window, 'speechSynthesis', { value: Object.assign(new EventTarget(), {
+        getVoices: () => [{ lang: 'en-US', default: true, localService: false }, localVoice || { lang: 'en-GB', localService: true }],
+        speak(utterance: SpeechSynthesisUtterance) {
+            if (speaking || !utterance.voice?.localService) errors.push('Overlapping or remote speech');
+            spoken.push(utterance.text);
+            speaking = utterance;
+        },
+        cancel() { speaking = undefined; },
+    }) });
     let lane: RTCDataChannel;
     window.fixture = {
-        failLoad: false, order, errors, messages, tracks, start: '',
+        failLoad: false, order, errors, messages, tracks, start: '', spoken,
+        finishSpeech() {
+            while (speaking) {
+                const previous = speaking;
+                speaking = undefined;
+                previous.onend?.(new Event('end') as SpeechSynthesisEvent);
+            }
+        },
         send(action, target, line) {
             const id = crypto.randomUUID();
             const item = { type: 'function_call', name: 'review', arguments: JSON.stringify({ action, target, line }), call_id: id };
@@ -162,6 +189,15 @@ try {
     page.setDefaultTimeout(12_000);
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(url);
+    const voices = await page.evaluate(async () => {
+        if (!window.speechSynthesis) return 0;
+        if (!speechSynthesis.getVoices().length) await new Promise(resolve => {
+            speechSynthesis.addEventListener('voiceschanged', resolve, { once: true });
+            setTimeout(resolve, 1200);
+        });
+        return speechSynthesis.getVoices().filter(v => v.localService && /^en\b/i.test(v.lang)).length;
+    });
+    console.log('Installed English voices exposed to Chrome:', voices);
     await page.evaluate(installFixture);
     for (const file of ['node_modules/openpgp/dist/openpgp.min.js', 'node_modules/diff/dist/diff.min.js',
         'node_modules/marked/lib/marked.umd.js', 'src/ACKtopus.js']) {
@@ -180,6 +216,17 @@ try {
     await click('Guide only');
     await button('Start voice').waitFor();
     assert.deepEqual(await page.evaluate(() => window.fixture.order), ['plan']);
+    await click('Map');
+    await click('Read aloud · Before');
+    await page.evaluate(() => window.fixture.finishSpeech());
+    assert.match(await page.evaluate(() => window.fixture.spoken.join(' ')), /missed the last seat\.$/);
+    await click('Read aloud · Current view');
+    await page.keyboard.press('Escape');
+    assert.equal(await button('Read aloud · Current view').getAttribute('aria-pressed'), 'false');
+    await click('Read aloud · Current view');
+    await page.evaluate(() => window.fixture.finishSpeech());
+    assert.match(await page.evaluate(() => window.fixture.spoken.join(' ')), /Before\. .*last seat\. After\. Count the last seat too\./);
+    assert.deepEqual(await page.evaluate(() => window.fixture.order), ['plan']);
     await click('Follow-up');
     await guide.locator('[data-branch="F1"]').click();
     await guide.getByText('Original text absent', { exact: false }).waitFor();
@@ -190,9 +237,15 @@ try {
     await guide.locator('.test-card .line').click();
     await click('Start voice');
     await click('Mute');
+    await click('Read aloud · Current view');
+    await click('Stop reading');
     assert.equal(await page.evaluate(() => window.fixture.tracks[0].enabled), false);
     assert.match(await page.evaluate(() => window.fixture.start), /Resume at review stop 2\.1 R4/);
     await click('Unmute');
+    await click('Read aloud · Current view');
+    assert.equal(await page.evaluate(() => window.fixture.tracks[0].enabled), false);
+    await page.evaluate(() => window.fixture.finishSpeech());
+    assert.equal(await page.evaluate(() => window.fixture.tracks[0].enabled), true);
     await page.evaluate(() => window.getSelection()!.selectAllChildren(document.querySelector('.blob-code-addition')!));
     await click('Discuss');
     await page.waitForFunction(() => window.fixture.messages.some((m) => m.includes('Selection') && m.includes('n + 1')));
