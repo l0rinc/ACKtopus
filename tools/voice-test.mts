@@ -458,6 +458,33 @@ try {
         el.closest('table')!.style.marginTop = '';
         Reflect.deleteProperty(el, 'scrollIntoView');
     });
+    // Drag over the code on both sides of a tip
+    await page.locator('.blob-code').evaluate(cell => {
+        const row = cell.closest('tr')!, above = row.cloneNode(true) as HTMLTableRowElement;
+        above.id = 'line-above';
+        Object.assign(above.cells[0], { id: 'diff-abcR1', textContent: '1' }).dataset.lineNumber = '1';
+        above.cells[1].textContent = '    int last = n;';
+        above.cells[1].removeAttribute('data-ack-voice-line');
+        row.previousElementSibling!.before(above);
+        row.scrollIntoView({ block: 'center' });
+    });
+    const ends = await page.locator('.blob-code').evaluateAll(cells => cells.map(cell => {
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        return range.getBoundingClientRect().toJSON();
+    }));
+    await page.mouse.move(ends[0].left + 1, ends[0].top + ends[0].height / 2);
+    await page.mouse.down();
+    await page.mouse.move(ends[1].right - 1, ends[1].top + ends[1].height / 2, { steps: 4 });
+    await page.mouse.up();
+    const dragged = await page.evaluate(() => String(getSelection()));
+    assert.match(dragged, /int last = n;[^]*return n \+ 1/);
+    assert.doesNotMatch(dragged, /Include the last seat/, 'a tip is not part of the selected code');
+    await page.locator('#ack-diff-selection-toolbar').waitFor();
+    await page.evaluate(() => {
+        getSelection()!.removeAllRanges();
+        document.getElementById('line-above')!.remove();
+    });
     // React can keep the URL and swap just the table or the selected row.
     // Replace only native markup, as React would on a split-view change.
     await page.locator('.blob-code').evaluate(cell => {

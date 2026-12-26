@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.521
+// @version      1.522
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -17935,7 +17935,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
 .ack-voice-card .heading strong { flex:1 1 auto; font-size:14px }
 .ack-voice-card .heading .bar { margin:0 }
 .ack-voice-card.mini :is(.body,.nav,.extra) { display:none }
-.ack-voice-note { white-space:normal; font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; overflow-wrap:anywhere;
+.ack-voice-note { user-select:none; white-space:normal; font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; overflow-wrap:anywhere;
     margin:6px 0; padding:5px 10px; border-inline-start:3px solid #d59d34; color:var(--fgColor-default,#efd2a3); background:var(--bgColor-attention-muted,#30291f) }
 
 .ack-voice-ui .page-link { font-size:12px; white-space:nowrap }
@@ -35999,7 +35999,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
     }
     // Diff tables include whole discussion threads between code rows. A
     // selection can cross one even when both endpoints are ordinary code.
-    const PRIVATE_SELECTION_SELECTOR = `textarea, input:not([type="checkbox"]), [contenteditable="true"], .js-pending-review-comment, [data-testid="pending-badge"], .ack-voice-card, .ack-review-hint, #ack-voice-review, ${COMMENT_DRAFT_SELECTOR}`;
+    const PRIVATE_SELECTION_SELECTOR = `textarea, input:not([type="checkbox"]), [contenteditable="true"], .js-pending-review-comment, [data-testid="pending-badge"], .ack-voice-card, #ack-voice-review, ${COMMENT_DRAFT_SELECTOR}`;
+    // The browser leaves these out of the selected text, so code around them can be explained
+    const UNSELECTABLE_NOTE_SELECTOR = '.ack-review-hint, .ack-voice-note';
     const MIXED_SELECTION_SELECTOR = `${PRIVATE_SELECTION_SELECTOR}, ${MARKDOWN_BODY_SELECTOR}, ${COMMENT_CONTAINER_SELECTOR}`;
     // A triple-click ends at the start of the next block, often in another
     // comment. Move that end back to the last text that is actually selected.
@@ -36027,7 +36029,8 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             return false;
         const start = isElementNode(startContainer) ? startContainer : startContainer.parentElement;
         const end = isElementNode(endContainer) ? endContainer : endContainer.parentElement;
-        if (!start || !end || start.closest(PRIVATE_SELECTION_SELECTOR) || end.closest(PRIVATE_SELECTION_SELECTOR))
+        const ends = `${PRIVATE_SELECTION_SELECTOR}, ${UNSELECTABLE_NOTE_SELECTOR}`;
+        if (!start || !end || start.closest(ends) || end.closest(ends))
             return false;
         const body = start.closest(MARKDOWN_BODY_SELECTOR);
         if (body !== end.closest(MARKDOWN_BODY_SELECTOR) || (body && isPendingCommentBody(body)))
