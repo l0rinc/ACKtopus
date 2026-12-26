@@ -249,7 +249,9 @@ If GitHub switches away from your PR without reloading the tab, or you open Sett
 
 **Pending** keeps draft comments next to the review. Select a line and ask “Draft a comment here about the missing zero case.” You can ask the guide to revise or delete a draft by ID, or do it yourself. **Undo** restores a removed draft. New drafts use the same local storage as TODOs.
 
-Choose **Include my pending** to let the guide read your existing pending GitHub comments. It checks the author and pending state. If the API finds none for your account, the guide checks visible pending comments on the page. Proposed edits and deletions of these comments stay in memory. **Refresh pending** picks up changes you saved on GitHub and flags proposals whose original changed or disappeared. **Copy review** includes those proposals and the drafts you chose to share.
+Choose **Include my pending** to let the guide read your existing pending GitHub comments. It checks the author and pending state. If the API finds none for your account, the guide checks visible pending comments on the page. **Find on GitHub** scrolls to a visible comment or opens it in a new tab so your walkthrough stays open.
+
+Proposed edits and deletions of these comments stay in memory. **Refresh pending** picks up changes you saved on GitHub and flags proposals whose original changed or disappeared. **Copy review** includes those proposals and the drafts you chose to share.
 
 **Put in editor** fills a matching GitHub editor on your click. It leaves existing text alone unless it matches the original pending comment or ACKtopus’s automatic commit prefix. If the location cannot be confirmed, use **Copy draft**. Only you save, delete or submit on GitHub. Choose **Start a review** or **Add review comment** there to keep a new comment pending.
 

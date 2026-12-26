@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.474
+// @version      1.475
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14908,28 +14908,30 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
         return block;
     }
 
+    // Following a reference outside the current page must leave the call and any local edits open.
+    function voiceReference(label: string, href: string, className = 'sub') {
+        const link = voiceNode('a', className, label);
+        if (href.startsWith('https://github.com/')) link.href = href;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        return link;
+    }
+
     function voiceShowHistory(deck: VoiceDeck, body: HTMLElement, id: string) {
         const review = deck.review!;
         const history = review.history;
         if (!history) return;
-        const link = (label: string, href: string) => {
-            const el = voiceNode('a', 'sub', label);
-            if (href.startsWith('https://github.com/')) el.href = href;
-            el.target = '_blank';
-            el.rel = 'noopener noreferrer';
-            return el;
-        };
         body.append(voiceNode('div', 'tag', 'Review history · ' + review.head.slice(0, 10)),
             voicePassage('Previous review', voiceHistoryBrief(review, 'panel'), 'pre note'));
         const links = voiceNode('div', 'bar note');
-        if (history.vote) links.append(link('Latest vote ↗', history.vote.url));
-        if (history.codeAck && history.codeAck !== history.vote) links.append(link('Prior code ACK ↗', history.codeAck.url));
-        if (history.objection && history.objection !== history.vote) links.append(link('Later objection ↗', history.objection.url));
+        if (history.vote) links.append(voiceReference('Latest vote ↗', history.vote.url));
+        if (history.codeAck && history.codeAck !== history.vote) links.append(voiceReference('Prior code ACK ↗', history.codeAck.url));
+        if (history.objection && history.objection !== history.vote) links.append(voiceReference('Later objection ↗', history.objection.url));
         if (history.decision && history.decision.url !== history.vote?.url && history.decision.url !== history.codeAck?.url) {
-            links.append(link('GitHub review ↗', history.decision.url));
+            links.append(voiceReference('GitHub review ↗', history.decision.url));
         }
         if (history.baseline && history.baseline !== review.head) {
-            links.append(link('Compare with ACK ↗', `https://github.com/${review.repo.owner}/${review.repo.repo}/compare/${history.baseline}..${review.head}?pr=${review.repo.pr}`));
+            links.append(voiceReference('Compare with ACK ↗', `https://github.com/${review.repo.owner}/${review.repo.repo}/compare/${history.baseline}..${review.head}?pr=${review.repo.pr}`));
             const index = review.commits.findIndex((c) => c.sha === history.baseline && !c.historical);
             const next = index >= 0 && review.commits[index + 1];
             if (next && !next.historical) links.append(voiceButton(`Start at commit ${next.number}`, () => deck.jump({ commit: next })));
@@ -14958,8 +14960,8 @@ Only raise concerns introduced here with a concrete trigger, mechanism and conse
                 card.append(voiceNode('div', 'tag note', 'Pinned head'), voicePassage('Pinned head', reason, 'pre'));
                 if (source.length) card.append(voiceReviewCode(source.join('\n'), false));
                 const actions = voiceNode('div', 'bar note');
-                actions.append(link('Thread ↗', t.url));
-                if (t.currentLine && t.path) actions.append(link('Source ↗',
+                actions.append(voiceReference('Thread ↗', t.url));
+                if (t.currentLine && t.path) actions.append(voiceReference('Source ↗',
                     `https://github.com/${review.repo.owner}/${review.repo.repo}/blob/${review.head}/${encodeGitRefSegments(t.path)}#L${t.currentLine}`));
                 const anchor = t.anchor;
                 if (anchor) actions.append(voiceButton('Inspect cited line', () => deck.jump(voicePosition(review, anchor.id, anchor.line))));
@@ -16259,9 +16261,9 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 if (!removed) item.append(voicePassage(id, text, 'pre'));
                 const line = voiceNode('div', 'bar');
                 if (remote) {
-                    const link = voiceNode('a', 'page-link', 'Find on GitHub');
-                    link.href = remote.url;
+                    const link = voiceReference('Find on GitHub', remote.url, 'page-link');
                     link.addEventListener('click', e => {
+                        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
                         const el = voicePendingContainers(getCurrentGitHubLogin().toLowerCase()).get(id.slice(1));
                         if (!el || !isVisible(el)) return;
                         e.preventDefault();
@@ -16417,8 +16419,10 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         } else if (action === 'back') {
             dest = deck.history.pop();
         } else if (['read', 'show', 'open', 'source'].includes(action)) {
-            dest = target || line ? voicePosition(review, target === 'overview' ? '' : target || route.stop?.id || '', line)
-                : action === 'source' ? route : position;
+            // The route is where to resume after the detour. The citation is what the reviewer is looking at.
+            const here = (position.outline || position.followUp) && !target && (line || action === 'source')
+                ? voiceCodePosition(review, position) : position;
+            dest = target || line ? voicePosition(review, target === 'overview' ? '' : target || here.stop?.id || '', line) : here;
             if (action === 'source' && dest) return voiceSurroundings(review, dest);
         } else return { error: 'Unknown action.' };
         if (!dest) return { error: 'No such stop or line. The review did not move.' };
@@ -17034,13 +17038,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const label = voiceNode('div', 'bar secondary');
         label.append(voiceNode('div', 'tag grow', `${commit.historical ? 'Historical' : 'Commit'} ${commit.number} / ${review.commits.length}`));
         const url = voiceCommitUrl(review, commit);
-        if (url) {
-            const link = voiceNode('a', 'sub', commit.sha.slice(0, 10) + ' ↗');
-            link.href = url;
-            link.target = '_blank';
-            link.rel = 'noopener noreferrer';
-            label.append(link);
-        }
+        if (url) label.append(voiceReference(commit.sha.slice(0, 10) + ' ↗', url));
         body.append(label, voicePassage('Commit title', voiceCommitTitle(commit), 'headline'));
         const message = voiceNode('details', 'secondary');
         message.append(voiceNode('summary', 'summary', 'Full commit message'), voicePassage('Commit message', commit.message, 'pre'));
@@ -40200,6 +40198,34 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackAssert(short.text.length <= 25);
         ackAssert(!voiceSourceWindow(lines, 2, 24, 2));
         ackAssert(!voiceSourceWindow(['sk-' + 'z'.repeat(32), 'run()'], 1, 4, 120));
+    });
+
+    ackTest('Voice source follows the visible test or follow-up citation without moving the return point', async () => {
+        const review = voiceFixture();
+        const route = voicePosition(review, '1.1', 'L1')!;
+        const op = voiceTests(review)[0].operations.find(o => o.rows.some(row => row.key === 'R42'))!;
+        const deck = testDouble<VoiceDeck>({ review, position: { route, outline: op.id } });
+        const tool = (line = '', target = '', action = 'source') => voiceTool(deck, {
+            name: 'review', type: 'function_call', call_id: 'one', arguments: JSON.stringify({ action, target, line }),
+        });
+        const original = fetchRawFile;
+        const head = review.head;
+        const source = '\n'.repeat(39) + 'int n = 1;\nint count = CountItems(n);\nassert(count == 2);\n}';
+        fetchRawFile = async url => url.endsWith('/' + head + '/test.cc') ? source : '';
+        try {
+            const expected = { path: 'test.cc', sha: head, start: 18, line: 42, text: source.split('\n').slice(17).join('\n') };
+            ackDeepEq(await tool(), expected);
+            ackDeepEq(await tool('R41', '', 'read'), voicePositionData(review, voicePosition(review, '2.1', 'R41')!));
+            review.history = { partial: false, threads: [{ id: 'F1', thread: 'Done', mine: true, original: '', url: '',
+                anchor: { id: '2.1', line: 'R42' } }] };
+            deck.position = { followUp: 'F1', route };
+            ackDeepEq(await tool(), expected);
+            ackDeepEq(await tool('R41'), await tool('R41', '2.1'));
+            ackEq(deck.position.route, route);
+            deck.position = { outline: 'T1', route };
+            ackDeepEq(await tool(), { error: 'Choose a line first.' });
+            ackDeepEq(await tool('R42', '2.1'), expected);
+        } finally { fetchRawFile = original; }
     });
 
     ackTest('Voice detours preserve the commit cursor for the controls, tools and a restarted call', async () => {

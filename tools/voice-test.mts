@@ -691,6 +691,22 @@ try {
     await click('Include my pending');
     for (const id of [3200000001, 3200000002, 3200000003, 3200000004]) {
         const pending = guide.locator(`[data-draft-id="P${id}"]`);
+        const reference = pending.getByRole('link', { name: 'Find on GitHub' });
+        assert.equal(await reference.getAttribute('target'), '_blank', 'a missing comment must not replace the review tab');
+        assert.equal(await reference.getAttribute('rel'), 'noopener noreferrer');
+        assert.equal(new URL(await reference.getAttribute('href') || '').hash, '#discussion_r' + id);
+        if (id === 3200000002) {
+            const found = await reference.evaluate((link: HTMLAnchorElement) => {
+                let handled = false;
+                link.addEventListener('click', e => {
+                    handled = e.defaultPrevented;
+                    e.preventDefault();
+                }, { once: true });
+                link.click();
+                return handled;
+            });
+            assert.equal(found, true, 'the guide scrolls directly to a visible pending comment');
+        }
         await pending.getByRole('button', { name: 'Edit', exact: true }).click();
         await guide.getByRole('textbox', { name: 'Comment Markdown' }).fill('Proposed revision ' + id);
         await click('Save locally');
