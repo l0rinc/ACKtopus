@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.500
+// @version      1.501
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -35382,15 +35382,17 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         }
         if (!lineEl) lineEl = row?.querySelector(PREVIEW_LINE_NUMBER_SELECTOR) || null;
         const renderedLineNum = lineEl?.matches(PREVIEW_LINE_NUMBER_SELECTOR) ? textWithoutAcktopusDecorations(lineEl) : '';
-        const lineNum = lineEl?.getAttribute?.('data-line-number') || (/^\d+$/.test(renderedLineNum) ? renderedLineNum : '');
         const anchorId = lineEl?.id || '';
         // React diff cells carry no id; their R/L side lives in data-line-anchor (preferred:
         // GitHub anchors context lines as R<n>, matching permalink semantics) or data-diff-side.
+        // The old side of a split view shows the old number, so take both parts from the anchor.
+        const idSide = anchorId.match(/([RL])\d+$/)?.[1];
         const lineAnchor = codeCell.closest('[data-line-anchor]')?.getAttribute('data-line-anchor') || '';
+        const [, anchorSide, anchorLine] = (!idSide && lineAnchor.match(/diff-\w+([RL])(\d+)$/)) || [];
+        const lineNum = anchorLine || lineEl?.getAttribute?.('data-line-number') || (/^\d+$/.test(renderedLineNum) ? renderedLineNum : '');
         const diffSide = (lineEl || codeCell).getAttribute('data-diff-side');
         const side =
-            anchorId.match(/([RL])\d+$/)?.[1] ||
-            lineAnchor.match(/diff-\w+([RL])\d+$/)?.[1] ||
+            idSide || anchorSide ||
             (diffSide === 'left' ? 'L' : diffSide === 'right' ? 'R' : '') ||
             (codeCell.querySelector('code[class*="DeletionLine__"]') ? 'L' :
                 codeCell.querySelector('code[class*="AdditionLine__"]') ? 'R' : '');
@@ -43113,6 +43115,14 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const modern = getDiffSelectionLineMeta(host.querySelector('code'));
             ackDeepEq([modern!.fileName, modern!.lineNum, modern!.side], ['src/modern.cpp', '7', 'R'],
                 'nested React code uses the file table and prefers the row anchor for the side');
+            const cells = (anchor: string, line: number, side: string) =>
+                `<td data-line-anchor="diff-fixture${anchor}" data-line-number="${line}" data-diff-side="${side}"></td>` +
+                `<td data-line-anchor="diff-fixture${anchor}" class="diff-text-cell"><code class="diff-text">}</code></td>`;
+            setMarkup(host, '<table data-diff-anchor="fixture" aria-label="Diff for: src/modern.cpp"><tbody><tr>' +
+                cells('L11', 11, 'left') + '<td></td><td></td></tr><tr>' + cells('R10', 12, 'left') + cells('R10', 10, 'right') +
+                '</tr></tbody></table>');
+            ackDeepEq([...host.querySelectorAll('code')].map(code => getDiffSelectionLineMeta(code)).map(m => m!.side + m!.lineNum),
+                ['L11', 'R10', 'R10'], 'an unchanged line keeps its new number on the old side of a split view');
         } finally { host.remove(); }
     });
 
