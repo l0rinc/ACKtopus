@@ -210,11 +210,12 @@ function installFixture() {
                 const encoder = new TextEncoder();
                 const response = new ReadableStream<Uint8Array>({
                     start(controller) {
-                        const head = packet.repeat(3);
+                        // One byte of the next sample has already arrived.
+                        const head = delta('\0'.repeat(14401));
                         for (const chunk of [head.slice(0, 45), head.slice(45, -1), head.slice(-1)]) controller.enqueue(encoder.encode(chunk));
                         narration.release = () => {
                             if (controller.desiredSize !== 0) {
-                                controller.enqueue(encoder.encode(packet + complete));
+                                controller.enqueue(encoder.encode(delta('\0'.repeat(4799)) + complete));
                                 controller.close();
                             }
                             reply('');
@@ -310,12 +311,24 @@ try {
     const page = await context.newPage();
     page.setDefaultTimeout(12_000);
     page.on('pageerror', (e) => errors.push(e.message));
-    await page.goto(url);
-    await page.evaluate(installFixture);
-    for (const file of ['node_modules/openpgp/dist/openpgp.min.js', 'node_modules/diff/dist/diff.min.js',
-        'node_modules/marked/lib/marked.umd.js', 'src/ACKtopus.js']) {
-        await page.evaluate(readFileSync(file, 'utf8') + '\n;void 0');
+    async function boot(saved = '') {
+        await page.evaluate(installFixture);
+        if (saved) await page.evaluate(state => {
+            for (const [key, value] of JSON.parse(state)) window.fixture.configure(key, value);
+        }, saved);
+        for (const file of ['node_modules/openpgp/dist/openpgp.min.js', 'node_modules/diff/dist/diff.min.js',
+            'node_modules/marked/lib/marked.umd.js', 'src/ACKtopus.js']) {
+            await page.evaluate(readFileSync(file, 'utf8') + '\n;void 0');
+        }
     }
+    async function reload() {
+        assert.deepEqual([...errors, ...await page.evaluate(() => window.fixture.errors)], []);
+        const saved = await page.evaluate(() => window.fixture.saved());
+        await page.reload();
+        await boot(saved);
+    }
+    await page.goto(url);
+    await boot();
     const guide = page.locator('#ack-voice-review, .ack-voice-card');
     const button = (name: string) => guide.getByRole('button', { name, exact: true });
     const click = (name: string) => button(name).click();
@@ -772,7 +785,7 @@ try {
     assert.equal(await page.locator('.ack-voice-row, .ack-voice-card, [data-ack-voice-line]').count(), 0);
     const passage = 'Use std::optional<int>. Keep both branches.';
     const previous = (await requests()).length;
-    await page.evaluate(text => {
+    const mountComment = (value: string) => page.evaluate(text => {
         const row = document.createElement('div');
         row.id = 'issuecomment-54321';
         row.className = 'timeline-comment';
@@ -782,7 +795,8 @@ try {
             '<span style="display:none">Hidden preview</span></div>';
         row.querySelector('p')!.textContent = text;
         document.querySelector('main')!.append(row);
-    }, passage);
+    }, value);
+    await mountComment(passage);
     const reader = page.locator('#issuecomment-54321 .ack-read-aloud');
     // Withhold the final part of the first response. A buffered client would
     // never reach the playback assertion or request the following sentence.
@@ -856,6 +870,34 @@ try {
         assert.equal(request.stream, true);
         assert.deepEqual(request.generation_config.speech_config, [{ voice: 'Iapetus' }]);
     }
+    // Use Chrome's actual persistent storage across a page reload. Only the
+    // userscript settings cross via the mock manager, never the audio bytes.
+    await page.evaluate(() => {
+        window.fixture.configure('llm_gemini_key', 'speech-fixture');
+        window.fixture.configure('llm_cache_enabled', true);
+        window.fixture.configure('read_aloud_speed', 1.5);
+    });
+    await reload();
+    await mountComment(streamed + tail);
+    await reader.click();
+    await finishedReading(2);
+    assert.deepEqual(await requests(), [], 'completed audio survives reload at a new speed');
+    await bodyText.evaluate((el, text) => { el.textContent = text; }, streamed + tail + ' Edited.');
+    await reader.click();
+    await finishedReading(4);
+    assert.deepEqual((await requests()).map(r => r.input[0].content[0].text), [tail + ' Edited.\nExample'],
+        'an edit keeps an identical introductory sentence');
+    await page.evaluate(() => { document.querySelector<HTMLMetaElement>('meta[name="user-login"]')!.content = 'elsewhere'; });
+    await reader.click();
+    await finishedReading(6);
+    assert.equal((await requests()).length, 3, 'a different GitHub user cannot reuse audio');
+    await page.evaluate(() => { document.querySelector<HTMLMetaElement>('meta[name="user-login"]')!.content = 'viewer'; });
+    await page.locator('button[title="ACKtopus settings"]').click();
+    await page.getByRole('button', { name: /Clear cache for this PR/ }).click();
+    await page.keyboard.press('Escape');
+    await reader.click();
+    await finishedReading(8);
+    assert.equal((await requests()).length, 5, 'the PR cache control clears both persistent and in-tab recordings');
     assert.deepEqual([...errors, ...await page.evaluate(() => window.fixture.errors)], []);
     console.log('Voice walkthrough passed in isolated Chrome with a local WebRTC peer.');
 } finally {

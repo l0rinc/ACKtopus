@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.482
+// @version      1.483
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -8487,7 +8487,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     function clearCacheForPR() {
         const identity = promptCachePageIdentity();
         if (!identity) return 0;
-        clearNarrationCache();
+        purgeNarration(narrationScope());
         const pr = { owner: identity.owner, repo: identity.repo, pr: identity.id };
         _llmCacheEpoch++;
         const kind = identity.kind;
@@ -8580,7 +8580,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
     }
 
     function resetInMemoryCaches() {
-        clearNarrationCache();
+        purgeNarration();
         _llmCacheEpoch++;
         _llmRequests.clear();
         Object.keys(_orgMemberCache).forEach((k) => delete _orgMemberCache[k]);
@@ -9556,7 +9556,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
             });
             const keyChanged = config.gemini.key !== GM_getValue(providerKeyStorageKey('gemini'), '');
             if (keyChanged) reading?.stop();
-            if (keyChanged || !GM_getValue('llm_cache_enabled', true)) clearNarrationCache();
+            if (keyChanged || !GM_getValue('llm_cache_enabled', true)) purgeNarration();
             GM_setValue('read_aloud_speed', speed.valueAsNumber);
             const ghPat = document.querySelector<HTMLInputElement>('#ack-github-pat');
             if (ghPat) {
@@ -13879,7 +13879,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 reject(signal.reason);
                 request?.abort();
             };
-            signal.addEventListener('abort', cancel, { once: true });
+            if (signal.aborted) cancel();
+            else signal.addEventListener('abort', cancel, { once: true });
         }).finally(() => signal.removeEventListener('abort', cancel));
     }
 
@@ -13926,6 +13927,8 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     let narrationAccount = '';
 
     function clearNarrationCache() {
+        for (const job of preparingSpeech.values()) job.lifetime.abort();
+        preparingSpeech.clear();
         narrationCache.clear();
         narrationBytes = 0;
         narrationAccount = '';
@@ -13948,18 +13951,228 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         narrationBytes += recording.byteLength;
     }
 
+    // Raw speech is too large for synchronous GM storage. Keep only a random
+    // key there. The origin's IndexedDB sees opaque IDs and authenticated
+    // ciphertext, never a PR, transcript, Gemini credential or playable audio.
+    const NARRATION_KEY = 'ack_speech_key_v1';
+    const NARRATION_TTL = 30 * 86400000;
+    let narrationDatabase: Promise<IDBDatabase> | undefined;
+    let narrationPurge = Promise.resolve();
+
+    function narrationScope() {
+        const issue = parseIssue();
+        return hashPrompt(JSON.stringify([getCurrentGitHubLogin().toLowerCase(),
+            issue ? 'issue:' + pullRequestKey(issue) : voiceReviewScope() || location.pathname]));
+    }
+
+    function openNarrationDatabase() {
+        return narrationDatabase ??= new Promise<IDBDatabase>((resolve, reject) => {
+            const open = window.indexedDB.open('ACKtopus-speech', 1);
+            open.onupgradeneeded = () => {
+                open.result.createObjectStore('audio');
+                open.result.createObjectStore('index', { keyPath: 'id' });
+            };
+            open.onsuccess = () => {
+                const db = open.result;
+                db.onversionchange = () => { db.close(); narrationDatabase = undefined; };
+                db.onclose = () => { narrationDatabase = undefined; };
+                resolve(db);
+            };
+            open.onerror = open.onblocked = () => reject(new Error('Speech storage unavailable'));
+        });
+    }
+
+    async function narrationStorage(scope: string, account: string, payload: string) {
+        await narrationPurge;
+        const db = await openNarrationDatabase();
+        let seed = GM_getValue<number[] | null>(NARRATION_KEY, null);
+        if (!seed) {
+            seed = Array.from(crypto.getRandomValues(new Uint8Array(32)));
+            GM_setValue(NARRATION_KEY, seed);
+        }
+        const request = new TextEncoder().encode(JSON.stringify([scope, hashPrompt(account), payload]));
+        const [key, digest] = await Promise.all([
+            crypto.subtle.importKey('raw', new Uint8Array(seed), 'AES-GCM', false, ['encrypt', 'decrypt']),
+            crypto.subtle.digest('SHA-256', request),
+        ]);
+        const id = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, '0')).join('');
+        return { db, key, id, scope, digest };
+    }
+
+    type NarrationStorage = Awaited<ReturnType<typeof narrationStorage>>;
+    async function loadNarration({ db, key, id, digest }: NarrationStorage): Promise<NarrationRecording | undefined> {
+        const entry = await new Promise<{ time: number; iv: Uint8Array<ArrayBuffer>; audio: ArrayBuffer } | undefined>((resolve, reject) => {
+            const request = db.transaction('audio').objectStore('audio').get(id);
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+        if (!entry || Date.now() - entry.time > NARRATION_TTL) return;
+        const data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: entry.iv, additionalData: digest }, key, entry.audio);
+        return { packets: [new Uint8Array(data)], byteLength: data.byteLength };
+    }
+
+    // Keep the small eviction index separate so scanning it never clones
+    // every recording. Update both stores in the same transaction.
+    function changeNarrationStore(db: IDBDatabase, scope?: string,
+        entry?: { id: string; iv: Uint8Array; audio: ArrayBuffer }) {
+        return new Promise<void>((resolve, reject) => {
+            const tx = db.transaction(['audio', 'index'], 'readwrite');
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(tx.error);
+            const audio = tx.objectStore('audio'), index = tx.objectStore('index');
+            if (!scope) {
+                audio.clear();
+                index.clear();
+                return;
+            }
+            const time = Date.now();
+            if (entry) {
+                audio.put({ time, iv: entry.iv, audio: entry.audio }, entry.id);
+                index.put({ id: entry.id, time, scope, size: entry.audio.byteLength });
+            }
+            const all = index.getAll();
+            all.onsuccess = () => {
+                let remaining = 128 * 1024 * 1024;
+                for (const row of all.result.sort((a, b) => b.time - a.time)) {
+                    if ((entry || row.scope !== scope) && time - row.time <= NARRATION_TTL && row.size <= remaining) {
+                        remaining -= row.size;
+                        continue;
+                    }
+                    audio.delete(row.id);
+                    index.delete(row.id);
+                }
+            };
+        });
+    }
+
+    async function storeNarration({ db, key, id, scope, digest }: NarrationStorage, recording: NarrationRecording, epoch: number) {
+        const data = new Uint8Array(recording.byteLength);
+        let pos = 0;
+        for (const packet of recording.packets) {
+            data.set(packet, pos);
+            pos += packet.length;
+        }
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const audio = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: digest }, key, data);
+        if (epoch === _llmCacheEpoch && GM_getValue('llm_cache_enabled', true)) {
+            await changeNarrationStore(db, scope, { id, iv, audio });
+        }
+    }
+
+    function purgeNarration(scope?: string) {
+        clearNarrationCache();
+        if (test || _ackTesting) return;
+        if (!scope) GM_deleteValue(NARRATION_KEY);
+        narrationPurge = narrationPurge.then(async () => {
+            await changeNarrationStore(await openNarrationDatabase(), scope);
+        }).catch(() => ackLogEvent('Speech cache clearing failed'));
+    }
+
+    type NarrationSink = (packet: Uint8Array, final: boolean) => Promise<void>;
+    const preparingSpeech = new Map<string, ReturnType<typeof startNarration>>();
+
+    // A foreground reader can join a commit message already being prepared.
+    // Catch up from the packets in hand, then follow the same live request.
+    function startNarration(id: string, scope: string, payload: string, key: string) {
+        const lifetime = new window.AbortController();
+        const { signal } = lifetime;
+        const epoch = _llmCacheEpoch;
+        const packets: [Uint8Array, boolean][] = [];
+        const listeners = new Set<(packet: Uint8Array, final: boolean) => void>();
+        async function emit(packet: Uint8Array, final: boolean) {
+            signal.throwIfAborted();
+            packets.push([packet, final]);
+            for (const notify of listeners) notify(packet, final);
+        }
+        function valid() {
+            return !signal.aborted && !document.hidden && epoch === _llmCacheEpoch && key === narrationAccount &&
+                narrationEnabled() && GM_getValue('llm_cache_enabled', true) &&
+                GM_getValue(providerKeyStorageKey('gemini'), '') === key && scope === narrationScope();
+        }
+        async function load(storage?: NarrationStorage) {
+            if (!valid()) return;
+            const hit = storage && await loadNarration(storage).catch(() => undefined);
+            if (!valid()) return;
+            if (hit) {
+                await emit(hit.packets[0], true);
+                rememberNarration(id, hit);
+                return;
+            }
+            const recording = await fetchNarration(payload, key, signal, emit);
+            if (!valid()) return;
+            rememberNarration(id, recording);
+            if (storage) await storeNarration(storage, recording, epoch).catch(() => ackLogEvent('Speech cache write failed'));
+        }
+        async function run() {
+            const storage = await withTimeout(narrationStorage(scope, key, payload), 1500).catch(() => undefined);
+            if (!storage || !window.navigator.locks) return load(storage);
+            // A second tab checks disk after the first tab's write completes.
+            await window.navigator.locks.request('ack-speech-' + storage.id, { signal }, () => load(storage));
+        }
+        const done = run().finally(() => {
+            if (preparingSpeech.get(id)?.lifetime === lifetime) preparingSpeech.delete(id);
+        });
+        return { lifetime, done, packets, listeners };
+    }
+
+    async function requestPassage(passage: string, key: string, signal: AbortSignal, play?: NarrationSink) {
+        signal.throwIfAborted();
+        const payload = narrationPayload(passage);
+        const cache = GM_getValue('llm_cache_enabled', true);
+        if (!cache || key !== narrationAccount) clearNarrationCache();
+        if (!cache) {
+            if (play) await fetchNarration(payload, key, signal, play);
+            return;
+        }
+        narrationAccount = key;
+        const scope = narrationScope();
+        const id = scope + ':' + payload;
+        const hit = narrationCache.get(id);
+        if (hit) {
+            rememberNarration(id, hit);
+            if (play) for (const packet of hit.packets) await play(packet, packet === hit.packets.at(-1));
+            return;
+        }
+
+        const job = preparingSpeech.get(id) ?? startNarration(id, scope, payload, key);
+        preparingSpeech.set(id, job);
+        let queue = Promise.resolve();
+        let remove: () => void;
+        return new Promise<void>((resolve, reject) => {
+            function enqueue(packet: Uint8Array, final: boolean) {
+                if (!play) return;
+                queue = queue.then(() => { if (!signal.aborted) return play(packet, final); });
+                queue.catch(reject);
+            }
+            function leave() {
+                job.listeners.delete(enqueue);
+                signal.removeEventListener('abort', cancel);
+                if (!job.listeners.size && preparingSpeech.get(id) === job) {
+                    preparingSpeech.delete(id);
+                    job.lifetime.abort();
+                }
+            }
+            function cancel() { leave(); reject(signal.reason); }
+            remove = leave;
+            signal.addEventListener('abort', cancel, { once: true });
+            for (const packet of job.packets) enqueue(...packet);
+            job.listeners.add(enqueue);
+            job.done.then(() => resolve(queue), reject);
+        }).finally(() => remove());
+    }
+
     // Streaming Interactions return 24 kHz, signed little-endian mono PCM.
     // Network events are arbitrary byte ranges, not audio or sentence boundaries.
-    async function fetchNarration(payload: string, key: string, signal: AbortSignal, play: (packet: Uint8Array, final: boolean) => Promise<void>) {
+    async function fetchNarration(payload: string, key: string, signal: AbortSignal, play: NarrationSink) {
         const recording: NarrationRecording = { packets: [], byteLength: 0 };
         const events = { buffer: '' };
         const failed = new Error('Gemini returned no playable narration or the stream was incomplete.');
         let bytes = '', complete = false;
         async function flush(final: boolean) {
-            if (!bytes || bytes.length % 2) throw failed;
-            const packet = new Uint8Array(bytes.length);
-            for (let i = 0; i < bytes.length; i++) packet[i] = bytes.charCodeAt(i);
-            bytes = '';
+            if (final && bytes.length % 2) throw failed;
+            const packet = new Uint8Array(bytes.length - bytes.length % 2);
+            for (let i = 0; i < packet.length; i++) packet[i] = bytes.charCodeAt(i);
+            bytes = bytes.slice(packet.length);
             await play(packet, final);
             recording.packets.push(packet);
             recording.byteLength += packet.byteLength;
@@ -13983,7 +14196,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 try { bytes += atob(part.data); } catch (_) { throw failed; }
                 // Batch very small packets so pitch matching has enough speech
                 // on either side of a join. Do not split a 16-bit sample.
-                if (bytes.length >= NARRATION_HZ / 2 && bytes.length % 2 === 0) await flush(false);
+                if (bytes.length >= NARRATION_HZ / 2) await flush(false);
             }
         }
 
@@ -13993,9 +14206,18 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const requestSignal = window.AbortSignal.any([signal, controller.signal]);
         const deadline = setTimeout(() => controller.abort(new Error('Gemini narration timed out.')), 90000);
         let draining: Promise<void> | undefined;
+        function httpError(status: number) {
+            const hint = status === 429 ? 'Check your quota or try again later.' : 'Check the Gemini key and speech model access.';
+            return new Error(`Gemini narration failed (HTTP ${status}). ${hint}`);
+        }
         function start(response: TransportResponse) {
             const body = response.response as ReadableStream<Uint8Array> | undefined;
-            if (draining || requestSignal.aborted || response.status >= 400 || !body?.getReader) return;
+            if (draining || requestSignal.aborted || !body?.getReader) return;
+            if (response.status >= 400) {
+                void body.cancel().catch(() => {});
+                controller.abort(httpError(response.status));
+                return;
+            }
             draining = drain(body).catch(error => controller.abort(error));
         }
         async function drain(body: ReadableStream<Uint8Array>) {
@@ -14021,10 +14243,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 headers: PROVIDER_API.gemini.headers(key), data: payload,
                 responseType: 'stream', onloadstart: start,
             });
-            if (res.status !== 200 && res.status !== 201) {
-                const hint = res.status === 429 ? 'Check your quota or try again later.' : 'Check the Gemini key and speech model access.';
-                throw new Error(`Gemini narration failed (HTTP ${res.status}). ${hint}`);
-            }
+            if (res.status !== 200 && res.status !== 201) throw httpError(res.status);
             // Some managers expose only a finished stream or buffered SSE.
             start(res);
             if (draining) await draining;
@@ -14140,11 +14359,9 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             resolve();
         }, { once: true }));
         const speed = narrationSpeed();
-        const cache = GM_getValue('llm_cache_enabled', true);
-        if (!cache || key !== narrationAccount) clearNarrationCache();
-        if (cache) narrationAccount = key;
+        const scope = narrationScope();
         const active = () => !signal.aborted && !document.hidden && button.isConnected &&
-            narrationEnabled() && GM_getValue(providerKeyStorageKey('gemini'), '') === key;
+            narrationEnabled() && GM_getValue(providerKeyStorageKey('gemini'), '') === key && scope === narrationScope();
         let playing = Promise.resolve(), until = 0;
         function waiting() {
             button.setAttribute('aria-busy', 'true');
@@ -14191,22 +14408,15 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         for (const passage of narrationPassages(text)) {
             if (!passage.trim()) continue;
             if (!active()) return;
-            const payload = narrationPayload(passage);
             adjust = narrationTempo(speed, signal);
-            let recording = cache && narrationCache.get(payload);
-            if (recording) {
-                for (const packet of recording.packets) await play(packet, packet === recording.packets.at(-1));
-            } else {
-                try {
-                    recording = await fetchNarration(payload, key, signal, play);
-                } catch (error) {
-                    // A failure reading ahead should not cut off queued words.
-                    if (active()) await Promise.race([playing, stopped]);
-                    throw error;
-                }
+            try {
+                await requestPassage(passage, key, signal, play);
+            } catch (error) {
+                // A failure reading ahead should not cut off queued words.
+                if (active()) await Promise.race([playing, stopped]);
+                throw error;
             }
             if (!active()) return;
-            if (cache && narrationAccount === key && GM_getValue('llm_cache_enabled', true)) rememberNarration(payload, recording);
             // Never request a third passage while the first is still playing.
             await Promise.race([previous, stopped]);
             previous = playing;
@@ -39961,6 +40171,24 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                 async packet => { played.push(...packet); });
             ackEq(audio.byteLength, 4);
             ackDeepEq(played, [0, 1, 254, 255]);
+        } finally { GM_xmlhttpRequest = original; }
+    });
+
+    ackTest('A speech error at headers stops without waiting for the response body', async () => {
+        const original = GM_xmlhttpRequest;
+        const { signal } = new window.AbortController();
+        let cancelled = 0, aborted = 0;
+        try {
+            GM_xmlhttpRequest = options => {
+                options.onloadstart?.({ status: 429, responseText: '', response: new ReadableStream({
+                    cancel() { cancelled++; },
+                }) });
+                return { abort() { aborted++; } };
+            };
+            const request = fetchNarration('test', 'fixture', signal, async () => {});
+            const result = await withTimeout(request, 500).then(() => '', errorMessage);
+            ackAssert(result.includes('HTTP 429'), result);
+            ackDeepEq([cancelled, aborted], [1, 1]);
         } finally { GM_xmlhttpRequest = original; }
     });
 
