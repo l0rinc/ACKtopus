@@ -23,6 +23,7 @@ declare global {
             releasePatch?: () => void;
             releaseSpeechKey?: () => void;
             revisedDescription?: string;
+            commitCount?: number;
             planner: { hold: boolean; aborted: number; release?: () => void };
             order: string[];
             errors: string[];
@@ -310,7 +311,7 @@ function installFixture() {
             reply('', 405);
         } else if (url.endsWith('/pulls/12')) {
             if (window.fixture.failLoad) reply('Simulated outage', 500);
-            else reply({ title: 'Count seats', body: window.fixture.revisedDescription ?? description, base: { sha: base }, head: { sha: head }, commits: 2 });
+            else reply({ title: 'Count seats', body: window.fixture.revisedDescription ?? description, base: { sha: base }, head: { sha: head }, commits: window.fixture.commitCount ?? 2 });
         } else if (url.includes('/pulls/12/commits?')) reply(commits);
         else if (url.endsWith('/pull/12.patch')) {
             const send = () => reply(commits.map(({ sha }, i) =>
@@ -1015,6 +1016,13 @@ try {
     await page.waitForFunction(() => window.fixture.order.includes('recipe'));
     assert.deepEqual(await speech(), [], 'the Audio guide recipe reuses the walkthrough recordings');
     await page.getByRole('button', { name: 'Close robot panel' }).click();
+    await page.evaluate(() => { window.fixture.commitCount = 400; });
+    await robot.click();
+    await page.locator('.ack-speech-status').filter({ hasText: 'Commit audio skipped.' }).waitFor();
+    await finishedReading(2);
+    assert.equal(await page.locator('#acktopus-analysis .ack-review-audio button').count(), 1, 'an incomplete commit list keeps the description');
+    await page.getByRole('button', { name: 'Close robot panel' }).click();
+    await page.evaluate(() => { delete window.fixture.commitCount; });
     await page.evaluate(() => { window.fixture.revisedDescription = '<!-- no description -->'; });
     await robot.click({ delay: 620 });
     await button('Copy review').waitFor();
@@ -1031,7 +1039,7 @@ try {
     assert.deepEqual(await speech(), [], 'no paid request for a blocked description');
     await page.evaluate(() => { window.fixture.narration.blocked = false; });
     await click('Read aloud · PR description');
-    await finishedReading(2);
+    await finishedReading(3);
     assert.deepEqual(await speech(), ['A new description that cannot play.'], 'a manual retry reads the same posted text once');
     assert.equal(await page.locator('.ack-speech-status').count(), 0, 'the successful retry clears the warning');
     await click('Close walkthrough and stop voice');

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.499
+// @version      1.500
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -14682,7 +14682,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 cancel.remove();
             }
         }
-        return { description, messages, stop };
+        return { row, description, messages, stop };
     }
     // --- Voice review ---
     // A call belongs to one PR across GitHub's in-page navigation, or one standalone
@@ -20554,7 +20554,12 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             const audio = startReviewAudio(panel.firstElementChild, event);
             if (audio)
                 void loadVoiceStack(`https://api.github.com/repos/${pr.owner}/${pr.repo}/pulls/${pr.pr}`, audio)
-                    .catch(() => audio.stop());
+                    .catch(error => {
+                    // The description may already be playing. Only its commits are missing.
+                    if (!audio.row.isConnected || !audio.row.childElementCount)
+                        return audio.stop();
+                    readingNotice('Commit audio skipped. ' + errorMessage(error));
+                });
         }
     }
     // --- Proofread ---
