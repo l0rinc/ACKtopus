@@ -324,8 +324,19 @@ try {
                 plus.setAttribute('aria-label', 'Add a comment');
                 number.append(plus);
                 const code = row.insertCell();
-                code.className = 'blob-code blob-code-addition';
-                code.textContent = 'assert(count(n) == 5);';
+                // Current React changes view. The source sent by the patch
+                // parser excludes the visual diff sign in GitHub's cell.
+                code.className = 'diff-text-cell';
+                const syntax = document.createElement('code');
+                syntax.className = 'diff-text syntax-highlighted-line addition';
+                const marker = document.createElement('span');
+                marker.className = 'diff-text-marker';
+                marker.textContent = '+';
+                const inner = document.createElement('div');
+                inner.className = 'diff-text-inner';
+                inner.textContent = 'assert(count(n) == 5);';
+                syntax.append(marker, inner);
+                code.append(syntax);
                 plus.addEventListener('click', () => {
                     const form = document.createElement('form');
                     form.className = 'inline-comment-form';

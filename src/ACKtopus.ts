@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.465
+// @version      1.466
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -11280,18 +11280,21 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         return [...row.querySelectorAll<HTMLElement>(selector)].filter((cell) => cell.closest('tr') === row);
     }
 
-    function readCleanCodeCellText(cell: Element) {
+    function readCleanCodeCellText(cell: Element, preserveWhitespace = false) {
         if (!cell) return '';
         const directCode = cell.matches?.('code.diff-text, .blob-code-inner')
             ? cell
             : cell.querySelector?.('code.diff-text, .blob-code-inner, [data-testid="diff-line-content"], [class*="blobCode"]');
-        const source = directCode || cell;
-        if (!source.querySelector?.('[data-inline-markers="true"], .ack-jev-badges, .ack-jev-line-priority, .ack-jev-description-priority, .ack-diff-explain-btn, [data-ack-decoration]')) {
-            return textWithoutAcktopusDecorations(source);
+        // GitHub renders the diff sign next to the source. A leading + or -
+        // inside the source itself (e.g. ++count) must survive the comparison.
+        let source = directCode?.querySelector('.diff-text-inner') || directCode || cell;
+        const markers = '.diff-text-marker, [data-inline-markers="true"], [data-ack-decoration]';
+        if (source.querySelector(markers)) {
+            source = source.cloneNode(true) as Element;
+            source.querySelectorAll(markers).forEach(el => el.remove());
         }
-        const clone = source.cloneNode(true) as Element;
-        clone.querySelectorAll?.('[data-inline-markers="true"]').forEach((el) => el.remove());
-        return textWithoutAcktopusDecorations(clone);
+        const text = rawTextWithoutAcktopusDecorations(source);
+        return preserveWhitespace ? text : text.trim();
     }
 
     let gatherPageIndex = function gatherPageIndex() {
@@ -15194,7 +15197,7 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 const tr = cell.closest('tr');
                 for (const code of tr ? ownDiffCells(tr, DIFF_CODE_CELL_SELECTOR) : []) {
                     const meta = getDiffSelectionLineMeta(code);
-                    if (meta && meta.side + meta.lineNum === row.key && readCleanCodeCellText(code).trim() === row.text.trim() &&
+                    if (meta && meta.side + meta.lineNum === row.key && readCleanCodeCellText(code, true) === row.text &&
                         isVisible(code)) return code;
                 }
             }
@@ -24346,8 +24349,12 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
     }
 
     function textWithoutAcktopusDecorations(element: Element | null | undefined) {
+        return rawTextWithoutAcktopusDecorations(element).trim();
+    }
+
+    function rawTextWithoutAcktopusDecorations(element: Element | null | undefined) {
         if (!element) return '';
-        if (!element.querySelector?.(ACK_MUTATION_OWNED_SELECTOR)) return element.textContent?.trim() || '';
+        if (!element.querySelector?.(ACK_MUTATION_OWNED_SELECTOR)) return element.textContent || '';
         const clone = element.cloneNode(true) as Element;
         // Description reading-guide wrappers contain GitHub's original text;
         // unwrap them before removing the remaining ACKtopus decorations.
@@ -24355,7 +24362,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             segment.replaceWith(document.createTextNode(segment.textContent || '')),
         );
         clone.querySelectorAll(ACK_MUTATION_OWNED_SELECTOR).forEach(element => element.remove());
-        return clone.textContent?.trim() || '';
+        return clone.textContent || '';
     }
 
     // Comment text as GitHub rendered it. ACKtopus decorations inside a body,
@@ -39091,6 +39098,19 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         ackEq(await voiceGitHubUrl(review, voicePosition(review, '2.1', 'R42')!), anchor + 'R42');
         ackEq(await voiceGitHubUrl(review, { commit: { ...review.commits[1] } }), '', 'only loaded commits can be linked');
         ackEq(voicePosition(review, '2.1', 'R200'), null, 'cannot navigate to an invented line');
+    });
+
+    ackTest('React diff signs, controls and thread markers stay outside the exact patch line', () => {
+        const host = document.createElement('table');
+        setMarkup(host, '<tr>' +
+            '<td class="diff-text-cell"><code class="diff-text deletion"><span class="diff-text-marker">-</span>' +
+            '<div class="diff-text-inner">  <span>--</span>count; <span class="ack-jev-line-priority">!</span></div></code></td>' +
+            '<td class="diff-text-cell"><code class="diff-text addition"><span class="diff-text-marker">+</span>' +
+            '<span>++</span>count;<span data-inline-markers="true">Discussion</span></code></td></tr>');
+        const [left, right] = host.querySelectorAll('td');
+        ackEq(readCleanCodeCellText(left, true), '  --count; ');
+        ackEq(readCleanCodeCellText(left.querySelector('code')!), '--count;');
+        ackEq(readCleanCodeCellText(right, true), '++count;');
     });
 
     ackTest('Voice highlights a GitHub line only on the exact commit, side and text', () => {
