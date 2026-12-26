@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.504
+// @version      1.505
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -17982,8 +17982,14 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         // Inspect only the newly rendered subtree and leave scrolling to the reviewer.
         function restoreLine(root: Document | Element) {
             if (!waitingForLine || root === document || !deck.review || !deck.panel.isConnected) return;
-            const native = voiceNativeCell(deck.review, waitingForLine, root);
-            if (native) render(false, undefined, native);
+            const target = waitingForLine;
+            const native = voiceNativeCell(deck.review, target, root);
+            if (!native) return;
+            render(false, undefined, native);
+            // An earlier search may have given up on this line
+            if (!link.classList.contains('manual')) return;
+            link.classList.remove('manual');
+            deck.status(`GitHub · ${target.stop!.path} · ${target.row!.key}`);
         }
         function render(scroll = false, note?: string, restored?: Element) {
             const { review, position } = deck;
@@ -18025,7 +18031,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 (viewed ? commit.sha.startsWith(viewed) : review.commits.length === 1) ? code : undefined;
             toggle.hidden = !anchor && inline;
             toggle.textContent = inline ? 'Panel' : 'In page';
-            if (!inline || !anchor || !anchor.parentElement || anchor.closest('form, [hidden], [contenteditable=true], .ack-voice-card')) {
+            if (!inline || !anchor || !anchor.parentElement || !isVisible(anchor) ||
+                anchor.closest('form, [hidden], [contenteditable=true], .ack-voice-card')) {
                 detach();
             } else {
                 if (body.parentElement !== card) card.append(extra, body, nav);
@@ -18242,7 +18249,10 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             readFocus: () => settledFocus?.anchor?.isConnected ? settledFocus : voiceFocus(point),
             show: (...args) => {
                 const native = voiceVisit(deck, content, nav, ...args);
-                if (args[0] && current()) bookmark?.record(deck.position);
+                if (args[0] && current()) {
+                    bookmark?.record(deck.position);
+                    restart.hidden = !voiceStopId(deck.position) && !deck.trail?.seen.size;
+                }
                 return native;
             },
             jump: (position, remember = true) => deck.show(position, '', { remember, speak: true }),
@@ -18294,7 +18304,8 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
                 return;
             }
             detachedAt = 0;
-            if (!content.isConnected) deck.page?.render();
+            // GitHub can remove the inline card or fold its file or thread
+            if (!content.isConnected || (deck.page?.card.isConnected && !isVisible(deck.page.card))) deck.page?.render();
             updateClock();
         }, 1000);
         function updateClock() {
@@ -18480,7 +18491,6 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             deck.trail = voiceTrail(deck.review);
             deck.show({}, '', { remember: false });
             bookmark?.record({}, true);
-            restart.hidden = true;
             deck.status('At the overview. Your notes and drafts are unchanged.');
         }, 'quiet', 'Return to the overview and clear visited lines. Keep the guide, TODOs and drafts.');
         restart.hidden = true;
@@ -18581,7 +18591,6 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
             const viewed = pathCommitSha();
             const resumed = saved?.resume(viewed);
             const where = resumed && voiceStopId(resumed);
-            restart.hidden = !where && !deck.trail.seen.size;
             const missing = review.commits.filter((c) => !c.patch).length;
             const unavailable = !review.history && hasConcretePullRequest(review.repo);
             const summary = (where ? `Resumed at ${where}. ` : '') +

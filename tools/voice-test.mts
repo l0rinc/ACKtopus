@@ -663,6 +663,14 @@ try {
         controls: document.querySelector('#ack-voice-review')!.getBoundingClientRect().toJSON(),
     }));
     assert.ok(layout.card.width >= 500 && layout.card.top > layout.controls.bottom, 'the annotation fits below the controls');
+    // Folding the file hides the card without removing it from the page.
+    const folded = page.locator('[data-testid="diff-file"]');
+    await folded.evaluate((el: HTMLElement) => { el.style.display = 'none'; });
+    await page.waitForFunction(() => !document.querySelector('.ack-voice-card'));
+    assert.equal(await button('Stop ›').isVisible(), true, 'the guide returns to its panel');
+    await folded.evaluate((el: HTMLElement) => { el.style.display = ''; });
+    await page.evaluate(() => window.fixture.send('open', '2.1', 'R4'));
+    await page.locator('tr.ack-voice-row .ack-voice-card').waitFor();
     // Manual Turbo restores can finish before any of the diff rows exist.
     // The late row must not pull the reviewer's scroll position back to it.
     await page.evaluate(() => {
@@ -1083,6 +1091,11 @@ try {
     assert.deepEqual(await page.evaluate(() => window.fixture.order), [], 'no paid refresh on changed evidence');
     await click('Start over');
     assert.match(await coverage(), /^0 /);
+    const restart = guide.locator('button').filter({ hasText: 'Start over' });
+    assert.equal(await restart.evaluate((el: HTMLButtonElement) => el.hidden), true, 'nothing left to clear');
+    await click('Next unseen');
+    assert.equal(await restart.evaluate((el: HTMLButtonElement) => el.hidden), false, 'available again after the first visit');
+    await click('Start over');
     await click('Copy review');
     await page.waitForFunction(() => window.fixture.clipboard.includes('Check the final assertion.'));
     await click('Close walkthrough and stop voice');
