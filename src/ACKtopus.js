@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.524
+// @version      1.525
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -29352,6 +29352,7 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         '[data-testid="commit-title"]',
         '.bgColor-inset h2',
         '.js-commits-list-item',
+        '.extended-commit-description-container',
         '.TimelineItem--condensed',
         '.file-navigation',
         '[data-component="PH_Actions"]',
@@ -36615,7 +36616,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         return [subject, body].filter(Boolean).join('\n\n');
     }
     function addCommitRowReader(el, link, fallback = '') {
-        const body = () => el.querySelector('.commit-desc pre, [data-testid="commit-description"], .commit-desc, .commit-message pre');
+        const body = () => el.querySelector('.commit-desc pre, .extended-commit-description-container, [data-testid="commit-description"], .commit-desc, .commit-message pre');
         const brief = shortReviewLabel(readableGitHubText(link) || fallback);
         // Keep a collapsed message's speaker with its body, off the subject row.
         const target = brief ? body() : link;
@@ -52432,8 +52433,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             }
             ackEq(rows[0].el.querySelector('.ack-read-aloud'), null);
             ackEq(rows[1].el.querySelectorAll(':scope > .ack-read-aloud').length, 1);
-            const description = voiceNode('div', 'commit-desc', 'Why we moved it.');
+            const description = voiceNode('span', 'ws-pre-wrap extended-commit-description-container text-mono', 'Why we moved it.');
             rows[0].el.append(description);
+            ackAssert(mutationRootMayNeedDocInjectors(description), 'expanding a message looks for its speaker');
             addCommitListExplainButtons();
             addCommitListExplainButtons();
             ackEq(description.querySelectorAll('.ack-read-aloud').length, 1);
