@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.505
+// @version      1.506
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -15934,7 +15934,8 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             }
         }
         // Build line counts only for the blocks that enter the bounded comparison.
-        const largest = (sign) => rest.filter((b) => b.sign === sign).sort((a, b) => b.weight - a.weight).slice(0, 150).map((block) => {
+        const bySize = (sign) => rest.filter((b) => b.sign === sign).sort((a, b) => b.weight - a.weight);
+        const count = (block) => {
             const texts = new Map();
             let lines = 0;
             for (const row of block.rows) {
@@ -15945,7 +15946,18 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
                 texts.set(line, (texts.get(line) || 0) + 1);
             }
             return { ...block, lines, texts };
-        });
+        };
+        const overlap = (from, to) => {
+            if (from.ambiguous && to.ambiguous)
+                return 0;
+            const enough = Math.max(3, Math.max(from.lines, to.lines) * 0.6);
+            if (Math.min(from.lines, to.lines) < enough)
+                return 0;
+            let shared = 0;
+            for (const [line, count] of from.texts)
+                shared += Math.min(count, to.texts.get(line) || 0);
+            return shared < enough ? 0 : shared;
+        };
         const best = new Map();
         const consider = (block, partner, shared) => {
             const top = best.get(block);
@@ -15954,18 +15966,12 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
             else if (shared === top.shared)
                 top.partner = undefined;
         };
-        const added = largest('+');
-        for (const from of largest('-')) {
+        const allRemoved = bySize('-'), allAdded = bySize('+');
+        const added = allAdded.slice(0, 150).map(count);
+        for (const from of allRemoved.slice(0, 150).map(count)) {
             for (const to of added) {
-                if (from.ambiguous && to.ambiguous)
-                    continue;
-                const enough = Math.max(3, Math.max(from.lines, to.lines) * 0.6);
-                if (Math.min(from.lines, to.lines) < enough)
-                    continue;
-                let shared = 0;
-                for (const [line, count] of from.texts)
-                    shared += Math.min(count, to.texts.get(line) || 0);
-                if (shared < enough)
+                const shared = overlap(from, to);
+                if (!shared)
                     continue;
                 consider(from, to, shared);
                 consider(to, from, shared);
@@ -15973,11 +15979,18 @@ Use exact bracketed hunk IDs. Put the steps into a causal reading order within t
         }
         // A stronger match in the same hunk is evidence of an in-place edit.
         // Let it compete above, but never offer it as a jump.
-        for (const [from, { partner }] of best) {
+        let otherRemoved, otherAdded;
+        for (const [from, { partner, shared }] of best) {
             if (from.sign !== '-' || from.ambiguous || !partner || partner.ambiguous || from.stop === partner.stop)
                 continue;
-            if (best.get(partner)?.partner === from)
-                link(from, partner, false);
+            if (best.get(partner)?.partner !== from)
+                continue;
+            // Smaller blocks were left out above. One that matches as well makes this a guess.
+            otherRemoved ||= allRemoved.slice(150).map(count);
+            otherAdded ||= allAdded.slice(150).map(count);
+            if (otherAdded.some(to => overlap(from, to) >= shared) || otherRemoved.some(block => overlap(block, partner) >= shared))
+                continue;
+            link(from, partner, false);
         }
         return moves;
     }
@@ -40108,6 +40121,13 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const commit = voiceMoveFixture([original], ...filler, edited, edited);
         ackEq(commit.stops.length, 152);
         ackEq(voiceMoveEvidence(commit, commit.stops[0])?.path, undefined, 'both destinations contain the same edited function');
+        const other = original.with(2, '    SendOnce();');
+        for (const blocks of [[edited, other], [other, edited]]) {
+            const similar = voiceMoveFixture([original], ...filler, ...blocks);
+            ackEq(voiceMoveEvidence(similar, similar.stops[0])?.path, undefined, 'a different destination that matches as well was cut off');
+        }
+        const clear = voiceMoveFixture([original], ...filler, edited, ['void Unrelated() {', '    CallA();', '    CallB();', '}']);
+        ackEq(voiceMoveEvidence(clear, clear.stops[0])?.path, 'new149.h', 'the only match in a large commit');
     });
     ackTest('Voice move highlights preserve standalone operators and execution order', () => {
         const original = ['bool CanSend(const Order& order)', '{', '    return order.IsOpen()', '        &&', '        order.IsPaid();', '}'];
