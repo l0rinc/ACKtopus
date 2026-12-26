@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.488
+// @version      1.489
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -24942,34 +24942,32 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
     function jevWriteCacheIndex(shards) {
         GM_setValue(JEV_CACHE_INDEX_KEY, shards.map(({ id, prKey, ts }) => ({ id, prKey, ts })));
     }
-    function jevCacheEntries() {
-        if (!jevCacheMemory) {
-            const now = Date.now();
-            const storedIndex = GM_getValue(JEV_CACHE_INDEX_KEY, []);
-            const index = Array.isArray(storedIndex) ? storedIndex : [];
-            const sharded = index
-                .filter((entry) => entry?.id && now - entry.ts < JEV_CACHE_TTL_MS)
-                .map((entry) => ({ ...entry, storage: 'shard' }));
-            if (sharded.length !== index.length) {
-                const liveIds = new Set(sharded.map((entry) => entry.id));
-                for (const entry of index) {
-                    if (entry?.id && !liveIds.has(entry.id))
-                        GM_deleteValue(`${JEV_CACHE_ENTRY_PREFIX}${entry.id}`);
-                }
-                jevWriteCacheIndex(sharded);
+    function loadJevCacheIndex() {
+        const now = Date.now();
+        const storedIndex = GM_getValue(JEV_CACHE_INDEX_KEY, []);
+        const index = Array.isArray(storedIndex) ? storedIndex : [];
+        const sharded = index
+            .filter((entry) => entry?.id && now - entry.ts < JEV_CACHE_TTL_MS)
+            .map((entry) => ({ ...entry, storage: 'shard' }));
+        if (sharded.length !== index.length) {
+            const liveIds = new Set(sharded.map((entry) => entry.id));
+            for (const entry of index) {
+                if (entry?.id && !liveIds.has(entry.id))
+                    GM_deleteValue(`${JEV_CACHE_ENTRY_PREFIX}${entry.id}`);
             }
-            const shardedIds = new Set(sharded.map((entry) => entry.id));
-            const storedLegacy = GM_getValue(JEV_CACHE_KEY, []);
-            const legacy = (Array.isArray(storedLegacy) ? storedLegacy : [])
-                .filter((entry) => entry?.id && now - entry.ts < JEV_CACHE_TTL_MS && !shardedIds.has(entry.id))
-                .map((entry) => ({ ...entry, storage: 'legacy' }));
-            jevCacheMemory = [...legacy, ...sharded];
+            jevWriteCacheIndex(sharded);
         }
-        return jevCacheMemory;
+        const shardedIds = new Set(sharded.map((entry) => entry.id));
+        const storedLegacy = GM_getValue(JEV_CACHE_KEY, []);
+        const legacy = (Array.isArray(storedLegacy) ? storedLegacy : [])
+            .filter((entry) => entry?.id && now - entry.ts < JEV_CACHE_TTL_MS && !shardedIds.has(entry.id))
+            .map((entry) => ({ ...entry, storage: 'legacy' }));
+        return [...legacy, ...sharded];
     }
     let jevReadCache = function jevReadCache(id) {
-        const entry = jevCacheEntries().find((candidate) => candidate?.id === id && Date.now() - candidate.ts < JEV_CACHE_TTL_MS);
-        if (!entry)
+        jevCacheMemory ??= new Map(loadJevCacheIndex().map(entry => [entry.id, entry]));
+        const entry = jevCacheMemory.get(id);
+        if (!entry || Date.now() - entry.ts >= JEV_CACHE_TTL_MS)
             return null;
         if (Object.hasOwn(entry, 'result'))
             return entry.result || null;
@@ -24986,31 +24984,31 @@ Use the review tool. Read the current focus for "here", "this" or a comment. Use
         const incoming = new Map(updates.map(({ id, result, prKey }) => [id, { id, result, prKey, ts: now, storage: 'shard' }]));
         // Another tab may have added entries since this one read the index.
         // Merge once per batch and retain only results from the same stored version.
-        const loaded = new Map((jevCacheMemory || []).filter((entry) => Object.hasOwn(entry, 'result'))
-            .map((entry) => [entry.id, entry]));
-        jevCacheMemory = null;
-        const entries = jevCacheEntries().filter((entry) => !incoming.has(entry.id)).map((entry) => {
-            const previous = loaded.get(entry.id);
+        const entries = loadJevCacheIndex().filter((entry) => !incoming.has(entry.id)).map((entry) => {
+            const previous = jevCacheMemory?.get(entry.id);
             return previous && previous.ts === entry.ts && previous.prKey === entry.prKey && previous.storage === entry.storage
                 ? previous : entry;
         });
         const currentShards = entries.filter((entry) => entry.storage === 'shard').sort((a, b) => a.ts - b.ts);
         const keptShards = [...currentShards, ...incoming.values()].slice(-JEV_CACHE_LIMIT);
-        const keptIds = new Set(keptShards.map((entry) => entry.id));
+        const kept = new Map(keptShards.map(entry => [entry.id, entry]));
         for (const entry of currentShards) {
-            if (!keptIds.has(entry.id))
+            if (!kept.has(entry.id))
                 GM_deleteValue(`${JEV_CACHE_ENTRY_PREFIX}${entry.id}`);
         }
         for (const { id, result, prKey, ts } of incoming.values()) {
-            if (keptIds.has(id))
+            if (kept.has(id))
                 GM_setValue(`${JEV_CACHE_ENTRY_PREFIX}${id}`, { result, prKey, ts });
         }
         jevWriteCacheIndex(keptShards);
-        jevCacheMemory = [...entries.filter((entry) => entry.storage === 'legacy'), ...keptShards];
+        for (const entry of entries)
+            if (entry.storage === 'legacy')
+                kept.set(entry.id, entry);
+        jevCacheMemory = kept;
     };
     function jevDeleteCacheForPR(prKey) {
         jevCacheMemory = null;
-        const entries = jevCacheEntries();
+        const entries = loadJevCacheIndex();
         const matchingShards = entries.filter((entry) => entry?.storage === 'shard' && entry.prKey === prKey);
         for (const entry of matchingShards)
             GM_deleteValue(`${JEV_CACHE_ENTRY_PREFIX}${entry.id}`);
@@ -44193,7 +44191,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         let gets = 0;
         let posts = 0;
         try {
-            jevCacheMemory = [];
+            jevCacheMemory = new Map();
             jevConfigured = true;
             jevRejectedKey = '';
             jevSchemaRejected = false;
@@ -44518,7 +44516,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         const postStarted = new Promise((resolve) => { postReady = resolve; });
         let cacheWrites = 0;
         try {
-            jevCacheMemory = [];
+            jevCacheMemory = new Map();
             jevConfigured = true;
             jevRejectedKey = '';
             jevSchemaRejected = false;
@@ -44572,7 +44570,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         let publicCheck;
         let posts = 0;
         try {
-            jevCacheMemory = [];
+            jevCacheMemory = new Map();
             jevConfigured = true;
             jevRejectedKey = '';
             jevSchemaRejected = false;
@@ -44659,7 +44657,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
         let posts = 0, retry;
         try {
             jevConfigured = true;
-            jevCacheMemory = [];
+            jevCacheMemory = new Map();
             jevPublicRepository = async () => true;
             GM_getValue = fixtureSettings({ jev_api_key: 'synthetic-key' });
             GM_xmlhttpRequest = ({ onload }) => onload({ status: ++posts === 1 ? 429 : 500, responseText: '' });
@@ -44673,7 +44671,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             ackAssert(typeof retry === 'function');
             retry();
             ackEq(await pending, null);
-            ackDeepEq([posts, jevPagePostAttempts, jevPageScheduled, jevCacheMemory.length], [1, 1, 0, 0], 'no second POST, extra charge to the budget or cancelled result in the cache');
+            ackDeepEq([posts, jevPagePostAttempts, jevPageScheduled, jevCacheMemory.size], [1, 1, 0, 0], 'no second POST, extra charge to the budget or cancelled result in the cache');
         }
         finally {
             window.setTimeout = oldTimeout;
@@ -44695,7 +44693,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             GM_getValue = fixtureSettings({ jev_api_key: 'synthetic-key' }, oldGet);
             GM_xmlhttpRequest = () => { posts++; };
             jevConfigured = true;
-            jevCacheMemory = [];
+            jevCacheMemory = new Map();
             jevPageKey = `${pr.owner}/${pr.repo}/${pr.pr}:${location.pathname}`;
             jevPageScheduled = JEV_MAX_REQUESTS_PER_PAGE;
             const result = await jevEvaluate(pr, 'comment', { selected_comment: 'over the combined cap' });
@@ -44730,7 +44728,7 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             GM_getValue = fixtureSettings({ jev_api_key: 'synthetic-key' }, oldGet);
             jevPublicRepository = async () => false;
             jevConfigured = true;
-            jevCacheMemory = [];
+            jevCacheMemory = new Map();
             jevPageKey = '';
             for (let index = 0; index < JEV_MAX_REQUESTS_PER_PAGE + 2; index++) {
                 ackEq(await jevEvaluate(pr, 'comment', { selected_comment: `blocked ${index}` }), null);
@@ -59785,7 +59783,7 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             ackNeq(jevA, jevCacheId('line', state, twoTargets), 'the exact dynamic target questions change the key');
             GM_setValue('jev_api_key', 'jev-b');
             ackNeq(jevA, jevCacheId('line', state, oneTarget), 'TypeSafe credential scope changes the key');
-            const jevKeySource = sourceSection(_ackSource, 'function jevCacheId', 'function jevCacheEntries');
+            const jevKeySource = sourceSection(_ackSource, 'function jevCacheId', 'function loadJevCacheIndex');
             ackAssert(jevKeySource.includes('questions,'), 'the exact Jev question map participates');
             ackAssert(jevKeySource.includes('responseSchema: JEV_SCHEMA[kind]'), 'Jev response schema participates');
             ackAssert(jevKeySource.includes('state,'), 'Jev input state participates');
@@ -59856,6 +59854,14 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
             ackEq(jevReadCache(changed.id)?.model, 'newer value', 'reloads a result replaced by another tab');
             jevCacheMemory = null;
             ackEq(jevReadCache('batch-3')?.model, 'row-3', 'separate row survives reload');
+            indexReads = shardReads = 0;
+            for (let i = 0; i < 1000; ++i) {
+                ackEq(jevReadCache('batch-3')?.model, 'row-3', 'hot lookup still returns the exact row');
+                ackEq(jevReadCache('unseen-' + i), null, 'unseen request stays a miss');
+            }
+            ackDeepEq([indexReads, shardReads], [0, 0], 'rescanning a large diff stays in memory');
+            jevCacheMemory = new Map([['expired', { id: 'expired', prKey: 'octo/demo#12', result, ts: Date.now() - JEV_CACHE_TTL_MS }]]);
+            ackEq(jevReadCache('expired'), null, 'an in-memory result still expires');
         }
         finally {
             GM_getValue = oldGet;
