@@ -301,10 +301,36 @@ try {
                 const table = document.createElement('table');
                 const row = table.insertRow();
                 row.dataset.lineAnchor = 'diff-testR4';
-                row.insertCell().dataset.lineNumber = '4';
+                const number = row.insertCell();
+                number.dataset.lineNumber = '4';
+                const plus = document.createElement('button');
+                plus.type = 'button';
+                plus.className = 'js-add-line-comment';
+                plus.setAttribute('aria-label', 'Add a comment');
+                number.append(plus);
                 const code = row.insertCell();
                 code.className = 'blob-code blob-code-addition';
                 code.textContent = 'assert(count(n) == 5);';
+                plus.addEventListener('click', () => {
+                    const form = document.createElement('form');
+                    form.className = 'inline-comment-form';
+                    form.action = '/org/demo/pull/12/review_comment/create';
+                    form.addEventListener('submit', e => {
+                        e.preventDefault();
+                        window.fixture.errors.push('Tried submitting a comment');
+                    });
+                    const field = document.createElement('textarea');
+                    field.name = 'comment[body]';
+                    form.append(field);
+                    for (const label of ['Add single comment', 'Start a review', 'Submit review']) {
+                        const send = document.createElement('button');
+                        send.textContent = label;
+                        send.type = 'submit';
+                        send.onclick = () => window.fixture.errors.push('Clicked ' + label);
+                        form.append(send);
+                    }
+                    table.insertRow(row.rowIndex + 1).insertCell().append(form);
+                }, { once: true });
                 file.append(table);
                 main.append(file);
             }, 165);
@@ -334,6 +360,27 @@ try {
     assert.equal(await page.locator('.ack-voice-card').count(), 0);
     await click('In page');
     assert.equal(await page.locator('.ack-voice-card').count(), 1);
+    await page.evaluate(() => {
+        window.fixture.note('draft', 'Does this cover zero?', '', '2.1', 'R4');
+        window.fixture.note('submit', '', 'D2');
+    });
+    await click('Pending (1)');
+    const draft = guide.locator('[data-draft-id="D2"]');
+    await draft.getByText('Does this cover zero?', { exact: true }).waitFor();
+    await page.evaluate(() => window.fixture.note('revise_draft', 'Could we try zero too?', 'D2'));
+    await draft.getByText('Could we try zero too?', { exact: true }).waitFor();
+    await page.evaluate(() => window.fixture.note('delete_draft', '', 'D2'));
+    await draft.getByText('Removed locally', { exact: false }).waitFor();
+    await draft.getByRole('button', { name: 'Undo' }).click();
+    const nativeEditor = page.locator('main form.inline-comment-form textarea');
+    assert.equal(await nativeEditor.count(), 0, 'no native actions during tool calls');
+    await draft.getByRole('button', { name: 'Put in editor' }).evaluate(el => (el as HTMLButtonElement).click());
+    assert.equal(await nativeEditor.count(), 0, 'scripted clicks cannot open an editor');
+    await draft.getByRole('button', { name: 'Put in editor' }).click();
+    await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('main form.inline-comment-form textarea')?.value.endsWith('Could we try zero too?'));
+    await nativeEditor.fill('My newer draft');
+    await draft.getByRole('button', { name: 'Put in editor' }).click();
+    assert.equal(await nativeEditor.inputValue(), 'My newer draft');
     await click('End');
     await page.waitForFunction(() => window.fixture.messages.some((m) => m.includes('session.close')));
     await click('+ TODO');
@@ -344,14 +391,14 @@ try {
     await click('Copy TODOs');
     await page.waitForFunction(() => window.fixture.clipboard.includes('Check the final assertion.'));
     const tasks = await page.evaluate(() => window.fixture.clipboard);
-    assert.ok(tasks.includes(second) && tasks.includes('Verify zero') && !tasks.includes('## Conversation'));
+    assert.ok(tasks.includes(second) && tasks.includes('Verify zero') && !tasks.includes('## Conversation') && !tasks.includes('Could we try zero too?'));
     await click('Copy review');
     await page.waitForFunction(() => window.fixture.clipboard.includes('## Conversation'));
     const markdown = await page.evaluate(() => window.fixture.clipboard);
     for (const item of [tasks, 'The full question starts here.', 'Count both ends?', 'Check the right edge.', 'Keep both endpoints.',
         'Check seat zero.', 'Seat four is the fifth seat.', 'The old count missed the last seat.', 'Store the size instead.',
-        'Count all five seats.', 'Keep the first one.']) assert.ok(markdown.includes(item), 'Missing ' + item);
-    assert.doesNotMatch(markdown, /unpublished draft|session\.close|assistant to read/);
+        'Count all five seats.', 'Keep the first one.', 'Could we try zero too?']) assert.ok(markdown.includes(item), 'Missing ' + item);
+    assert.doesNotMatch(markdown, /unpublished draft|My newer draft|session\.close|assistant to read/);
     const saved = await page.evaluate(() => window.fixture.saved());
     assert.match(saved, /Check the final assertion/);
     assert.doesNotMatch(saved, /The full question starts here/);

@@ -239,6 +239,12 @@ Ask the guide to keep track of work to investigate or use **+ TODO** to add a ta
 
 **Copy TODOs** puts a Markdown checklist with code locations on the clipboard. **Copy review** includes that list, the full conversation received so far, line annotations, the prepared explanations, alternatives, test outlines and prior review evidence. It can include private code. The transcript stays in memory across calls in this walkthrough. You can copy after **End**. Closing the walkthrough or reloading discards the transcript.
 
+**Pending** keeps draft comments next to the review. Select a line and ask “Draft a comment here about the missing zero case.” You can ask the guide to revise or delete a draft by ID, or do it yourself. **Undo** restores a removed draft. New drafts use the same local storage as TODOs.
+
+Choose **Include my pending** to let the guide read your existing pending GitHub comments. It checks the author and pending state and falls back to identifiable comments on the page if the API is unavailable. Proposed edits and deletions of these comments stay in memory. **Copy review** includes those proposals and the drafts you chose to share.
+
+**Put in editor** fills a matching GitHub editor on your click. It leaves existing text alone unless it matches the original pending comment or ACKtopus’s automatic commit prefix. If the location cannot be confirmed, use **Copy draft**. Only you save, delete or submit on GitHub. Choose **Start a review** or **Add review comment** there to keep a new comment pending.
+
 The separate **Share tab** control requires a browser that can verify capture of this tab. Sharing includes all visible content, including drafts. Mute keeps the call running. End, closing the panel, opening Settings, hiding the tab or leaving the review stops capture. An open guide survives switching tabs. There is no automatic reconnect. [Live pricing](https://developers.openai.com/api/docs/pricing#live-session-duration) depends on session duration and video use. Preparation and delegated model work cost extra. The usage counter tracks preparation, excluding the Live session and its delegated calls.
 
 The Robot dropdown opens chat and review tools using the active Claude, ChatGPT, or Gemini provider.

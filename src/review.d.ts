@@ -217,20 +217,29 @@ interface VoiceCall {
     append(kind: 'instructions' | 'thinking', content: string): void;
 }
 
-interface VoiceNote {
+interface VoiceEntry {
     id: string;
     target: string;
     line: string;
     sha: string;
     path: string;
     text: string;
+}
+
+interface VoiceNote extends VoiceEntry {
     done: boolean;
+}
+
+interface VoiceDraft extends VoiceEntry {
+    removed?: boolean;
+    remote?: { original: string; url: string; rendered: boolean };
 }
 
 interface VoiceWork {
     revision: string;
     next: number;
     notes: VoiceNote[];
+    drafts?: VoiceDraft[];
 }
 
 interface VoiceTurn {
@@ -244,8 +253,22 @@ interface VoiceNotebook {
     key: string;
     turns: VoiceTurn[];
     annotations: VoiceTurn[];
+    imported?: VoiceDraft[];
     editing?: string;
     render(): void;
+}
+
+interface VoiceNoteResult {
+    error?: string;
+    note?: VoiceNote;
+    notes?: VoiceNote[];
+    id?: string;
+    saved?: string;
+    existing?: boolean;
+    localOnly?: boolean;
+    state?: string;
+    imported?: boolean;
+    drafts?: (VoiceEntry & { removed: boolean; fromGitHub: boolean })[];
 }
 
 interface VoiceDeck {
