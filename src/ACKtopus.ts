@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.489
+// @version      1.490
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -13901,10 +13901,12 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     if (!onX) window.addEventListener('focus', () => {
         const account = reading?.key || narrationAccount;
         if (!account) return;
-        if (!narrationEnabled() || GM_getValue(providerKeyStorageKey('gemini'), '') !== account) {
+        if (!narrationEnabled() || GM_getValue(providerKeyStorageKey('gemini'), '') !== account ||
+            (narrationAccount && (!GM_getValue('llm_cache_enabled', true) || !narrationSeedCurrent()))) {
             reading?.stop();
+            reviewAudio?.stop();
             clearNarrationCache();
-        } else if (!GM_getValue('llm_cache_enabled', true)) clearNarrationCache();
+        }
     });
 
     function postVoiceRequest(service: string, signal: AbortSignal, options: Pick<RequestOptions, 'url' | 'headers' | 'data' | 'timeout' | 'responseType' | 'onloadstart'>) {
@@ -13969,10 +13971,11 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     // Keep a small working set of complete recordings in this tab. The serialized request is
     // the key, so changing a word, the voice or the model cannot replay stale audio.
     const NARRATION_HZ = 24000;
-    type NarrationRecording = { packets: Uint8Array[]; byteLength: number };
+    type NarrationRecording = { packets: Uint8Array[]; byteLength: number; time: number };
     const narrationCache = new Map<string, NarrationRecording>();
     let narrationBytes = 0;
     let narrationAccount = '';
+    let narrationSeed: number[] | undefined;
 
     function clearNarrationCache() {
         for (const job of preparingSpeech.values()) job.lifetime.abort();
@@ -13980,6 +13983,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         narrationCache.clear();
         narrationBytes = 0;
         narrationAccount = '';
+        narrationSeed = undefined;
     }
 
     function rememberNarration(payload: string, recording: NarrationRecording) {
@@ -14005,6 +14009,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     const NARRATION_KEY = 'ack_speech_key_v1';
     const NARRATION_TTL = 30 * 86400000;
     let narrationDatabase: Promise<IDBDatabase> | undefined;
+    let narrationSlowUntil = 0;
     let narrationPurge = Promise.resolve();
 
     function narrationScope() {
@@ -14015,7 +14020,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
 
     function openNarrationDatabase() {
         if (narrationDatabase) return narrationDatabase;
-        const opening = new Promise<IDBDatabase>((resolve, reject) => {
+        const opening = withTimeout(new Promise<IDBDatabase>((resolve, reject) => {
             const open = window.indexedDB.open('ACKtopus-speech', 1);
             open.onupgradeneeded = () => {
                 open.result.createObjectStore('audio');
@@ -14030,30 +14035,52 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                 resolve(db);
             };
             open.onerror = open.onblocked = () => reject(new Error('Speech storage unavailable'));
-        });
+        }), 1500);
         function reset() { if (narrationDatabase === opening) narrationDatabase = undefined; }
-        opening.catch(reset);
+        opening.catch(error => {
+            // A stalled browser store should cost one delay, not one per phrase.
+            if (errorMessage(error) === 'timeout') narrationSlowUntil = Date.now() + 30_000;
+            reset();
+        });
         return narrationDatabase = opening;
     }
 
-    async function narrationStorage(scope: string, account: string, payload: string) {
+    function narrationSeedCurrent(seed = narrationSeed) {
+        if (!seed) return true;
+        const current = GM_getValue<number[] | null>(NARRATION_KEY, null);
+        return current?.length === seed.length && seed.every((byte, i) => byte === current[i]);
+    }
+
+    async function narrationStorage(scope: string, account: string, payload: string, signal: AbortSignal) {
         await narrationPurge;
+        if (Date.now() < narrationSlowUntil) return;
         const db = await openNarrationDatabase();
-        let seed = GM_getValue<number[] | null>(NARRATION_KEY, null);
-        if (!seed) {
-            seed = Array.from(crypto.getRandomValues(new Uint8Array(32)));
-            GM_setValue(NARRATION_KEY, seed);
+        function initSeed() {
+            signal.throwIfAborted();
+            const saved = GM_getValue<number[] | null>(NARRATION_KEY, null);
+            if (saved) return saved;
+            const created = Array.from(crypto.getRandomValues(new Uint8Array(32)));
+            GM_setValue(NARRATION_KEY, created);
+            return created;
         }
+        // The first two tabs may be reading different passages. Serialize
+        // key creation independently of the per-recording request lock.
+        const seed = GM_getValue<number[] | null>(NARRATION_KEY, null) ?? (window.navigator.locks
+            ? await window.navigator.locks.request('ack-speech-init',
+                { signal: window.AbortSignal.any([signal, window.AbortSignal.timeout(1500)]) }, initSeed)
+            : initSeed());
+        signal.throwIfAborted();
+        narrationSeed = seed;
         const request = new TextEncoder().encode(JSON.stringify([scope, hashPrompt(account), payload]));
         const [key, digest] = await Promise.all([
             crypto.subtle.importKey('raw', new Uint8Array(seed), 'AES-GCM', false, ['encrypt', 'decrypt']),
             crypto.subtle.digest('SHA-256', request),
         ]);
         const id = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, '0')).join('');
-        return { db, key, id, scope, digest };
+        return { db, key, id, scope, digest, seed };
     }
 
-    type NarrationStorage = Awaited<ReturnType<typeof narrationStorage>>;
+    type NarrationStorage = NonNullable<Awaited<ReturnType<typeof narrationStorage>>>;
     async function loadNarration({ db, key, id, digest }: NarrationStorage): Promise<NarrationRecording | undefined> {
         const entry = await new Promise<{ time: number; iv: Uint8Array<ArrayBuffer>; audio: ArrayBuffer } | undefined>((resolve, reject) => {
             const request = db.transaction('audio').objectStore('audio').get(id);
@@ -14062,7 +14089,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         });
         if (!entry || Date.now() - entry.time > NARRATION_TTL) return;
         const data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: entry.iv, additionalData: digest }, key, entry.audio);
-        return { packets: [new Uint8Array(data)], byteLength: data.byteLength };
+        return { packets: [new Uint8Array(data)], byteLength: data.byteLength, time: entry.time };
     }
 
     // Keep the small eviction index separate so scanning it never clones
@@ -14099,7 +14126,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         });
     }
 
-    async function storeNarration({ db, key, id, scope, digest }: NarrationStorage, recording: NarrationRecording, epoch: number) {
+    async function storeNarration({ db, key, id, scope, digest, seed }: NarrationStorage, recording: NarrationRecording, epoch: number) {
         const data = new Uint8Array(recording.byteLength);
         let pos = 0;
         for (const packet of recording.packets) {
@@ -14108,7 +14135,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const audio = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: digest }, key, data);
-        if (epoch === _llmCacheEpoch && GM_getValue('llm_cache_enabled', true)) {
+        if (epoch === _llmCacheEpoch && GM_getValue('llm_cache_enabled', true) && narrationSeedCurrent(seed)) {
             await changeNarrationStore(db, scope, { id, iv, audio });
         }
     }
@@ -14142,7 +14169,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         }
         function check() {
             signal.throwIfAborted();
-            if (document.hidden || epoch !== _llmCacheEpoch || key !== narrationAccount || !narrationEnabled() ||
+            if (document.hidden || epoch !== _llmCacheEpoch || key !== narrationAccount || !narrationEnabled() || !narrationSeedCurrent() ||
                 !GM_getValue('llm_cache_enabled', true) || GM_getValue(providerKeyStorageKey('gemini'), '') !== key ||
                 scope !== narrationScope()) throw new Error('Narration cancelled because the page or settings changed.');
         }
@@ -14161,7 +14188,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
             if (storage) await storeNarration(storage, recording, epoch).catch(() => ackLogEvent('Speech cache write failed'));
         }
         async function run() {
-            const storage = await withTimeout(narrationStorage(scope, key, payload), 1500).catch(() => undefined);
+            const storage = await narrationStorage(scope, key, payload, signal).catch(() => undefined);
             if (!storage || !window.navigator.locks) return load(storage);
             // A second tab checks disk after the first tab's write completes.
             await window.navigator.locks.request('ack-speech-' + storage.id, { signal }, () => load(storage));
@@ -14175,7 +14202,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     async function requestPassage(payload: string, key: string, signal: AbortSignal, play?: NarrationSink) {
         signal.throwIfAborted();
         const cache = GM_getValue('llm_cache_enabled', true);
-        if (!cache || key !== narrationAccount) clearNarrationCache();
+        if (!cache || key !== narrationAccount || !narrationSeedCurrent()) clearNarrationCache();
         if (!cache) {
             if (play) await fetchNarration(payload, key, signal, play);
             return;
@@ -14184,7 +14211,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
         const scope = narrationScope();
         const id = scope + ':' + payload;
         const hit = narrationCache.get(id);
-        if (hit) {
+        if (hit && Date.now() - hit.time <= NARRATION_TTL) {
             rememberNarration(id, hit);
             if (play) for (const packet of hit.packets) await play(packet, packet === hit.packets.at(-1));
             return;
@@ -14220,7 +14247,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
     // Streaming Interactions return 24 kHz, signed little-endian mono PCM.
     // Network events are arbitrary byte ranges, not audio or sentence boundaries.
     async function fetchNarration(payload: string, key: string, signal: AbortSignal, play: NarrationSink) {
-        const recording: NarrationRecording = { packets: [], byteLength: 0 };
+        const recording: NarrationRecording = { packets: [], byteLength: 0, time: Date.now() };
         const events = { buffer: '' };
         const failed = new Error('Gemini returned no playable narration or the stream was incomplete.');
         let bytes = '', complete = false;
@@ -14677,7 +14704,7 @@ Start from first principles, then go deeper. Use concise paragraphs and short bu
                     }
                 }
             } catch (error) {
-                if (!queue.signal.aborted && active()) readingNotice('Commit audio paused. ' + errorMessage(error));
+                if (!queue.signal.aborted && active() && GM_getValue('llm_cache_enabled', true)) readingNotice('Commit audio paused. ' + errorMessage(error));
             } finally {
                 progress.remove();
                 cancel.remove();

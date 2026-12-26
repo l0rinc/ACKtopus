@@ -21,6 +21,7 @@ declare global {
             failLoad: boolean;
             holdPatch?: boolean;
             releasePatch?: () => void;
+            releaseSpeechKey?: () => void;
             revisedDescription?: string;
             planner: { hold: boolean; aborted: number; release?: () => void };
             order: string[];
@@ -328,14 +329,14 @@ try {
     const page = await context.newPage();
     page.setDefaultTimeout(12_000);
     page.on('pageerror', (e) => errors.push(e.message));
-    async function boot(saved = '') {
-        await page.evaluate(installFixture);
-        if (saved) await page.evaluate(state => {
+    async function boot(saved = '', tab = page) {
+        await tab.evaluate(installFixture);
+        if (saved) await tab.evaluate(state => {
             for (const [key, value] of JSON.parse(state)) window.fixture.configure(key, value);
         }, saved);
         for (const file of ['node_modules/openpgp/dist/openpgp.min.js', 'node_modules/diff/dist/diff.min.js',
             'node_modules/marked/lib/marked.umd.js', 'src/ACKtopus.js']) {
-            await page.evaluate(readFileSync(file, 'utf8') + '\n;void 0');
+            await tab.evaluate(readFileSync(file, 'utf8') + '\n;void 0');
         }
     }
     async function reload() {
@@ -811,7 +812,7 @@ try {
     assert.equal(await page.locator('.ack-voice-row, .ack-voice-card, [data-ack-voice-line]').count(), 0);
     const passage = 'Use std::optional<int>. Keep both branches.';
     const previous = (await requests()).length;
-    const mountComment = (value: string) => page.evaluate(text => {
+    const mountComment = (value: string, tab = page) => tab.evaluate(text => {
         const row = document.createElement('div');
         row.id = 'issuecomment-54321';
         row.className = 'timeline-comment';
@@ -1058,6 +1059,58 @@ try {
     await page.locator('[data-validation-for=openai]').filter({ hasText: '✅' }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.fixture.order), ['validate', 'validate'], 'no paid pings on reopening Settings');
     await page.keyboard.press('Escape');
+    assert.deepEqual([...errors, ...await page.evaluate(() => window.fixture.errors)], []);
+
+    // Two tabs start with empty userscript storage. Model Tampermonkey
+    // delivering the first tab's key while the second waits to initialize.
+    const other = await context.newPage();
+    other.setDefaultTimeout(12_000);
+    other.on('pageerror', e => errors.push(e.message));
+    for (const tab of [page, other]) {
+        await tab.goto(url);
+        await boot(JSON.stringify([['llm_gemini_key', 'two-tabs'], ['read_aloud_voice', 'Iapetus']]), tab);
+        await mountComment('A fresh passage in two tabs.', tab);
+    }
+    await page.evaluate(() => { window.fixture.narration.hold = true; });
+    await reader.click();
+    await page.waitForFunction(() => window.fixture.narration.requests.length === 1);
+    const seed = await page.evaluate(() => {
+        void navigator.locks.request('ack-speech-init', () => new Promise<void>(resolve => {
+            window.fixture.releaseSpeechKey = resolve;
+        }));
+        return new Map<string, number[]>(JSON.parse(window.fixture.saved())).get('ack_speech_key_v1');
+    });
+    assert.equal(seed?.length, 32);
+    await page.waitForFunction(() => !!window.fixture.releaseSpeechKey);
+    await other.locator('#issuecomment-54321 .ack-read-aloud').click();
+    const waitingFor = (name: string) => other.waitForFunction(async prefix =>
+        (await navigator.locks.query()).pending?.some(lock => lock.name?.startsWith(prefix)), name);
+    await waitingFor('ack-speech-init');
+    await other.evaluate(bytes => window.fixture.configure('ack_speech_key_v1', bytes), seed);
+    await page.evaluate(() => window.fixture.releaseSpeechKey!());
+    await waitingFor('ack-speech-');
+    await page.evaluate(() => window.fixture.narration.release());
+    await finishedReading(1);
+    await other.waitForFunction(() => window.fixture.narration.durations.length === 1);
+    assert.equal(await other.evaluate(() => window.fixture.narration.requests.length), 0,
+        'both tabs play the one recording produced on first use');
+    assert.deepEqual(await other.evaluate(() => window.fixture.errors), []);
+    await other.close();
+
+    // Expiry applies to the in-tab recording as well as the persistent copy.
+    await page.evaluate(() => {
+        const now = Date.now;
+        Date.now = () => now() + 31 * 86400000;
+    });
+    await reader.click();
+    await page.waitForFunction(() => window.fixture.narration.requests.length === 2);
+    await page.evaluate(() => {
+        window.fixture.configure('llm_cache_enabled', false);
+        window.dispatchEvent(new Event('focus'));
+    });
+    await idleReader.waitFor();
+    await page.waitForFunction(() => window.fixture.narration.aborted === 1);
+    assert.equal(await page.locator('.ack-speech-status').count(), 0, 'cache disable cancels without an error');
     assert.deepEqual([...errors, ...await page.evaluate(() => window.fixture.errors)], []);
 
     console.log('Voice walkthrough passed in isolated Chrome with a local WebRTC peer.');
