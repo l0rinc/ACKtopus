@@ -10,6 +10,8 @@ interface MockRequest {
     data?: string;
     headers?: Record<string, string>;
     anonymous?: boolean;
+    responseType?: string;
+    onloadstart?(response: { status: number; response: ReadableStream<Uint8Array> }): void;
     onload?(response: { status: number; responseText: string; responseHeaders: string }): void;
 }
 
@@ -31,6 +33,7 @@ declare global {
                 fail: boolean;
                 aborted: number;
                 hold: boolean;
+                streamFirst: boolean;
                 release(): void;
             };
             clipboard: string;
@@ -76,25 +79,19 @@ function installFixture() {
             { id: 'T1.2', phase: 'check', summary: 'Count all five seats.' },
         ] }],
     };
-    // Decode and play 100ms of silence with the browser's own Web Audio
-    // implementation under the same restrictive page policy as the guide.
-    const silent = new Uint8Array(44 + 4800);
-    const wav = new DataView(silent.buffer);
-    const stamp = (offset: number, text: string) => silent.set(new TextEncoder().encode(text), offset);
-    stamp(0, 'RIFF');
-    wav.setUint32(4, silent.length - 8, true);
-    stamp(8, 'WAVEfmt ');
-    wav.setUint32(16, 16, true);
-    wav.setUint16(20, 1, true);
-    wav.setUint16(22, 1, true);
-    wav.setUint32(24, 24000, true);
-    wav.setUint32(28, 48000, true);
-    wav.setUint16(32, 2, true);
-    wav.setUint16(34, 16, true);
-    stamp(36, 'data');
-    wav.setUint32(40, silent.length - 44, true);
-    const audio = btoa(String.fromCharCode(...silent));
-    const narration = { requests: [] as string[], durations: [] as number[], aborted: 0, hold: false, fail: false, release() {} };
+    // Simulate Gemini's PCM packets without external requests or audible speech.
+    const delta = (data: string) => 'event: step.delta\r\ndata: ' + JSON.stringify({
+        event_type: 'step.delta', delta: { type: 'audio', mime_type: 'audio/l16;rate=24000', data: btoa(data) },
+    }) + '\r\n\r\n';
+    const packet = delta('\0'.repeat(4800)); // 100 ms of silence
+    const complete = 'data: ' + JSON.stringify({
+        event_type: 'interaction.completed',
+        interaction: { status: 'completed', usage: { total_input_tokens: 12, total_output_tokens: 3 } },
+    }) + '\n\n';
+    const narration = {
+        requests: [] as string[], durations: [] as number[], aborted: 0, hold: false, fail: false,
+        streamFirst: false, release() {},
+    };
     const start = AudioBufferSourceNode.prototype.start;
     AudioBufferSourceNode.prototype.start = function (...args) {
         if (this.playbackRate.value !== 1) errors.push('Resampling changes speech pitch');
@@ -199,7 +196,7 @@ function installFixture() {
         });
         return peer.localDescription!.sdp;
     }
-    function request({ method, url, data = '', onload, anonymous, headers }: MockRequest) {
+    function request({ method, url, data = '', onload, onloadstart, responseType, anonymous, headers }: MockRequest) {
         const reply = (value: unknown, status = 200) => queueMicrotask(() => onload?.({
             status, responseText: typeof value === 'string' ? value : JSON.stringify(value), responseHeaders: '',
         }));
@@ -207,12 +204,26 @@ function installFixture() {
             if (!anonymous || headers?.['x-goog-api-key'] !== values.get('llm_gemini_key')) errors.push('Wrong narration credentials');
             narration.requests.push(data);
             if (narration.fail) return reply('Unavailable', 429);
-            const send = () => reply({
-                status: 'completed', usage: { total_input_tokens: 12, total_output_tokens: 3 },
-                steps: [{ type: 'model_output', content: [{ type: 'audio', mime_type: 'audio/wav', data: audio }] }],
-            });
-            if (narration.hold) narration.release = send;
-            else send();
+            if (!JSON.parse(data).stream || responseType !== 'stream' || !onloadstart) errors.push('Speech did not request streaming');
+            if (narration.streamFirst) {
+                narration.streamFirst = false;
+                const encoder = new TextEncoder();
+                const response = new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        const head = packet.repeat(3);
+                        for (const chunk of [head.slice(0, 45), head.slice(45, -1), head.slice(-1)]) controller.enqueue(encoder.encode(chunk));
+                        narration.release = () => {
+                            if (controller.desiredSize !== 0) {
+                                controller.enqueue(encoder.encode(packet + complete));
+                                controller.close();
+                            }
+                            reply('');
+                        };
+                    },
+                });
+                onloadstart?.({ status: 200, response });
+            } else if (narration.hold) narration.release = () => reply(packet + complete);
+            else reply(packet + complete);
             return { abort() { narration.aborted++; } };
         } else if (method === 'POST' && url === 'https://api.openai.com/v1/chat/completions') {
             for (const text of [description, 'After your ACK', 'Original text absent', 'Done', 'return n + 1;', 'T1.2']) {
@@ -372,7 +383,7 @@ try {
     await page.evaluate(() => window.fixture.configure('read_aloud_speed', 1.25));
     await panelReader.click();
     await finishedReading(4);
-    assert.equal((await requests()).length, 2, 'new speed reuses both cached WAVs');
+    assert.equal((await requests()).length, 2, 'new speed reuses both cached recordings');
     assert.deepEqual((await durations()).slice(-2), [80, 80]);
     await page.evaluate(() => window.fixture.configure('read_aloud_speed', 0.75));
     await button('Read aloud · Before').click({ modifiers: ['Shift'] });
@@ -773,8 +784,28 @@ try {
         document.querySelector('main')!.append(row);
     }, passage);
     const reader = page.locator('#issuecomment-54321 .ack-read-aloud');
+    // Withhold the final part of the first response. A buffered client would
+    // never reach the playback assertion or request the following sentence.
+    const streamed = 'This first sentence should be audible as soon as its samples arrive.';
+    const tail = ' Now explain the remaining part of that PR. '.repeat(8) + 'Done.';
+    const bodyText = page.locator('#issuecomment-54321 p');
+    const played = (await durations()).length;
+    await bodyText.evaluate((el, text) => { el.textContent = text; }, streamed + tail);
+    await page.evaluate(() => { window.fixture.narration.streamFirst = true; });
     await reader.click();
-    await page.waitForFunction(n => window.fixture.narration.requests.length === n + 1, previous);
+    await page.waitForFunction(n => window.fixture.narration.durations.length === n + 1, played);
+    assert.equal((await requests()).at(-1).input[0].content[0].text, streamed);
+    assert.equal(await reader.getAttribute('aria-pressed'), 'true');
+    await page.evaluate(() => window.fixture.narration.release());
+    await finishedReading(played + 3);
+    assert.deepEqual((await durations()).slice(played), [300, 100, 100], 'streamed head, tail and next passage in order');
+    assert.equal((await requests()).at(-1).input[0].content[0].text, tail + '\nExample');
+    await reader.click();
+    await finishedReading(played + 6);
+    assert.equal((await requests()).length, previous + 2, 'replay reuses completed stream and buffered SSE');
+    await bodyText.evaluate((el, text) => { el.textContent = text; }, passage);
+    await reader.click();
+    await page.waitForFunction(n => window.fixture.narration.requests.length === n + 3, previous);
     await page.locator('#issuecomment-54321 .ack-read-aloud[aria-pressed="false"]').waitFor();
     assert.match((await reader.getAttribute('title'))!, /Gemini AI · Iapetus/);
     const commentReading = (await requests()).at(-1);
@@ -791,7 +822,7 @@ try {
         }, [key, enabled] as const);
         await reader.click();
         await idleReader.waitFor();
-        assert.equal((await requests()).length, previous + additional, 'respect cache setting and account');
+        assert.equal((await requests()).length, previous + 2 + additional, 'respect cache setting and account');
     }
     const afterReplay = (await requests()).length;
     await page.evaluate(() => window.fixture.configure('read_aloud_voice', ''));
@@ -822,6 +853,7 @@ try {
     for (const request of await requests()) {
         assert.equal(request.model, 'gemini-3.8-flash-tts');
         assert.equal(request.store, false);
+        assert.equal(request.stream, true);
         assert.deepEqual(request.generation_config.speech_config, [{ voice: 'Iapetus' }]);
     }
     assert.deepEqual([...errors, ...await page.evaluate(() => window.fixture.errors)], []);

@@ -41,6 +41,7 @@ interface RequestOptions {
     anonymous?: boolean;
     fetch?: boolean;
     responseType?: string;
+    onloadstart?(response: TransportResponse): void;
     onload?(response: TransportResponse): void;
     onerror?(error: Partial<TransportResponse>): void;
     onabort?(): void;
