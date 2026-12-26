@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ACKtopus
 // @namespace    http://tampermonkey.net/
-// @version      1.518
+// @version      1.519
 // @description  ACKtopus - Bitcoin Core and secp256k1 review toolkit with LLM integration and cached IRC discussions
 // @updateURL    https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
 // @downloadURL  https://raw.githubusercontent.com/l0rinc/ACKtopus/master/src/ACKtopus.js
@@ -8491,6 +8491,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         purgeNarration(narrationScope());
         const pr = { owner: identity.owner, repo: identity.repo, pr: identity.id };
         _llmCacheEpoch++;
+        partialCommitReplies.clear();
         const kind = identity.kind;
         const prefix = `llm_cache_${kind}_${pr.owner}_${pr.repo}_${pr.pr}_`;
         const promptPrefixCurrent = `llm_prompt_v${LLM_PROMPT_CACHE_SCHEMA}_${kind}_${pr.owner}_${pr.repo}_${pr.pr}_`;
@@ -8588,6 +8589,7 @@ Keep it concise and direct. Skip obvious observations. Use plain ASCII. No em da
         modelChecks.clear();
         _llmCacheEpoch++;
         _llmRequests.clear();
+        partialCommitReplies.clear();
         pendingInfographics.clear();
         Object.keys(_orgMemberCache).forEach((k) => delete _orgMemberCache[k]);
         _reviewCommitMap = null;
@@ -35223,9 +35225,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             const cached = GM_getValue<Record<string, unknown> | null>(ck, null);
             if (cached && unique.every(({ sha }) => cached[sha])) return cached;
         }
-        const partialKey = ck && `${epoch}:${ck}`;
-        const parsedAll: Record<string, unknown> = opts.forceRefresh ? {} : { ...partialCommitReplies.get(partialKey) };
-        async function fetchChunk(chunk: PromptCommit[], request?: CommitPrompt): Promise<void> {
+        const parsedAll: Record<string, unknown> = opts.forceRefresh ? {} : { ...partialCommitReplies.get(ck) };
+        let consecutiveRefusals = 0;
+        async function fetchChunk(chunk: PromptCommit[], request?: CommitPrompt) {
             if (!current()) return;
             const { system, user, options } = request || await build(chunk);
             if (!current()) return;
@@ -35251,36 +35253,52 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
                     cacheReply: text => decode(text).length === chunk.length,
                 });
                 for (const [sha, value] of decode(raw)) parsedAll[sha] = value;
+                consecutiveRefusals = 0;
             } catch (error) {
                 // Splitting helps a malformed, truncated or refused reply. Never multiply
                 // a network, authorization or rate-limit failure into more calls.
                 const failure = (error as { ackLLMKind?: string })?.ackLLMKind || '';
                 if (raw === undefined && !['response truncated', 'response refused'].includes(failure)) throw error;
+                consecutiveRefusals = failure === 'response refused' ? consecutiveRefusals + 1 : 0;
+                // The PR context is shared by every chunk. A refusal on the
+                // original and both halves is a reason to stop this click.
+                if (consecutiveRefusals >= 3) throw error;
                 if (chunk.length === 1) {
                     ackLogEvent('Incomplete commit reply', { kind, sha: chunk[0].sha.slice(0, 8) });
                     return;
                 }
-                const mid = Math.ceil(chunk.length / 2);
-                await fetchChunk(chunk.slice(0, mid));
-                await fetchChunk(chunk.slice(mid));
+                return 'split';
             }
         }
 
         try {
             for (const chunk of initialChunks) {
                 const missing = chunk.commits.filter(({ sha }) => !parsedAll[sha]);
-                if (missing.length) await fetchChunk(missing, missing.length === chunk.commits.length ? chunk.request : undefined);
+                if (!missing.length) continue;
+                // Try siblings before splitting either again. This keeps the
+                // good half even when the first commit causes the refusal.
+                const queue = [missing];
+                for (const part of queue) {
+                    const request = part.length === chunk.commits.length ? chunk.request : undefined;
+                    if (await fetchChunk(part, request) === 'split') {
+                        const mid = Math.ceil(part.length / 2);
+                        queue.push(part.slice(0, mid), part.slice(mid));
+                    }
+                }
             }
         } catch (error) {
             if (!_ackTesting) console.error('ACKtopus: commit batch failed', error);
         }
         if (!current() || !Object.keys(parsedAll).length) return null;
         if (ck && GM_getValue('llm_cache_enabled', true)) {
+            partialCommitReplies.delete(ck);
             if (unique.every(({ sha }) => parsedAll[sha])) {
-                partialCommitReplies.delete(partialKey);
                 GM_setValue(ck, parsedAll);
                 recordCacheTimestamp(ck);
-            } else partialCommitReplies.set(partialKey, parsedAll);
+            } else {
+                partialCommitReplies.set(ck, parsedAll);
+                if (partialCommitReplies.size > 16) partialCommitReplies.delete(partialCommitReplies.keys().next().value!);
+            }
         }
         return parsedAll;
     }
@@ -43285,7 +43303,9 @@ ${PROOFREAD_PROSE_RULES.join('\n')}`;
             GM_xmlhttpRequest = (options) => { callback = options; };
             const request = callLLM('claude', 'clear', 'prompt', { maxTokens: 100 });
             const key = buildPromptCacheKey('claude', LLM_MODELS.claude, 'clear', 'prompt', '', 100);
+            partialCommitReplies.set(key!, { fixture: 'partial' });
             clearCacheForPR();
+            ackEq(partialCommitReplies.has(key!), false, 'also releases any in-memory partial answer');
             callback!.onload({ status: 200, responseText: JSON.stringify({ content: [{ text: 'reply' }] }) });
             ackEq(await request, 'reply', 'the active caller still receives its requested answer');
             ackEq(GM_getValue(key!, null), null, 'the cleared entry stays empty');
@@ -68851,6 +68871,27 @@ Co-authored-by: Bob &lt;13+bob@users.noreply.github.com&gt;</pre></div>
                 replies.push(null, JSON.stringify(first), null);
                 ackDeepEq(await run('refused'), partial, 'one refused commit does not hide the others');
                 ackEq(calls, 11);
+
+                // Both initial chunks use the same shared text. Splitting a
+                // refused chunk once can recover a sibling, retrying the same
+                // refusal on every leaf and subsequent chunk cannot.
+                const size = label === 'review aid' ? MAX_REVIEW_AID_BATCH_COMMITS : MAX_COMMIT_EXPLAIN_BATCH_COMMITS;
+                const stack = Array.from({ length: size * 2 }, (_, i) => ({ sha: (i + 1).toString(16).padStart(40, '0'), msg: 'Part ' + i }));
+                const before = calls;
+                replies.push(...Array<null>(4 * size).fill(null));
+                ackEq(await fetchBatch(pr, stack, { ...options, extraContext: 'shared refusal' }), null);
+                ackEq(calls - before, 3, 'a refused batch and both halves stop this request');
+                replies.length = 0;
+                replies.push(null, null, JSON.stringify(second));
+                ackDeepEq(await run('first refused'), { [commits[1].sha]: value('Second') }, 'try the other half once');
+
+                const four = ['a', 'b', 'c', 'd'].map(id => ({ sha: id.repeat(40), msg: 'One of four' }));
+                const mixed = () => fetchBatch(pr, four, { ...options, extraContext: 'one bad commit' });
+                replies.push(null, null, JSON.stringify({ ccccccc: value('Third'), ddddddd: value('Fourth') }), null, JSON.stringify(second));
+                ackDeepEq(Object.keys(await mixed() || {}).sort(), four.slice(1).map(c => c.sha), 'one refused leaf cannot hide other answers');
+                replies.push(JSON.stringify(first));
+                ackDeepEq(Object.keys(await mixed() || {}).sort(), four.map(c => c.sha), 'retries the one remaining commit');
+                ackAssert(sent.includes(four[0].sha) && four.slice(1).every(c => !sent.includes(c.sha)), 'paid only for the missing leaf on retry');
             } finally {
                 parsePageContext = parse;
                 fetchPatch = patch;
